@@ -8107,7 +8107,138 @@ normalises to zero events -- a quiet airspace is a real answer, but it
 means the fixtures proved nothing about parsing and re-capturing on a
 weather day is the next step.
 
-**Not verified:** no real request has been made. Phase 0 is the test.
+### Phase 0 ran, and the parser was wrong about the shape
+
+`openmeteo.js` shipped at this confidence level and its parser held.
+`moltbook.js` shipped at it and was right about the endpoint and wrong
+about the response shape. **This was the moltbook outcome.**
+
+    --  200  nasstatus-airport-status-information   200 but XML
+    ok  200  nasstatus-airport-events               3466 bytes, JSON
+    ok  200  nasstatus-alpha-airport-events         identical bytes
+    --  404  nasstatus-root
+    --  ERR  asws-atl / asws-ewr                    ENOTFOUND
+
+Three of six candidates are dead: `/api/status` 404s, both
+`soa.smext.faa.gov` ASWS endpoints are **ENOTFOUND** (that service is
+gone), and `airport-status-information` returns the legacy
+`fly.faa.gov/AirportStatus.dtd` **XML** feed -- worse than a 404, because
+the fall-through only fires on 404 and a non-404 is fatal, so leaving it
+in the list would have thrown on the first call every time. The alpha
+host returned bytes identical to production once the per-request `id`
+uuids are masked, so it is a mirror, not a fallback. `EVENT_PATHS` is now
+one path.
+
+**The real shape is one row per AIRPORT, and the event kind is the KEY
+NAME:**
+
+```js
+{ airportId: 'SNA',
+  groundStop: null, groundDelay: null, arrivalDelay: null,
+  departureDelay: null, deicing: null, airportConfig: null,
+  airportClosure: { ...ten keys... },   // non-null = present
+  freeForm: null,
+  airportLongName: '...', latitude: '33.6763', longitude: '-117.8674' }
+```
+
+`ALIASES` did not even contain `airportId`, and `KIND_PATTERNS` had no
+`type` string to classify. **Measured rather than reasoned:** run against
+a row with a real `groundStop` and a real `departureDelay`, the old
+parser returned
+
+    events parsed from an airport with a GROUND STOP and a DEPARTURE DELAY: 0
+    worstDelayMinutes: null
+    airportsWithPrograms: 0
+
+So a market asking "will EWR have a ground stop today" would have
+resolved **NO on a day it had one** -- and it failed to an empty array,
+which reads as quiet airspace: the one claim this module's own header
+says it is never entitled to make. That is a strictly better shape to
+parse, though, since the kind is a key rather than prose: there is no
+classification step left to get wrong, and `KIND_PATTERNS` is gone.
+
+### Presence is not disruption, and that changes the market design
+
+The more important finding, and it was not in the plan. **All four events
+in the capture were standing administrative NOTAMs, not operational
+events:**
+
+| airport | field | span | what it is |
+|---|---|---|---|
+| LAX | `freeForm` | **8,782h** | closed to unscheduled transient GA -- LAX is not closed |
+| SAN | `freeForm` | 4,723h | the same GA restriction |
+| SNA | `airportClosure` | 55h, `DLY 0630-1315` | John Wayne's noise curfew |
+| ASE | `freeForm` | 8h, daily | Aspen overnight GA restriction |
+
+The plan an hour earlier was *"`groundStop !== null` means a ground stop
+is in effect, so presence needs no inner parsing and that market is
+settleable today."* Right for `groundStop`. **Catastrophic for
+`airportClosure`**: a market settled on `airportClosure !== null` at SNA
+resolves **YES every single day** on a curfew -- a trivially-YES
+question, which is what Phase 7 exists to stop minting, and it would pay
+real balances and write a permanent `forecast_scores` row.
+
+**And the feed's own classification does not separate them.** Three of
+those closures arrived under `freeForm` and one under `airportClosure`,
+with **identical inner shape** (the same ten keys) and identical `AD AP
+CLSD` text. So the key name cannot be trusted to name the category
+either -- a second, independent reason not to build a market on that
+lane.
+
+Hence **lanes**, carried on the event rather than re-derived per call
+site, because re-deriving a classification per call site is how this
+file's worst bugs happen:
+
+- **`TMI`** -- `groundStop`, `groundDelay`, `arrivalDelay`,
+  `departureDelay`, `deicing`. Real dated operational events. `tradeable:
+  true`, and the only lane a market may be built on.
+- **`NOTAM`** -- `airportClosure`, `freeForm`. Recorded in full, counted
+  separately as `notice_count`, never tradeable.
+- **`INFO`** -- `airportConfig`. A runway configuration is not a delay.
+
+`spanHours` exists because it is the one number that separates a standing
+restriction from an event, and it is null rather than 0 when either end is
+unreadable -- `parseDelayMinutes`' rule.
+
+### What is now certain, and what is still a guess
+
+| | |
+|---|---|
+| **certain** | the live endpoint, the outer shape, the eight event kinds -- they are the response's own key names |
+| **observed** | the inner shape of an `airportClosure` and a `freeForm`: ten keys, identical across both |
+| **still a guess** | the inner shape of the **TMI lane** -- every one was null in the capture, and it is the only lane a market may use. `ALIASES`' delay field names remain documentation-derived. |
+
+So a **ground-stop presence** market is buildable now and a **delay-
+minutes** market is not. The next thing this needs is a capture taken
+during real disruption -- a US weather afternoon -- and that is recorded
+as an assertion rather than prose: `the capture contained no TMI event`
+**fails the day a busy-day fixture lands**, which is when `ALIASES` can
+finally be checked against reality.
+
+### Verification
+
+21 assertions (up from 18), 32 node suites green. The suite opens with
+the exact production case, the way the congress and moltbook suites do.
+
+Two checks are new in kind. **The lockstep guard points outward** for the
+first time in this repo: every key the real response sends must be either
+an `EVENT_FIELDS` entry or a listed non-event key, so a field the FAA adds
+is an event the platform cannot see -- this codebase's signature defect
+aimed at an external producer rather than two of our own files. And the
+no-TMI assertion is a deliberate **tripwire on our own ignorance**.
+
+Six falsifications run for real, each reported by name: `airportClosure`
+made tradeable (`a daily curfew reported as a closure would make a
+trivially-YES market`), `airportsWithPrograms` counting events instead of
+distinct airports, a parsed `endsAt` invented from the raw string,
+`parseDelayMinutes` returning 0, the XML endpoint back in the candidate
+list, and an unclassified key added to the fixture (`the response carries
+keys this parser does not classify: runwayClosure`).
+
+**Still not verified:** the HTTP layer has not run from here and cannot.
+Phase 2 -- the hourly observer and the `aviation_observations` table -- is
+not built; the market-design constraint it has to respect is stated
+above, and it is now a narrower constraint than when it was written.
 
 ## Which forecasting model, and why not TimesFM (no code yet)
 

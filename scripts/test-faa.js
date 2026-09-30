@@ -3,24 +3,28 @@
 //   node scripts/test-faa.js
 //
 // The aviation source's parsing and its market-deciding reads. The HTTP
-// is NOT tested and cannot be: nasstatus.faa.gov is unreachable from
-// this environment, which agents/lib/faa.js states in its own header.
+// is NOT tested and cannot be from this environment, which
+// agents/lib/faa.js states in its own header.
 //
-// What IS tested is every pure function -- which is the half that, if
-// wrong, settles a market against a delay figure it misread. The
-// selection rule AGENTS.md states applies: no network, no database, no
-// credential, so this runs in npm test on any machine.
+// **Rewritten 2026-09-30 against a real captured response.** The first
+// version tested a shape that does not exist: a flat list of events each
+// carrying a `type` string to classify. The real feed sends one row per
+// AIRPORT with the event kind as the KEY NAME, and against that the old
+// parser returned an EMPTY ARRAY for an airport with a live ground stop
+// -- which reads as quiet airspace. So this suite opens with that exact
+// case, the way the congress and moltbook suites open with the
+// production case that was wrong.
 //
-// Two layers:
+// Two layers, both required:
 //
-//   1. Synthetic shapes, hand-written here. These pin the BEHAVIOUR and
-//      run today, before any real response exists.
-//   2. Real fixtures from scripts/fixtures/faa/, if present. These pin
-//      the shape against reality. They are absent until somebody runs
-//      `node scripts/capture-faa-fixtures.js` from a machine with
-//      egress, and their absence is reported LOUDLY rather than skipped
-//      quietly -- a suite that silently tests nothing is the vacuous
-//      pass this repo keeps having to fix.
+//   1. Synthetic rows in the REAL outer shape. These cover the TMI lane,
+//      which the capture could not: every ground-stop and delay field
+//      was null in it.
+//   2. The real fixtures in scripts/fixtures/faa/. These pin the parser
+//      against reality and are what caught the shape being wrong.
+//      Absence is reported LOUDLY rather than skipped -- a suite that
+//      silently tests nothing is the vacuous pass this repo keeps
+//      having to fix.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -33,6 +37,114 @@ function test(name, fn) {
   catch (e) { console.error(`  FAIL  ${name}\n        ${e.message}`); process.exitCode = 1; }
 }
 
+const FIXTURES = path.join(__dirname, 'fixtures', 'faa');
+
+// An airport row in the real outer shape. Every event field defaults to
+// null, exactly as the feed sends them.
+function airportRow(airportId, events = {}) {
+  return {
+    airportId,
+    groundStop: null, groundDelay: null, airportClosure: null, freeForm: null,
+    arrivalDelay: null, departureDelay: null, airportConfig: null, deicing: null,
+    airportLongName: `${airportId} Intl`,
+    latitude: '40.0', longitude: '-74.0',
+    ...events,
+  };
+}
+
+// The ten keys every observed inner object carried.
+function notam(text, startTime, endTime) {
+  return {
+    id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+    airportId: 'XXX', createdAt: null, updatedAt: startTime,
+    startTime, endTime,
+    simpleText: `!XXX 09/001 ${text}`, text,
+    notamNumber: 1, issuedDate: startTime,
+  };
+}
+
+// ---------------------------------------------------------------------
+console.log('\nthe regression: an airport with a real programme must parse');
+
+test('a ground stop in the real outer shape produces an event', () => {
+  // THE PRODUCTION CASE. Under the pre-2026-09-30 parser this returned
+  // [] -- zero events for an airport with a ground stop in effect.
+  const ev = faa.normalizeEvents([airportRow('EWR', {
+    groundStop: { ...notam('EWR GS THUNDERSTORMS', '2026-09-30T18:00:00Z', '2026-09-30T21:00:00Z'), reason: 'Thunderstorms' },
+  })]);
+  assert.strictEqual(ev.length, 1, `expected 1 event, got ${ev.length} -- an airport with a ground stop read as quiet`);
+  assert.strictEqual(ev[0].kind, faa.KINDS.GROUND_STOP);
+  assert.strictEqual(ev[0].airport, 'EWR');
+  assert.strictEqual(faa.hasProgram(ev, 'EWR', faa.KINDS.GROUND_STOP), true);
+});
+
+test('one airport with two programmes is two events, and one airport', () => {
+  const ev = faa.normalizeEvents([airportRow('EWR', {
+    groundStop: notam('EWR GS', '2026-09-30T18:00:00Z', '2026-09-30T21:00:00Z'),
+    departureDelay: { ...notam('EWR DEP DLY', '2026-09-30T18:00:00Z', '2026-09-30T22:00:00Z'), maxDelay: '1 hour 15 minutes' },
+  })]);
+  // The divergence asserted explicitly, because the first version of
+  // this suite passed on a fixture where both rules gave the same
+  // answer -- counting events instead of distinct airports.
+  assert.strictEqual(ev.length, 2, 'two programmes on one airport are two events');
+  assert.strictEqual(faa.airportsWithPrograms(ev), 1, 'but one airport in trouble');
+  assert.notStrictEqual(ev.length, faa.airportsWithPrograms(ev),
+    'the fixture no longer distinguishes events from airports -- this check is vacuous again');
+  assert.strictEqual(faa.worstDelayMinutes(ev, 'EWR'), 75);
+});
+
+// ---------------------------------------------------------------------
+console.log('\npresence is not disruption, which is the finding that shapes markets');
+
+test('a curfew NOTAM is recorded and is not a programme', () => {
+  // SNA's real row: airportClosure non-null, and it is the noise curfew.
+  const ev = faa.normalizeEvents([airportRow('SNA', {
+    airportClosure: notam('SNA AD AP CLSD DLY 0630-1315', '2026-09-30T06:30:00Z', '2026-10-02T13:15:00Z'),
+  })]);
+  assert.strictEqual(ev.length, 1, 'the notice is recorded, not dropped');
+  assert.strictEqual(ev[0].lane, faa.LANES.NOTAM);
+  assert.strictEqual(ev[0].tradeable, false);
+  // The bug this prevents: a market on `airportClosure !== null` would
+  // resolve YES every single day.
+  assert.strictEqual(faa.hasProgram(ev, 'SNA', faa.KINDS.AIRPORT_CLOSURE), false,
+    'a daily curfew reported as a closure would make a trivially-YES market');
+  assert.strictEqual(faa.airportsWithPrograms(ev), 0);
+  assert.strictEqual(faa.observationRow('SNA', ev).program_count, 0);
+  assert.strictEqual(faa.observationRow('SNA', ev).notice_count, 1,
+    'and it is still counted, so the observation is a full account');
+});
+
+test('a year-long GA restriction is a notice, not a closed airport', () => {
+  // LAX's real row, which ran 8,782 hours.
+  const ev = faa.normalizeEvents([airportRow('LAX', {
+    freeForm: notam('LAX AD AP CLSD TO NON SKED TRANSIENT GA ACFT', '2026-05-27T18:26:00Z', '2027-05-28T16:00:00Z'),
+  })]);
+  assert.strictEqual(ev[0].tradeable, false);
+  assert.ok(ev[0].spanHours > 8000, `span should expose the standing restriction, got ${ev[0].spanHours}`);
+});
+
+test('a runway configuration is not a delay', () => {
+  const ev = faa.normalizeEvents([airportRow('ORD', {
+    airportConfig: notam('ORD arrivals 27L departures 22L', '2026-09-30T12:00:00Z', '2026-09-30T18:00:00Z'),
+  })]);
+  assert.strictEqual(ev[0].lane, faa.LANES.INFO);
+  assert.strictEqual(ev[0].tradeable, false);
+  assert.strictEqual(faa.worstDelayMinutes(ev, 'ORD'), null);
+});
+
+test('every TMI kind is tradeable and every other kind is not', () => {
+  const tmi = ['groundStop', 'groundDelay', 'arrivalDelay', 'departureDelay', 'deicing'];
+  const not = ['airportClosure', 'freeForm', 'airportConfig'];
+  for (const f of tmi) {
+    assert.strictEqual(faa.EVENT_FIELDS[f].lane, faa.LANES.TMI, `${f} must be tradeable`);
+  }
+  for (const f of not) {
+    assert.notStrictEqual(faa.EVENT_FIELDS[f].lane, faa.LANES.TMI, `${f} must not be tradeable`);
+  }
+  assert.strictEqual(Object.keys(faa.EVENT_FIELDS).length, tmi.length + not.length);
+});
+
+// ---------------------------------------------------------------------
 console.log('\na delay is prose, and an unreadable one is not zero');
 
 test('the phrasings the feed is documented to use all parse', () => {
@@ -45,249 +157,180 @@ test('the phrasings the feed is documented to use all parse', () => {
   assert.strictEqual(faa.parseDelayMinutes(37), 37);
 });
 
-test('an unreadable delay is null, never a real zero', () => {
-  // Number(null) === 0 and 0 is finite -- the trap persona.js hit with
-  // "has this at 0c" and reentry.js hit by inventing a 30-point move.
-  // A market settled against a misread delay of "0 minutes" resolves
-  // wrongly and reports nothing, so these must not be numbers.
-  for (const empty of [null, undefined, '', '   ', 'no delay reported', 'tbd', NaN]) {
-    assert.strictEqual(faa.parseDelayMinutes(empty), null,
-      `${JSON.stringify(empty)} became a number`);
+test('anything unreadable is null, never zero', () => {
+  // Number(null) is 0 and 0 is finite -- the trap persona.js hit with
+  // "has this at 0c" and reentry.js hit by inventing a 30-point move. A
+  // delay of zero and an unparseable field are different facts.
+  for (const bad of [null, undefined, '', '   ', 'Undetermined', 'see NOTAM', {}, NaN]) {
+    assert.strictEqual(faa.parseDelayMinutes(bad), null, `${JSON.stringify(bad)} must be null`);
   }
+  assert.strictEqual(faa.parseDelayMinutes('0 minutes'), 0, 'but a real zero is zero');
 });
 
-test('a genuine zero is still zero, and distinguishable from unreadable', () => {
-  assert.strictEqual(faa.parseDelayMinutes('0 minutes'), 0);
-  assert.strictEqual(faa.parseDelayMinutes(0), 0);
-  assert.notStrictEqual(faa.parseDelayMinutes('0 minutes'), faa.parseDelayMinutes('tbd'));
+test('worstDelayMinutes is null when nothing reported one', () => {
+  const ev = faa.normalizeEvents([airportRow('EWR', {
+    groundStop: notam('EWR GS', '2026-09-30T18:00:00Z', '2026-09-30T21:00:00Z'),
+  })]);
+  assert.strictEqual(faa.worstDelayMinutes(ev, 'EWR'), null,
+    'a ground stop with no stated minutes is not an airport running on time');
+  assert.strictEqual(faa.observationRow('EWR', ev).ground_stop, true,
+    'and the programme is still recorded');
 });
 
-console.log('\nthe kind decides which template settles it');
-
-test('the most specific phrasing wins', () => {
-  // "Ground Delay Program" contains "delay" and must not classify as a
-  // generic delay: a ground delay programme and an arrival delay settle
-  // different markets.
-  assert.strictEqual(faa.classifyKind('Ground Delay Program'), faa.KINDS.GROUND_DELAY);
-  assert.strictEqual(faa.classifyKind('Ground Stop'), faa.KINDS.GROUND_STOP);
-  assert.strictEqual(faa.classifyKind('GS', 'weather / thunderstorms'), faa.KINDS.GROUND_STOP);
-  assert.strictEqual(faa.classifyKind('Airport Closure'), faa.KINDS.CLOSURE);
-  assert.strictEqual(faa.classifyKind('Arrival Delay'), faa.KINDS.ARRIVAL_DELAY);
-  assert.strictEqual(faa.classifyKind('Departure Delay'), faa.KINDS.DEPARTURE_DELAY);
-  assert.strictEqual(faa.classifyKind('Deicing'), faa.KINDS.DEICING);
+test('spanHours is null when either end is unreadable', () => {
+  assert.strictEqual(faa.spanHours(null, '2026-09-30T21:00:00Z'), null);
+  assert.strictEqual(faa.spanHours('2026-09-30T18:00:00Z', null), null);
+  assert.strictEqual(faa.spanHours('not a date', '2026-09-30T21:00:00Z'), null);
+  assert.strictEqual(faa.spanHours('2026-09-30T18:00:00Z', '2026-09-30T21:00:00Z'), 3);
 });
 
-test('an unrecognised kind is an advisory, not a crash and not a guess', () => {
-  assert.strictEqual(faa.classifyKind('Runway Configuration Change'), faa.KINDS.ADVISORY);
-  assert.strictEqual(faa.classifyKind(undefined, null), faa.KINDS.ADVISORY);
+// ---------------------------------------------------------------------
+console.log('\nthe settlement record invents nothing');
+
+test('no timestamp is parsed out of the feed, only carried raw', () => {
+  const ev = faa.normalizeEvents([airportRow('EWR', {
+    groundStop: notam('EWR GS', '2026-09-30T18:00:00Z', 'until 2100Z'),
+  })]);
+  const keys = Object.keys(ev[0]);
+  assert.ok(keys.includes('endsAtRaw'), 'the raw string is carried');
+  assert.ok(!keys.includes('endsAt'), 'no parsed endsAt -- the feed time fields are the least confident part');
+  assert.strictEqual(ev[0].endsAtRaw, 'until 2100Z', 'carried verbatim, not normalised');
 });
 
-console.log('\nthe shape is tolerated, because the shape is the unverified part');
+test('observed_at is ours, not the feed\'s', () => {
+  const when = new Date('2026-09-30T09:00:00Z');
+  const row = faa.observationRow('EWR', [], when);
+  assert.strictEqual(row.observed_at, when.toISOString());
+});
 
-// The three container shapes the documentation disagrees about. If the
-// live feed turns out to be a fourth, THIS is the test that will say so
-// once the fixtures land.
-const SHAPES = {
-  bareArray: [
-    { airport: 'EWR', type: 'Ground Stop', reason: 'Thunderstorms', avgDelay: '45 minutes' },
-  ],
-  wrapped: {
-    events: [
-      { Airport: 'ORD', Type: 'Ground Delay Program', Reason: 'Wind', AvgDelay: '1 hour' },
-    ],
-  },
-  legacyNested: {
-    AirportStatusInformation: {
-      Delay: [
-        { Name: 'ATL', Type: 'Departure Delay', Reason: 'Volume', MaxDelay: '1 hour and 30 minutes' },
-      ],
-    },
-  },
-};
-
-test('every documented container shape yields its events', () => {
-  for (const [name, data] of Object.entries(SHAPES)) {
-    const events = faa.normalizeEvents(data);
-    assert.strictEqual(events.length, 1, `${name} produced ${events.length} events`);
-    assert.ok(events[0].airport, `${name} lost the airport code`);
+test('the observation row states no polarity', () => {
+  // Six places in this codebase have got threshold polarity wrong by
+  // re-deriving it locally. It lives in threshold.js and nowhere else.
+  const ev = faa.normalizeEvents([airportRow('EWR', {
+    departureDelay: { ...notam('EWR DEP DLY', '2026-09-30T18:00:00Z', '2026-09-30T22:00:00Z'), maxDelay: '90 minutes' },
+  })]);
+  const row = faa.observationRow('EWR', ev);
+  for (const k of Object.keys(row)) {
+    assert.ok(!/above|below|outcome|^yes|direction/i.test(k),
+      `observationRow must report levels, not outcomes -- found "${k}"`);
   }
+  assert.strictEqual(row.worst_delay_minutes, 90);
 });
 
-test('field aliases are read across all three spellings', () => {
-  const [ewr] = faa.normalizeEvents(SHAPES.bareArray);
-  assert.strictEqual(ewr.airport, 'EWR');
-  assert.strictEqual(ewr.kind, faa.KINDS.GROUND_STOP);
-  assert.strictEqual(ewr.avgDelayMinutes, 45);
-
-  const [ord] = faa.normalizeEvents(SHAPES.wrapped);
-  assert.strictEqual(ord.airport, 'ORD');
-  assert.strictEqual(ord.avgDelayMinutes, 60);
-
-  const [atl] = faa.normalizeEvents(SHAPES.legacyNested);
-  assert.strictEqual(atl.airport, 'ATL');
-  assert.strictEqual(atl.maxDelayMinutes, 90);
-});
-
-test('an event with no airport is dropped rather than attributed to nobody', () => {
-  const events = faa.normalizeEvents([
-    { type: 'Ground Stop', reason: 'Equipment' },          // no airport
-    { airport: 'JFK', type: 'Ground Stop', reason: 'Wind' },
-  ]);
-  assert.strictEqual(events.length, 1);
-  assert.strictEqual(events[0].airport, 'JFK');
-});
-
-test('no timestamp is ever invented from a string this file cannot verify', () => {
-  // The FAA's own time fields are the least-confident part of the
-  // client. Parsing "until 2100Z" wrongly settles markets wrongly, so
-  // the raw string travels and the caller uses its own observed_at.
-  const [e] = faa.normalizeEvents([
-    { airport: 'BOS', type: 'Ground Stop', endTime: 'until 2100Z' },
-  ]);
-  assert.strictEqual(e.endsAtRaw, 'until 2100Z');
-  assert.ok(!('endsAt' in e), 'a parsed endsAt appeared -- that is a guess, not a fact');
-});
-
-test('garbage in does not throw, it yields nothing', () => {
-  for (const junk of [null, undefined, 42, 'a string', {}, { a: { b: { c: {} } } }]) {
-    assert.deepStrictEqual(faa.normalizeEvents(junk), [],
-      `${JSON.stringify(junk)} produced events`);
-  }
-});
-
-console.log('\nthe reads a factory actually calls');
-
-// EWR deliberately carries THREE events, two of which are
-// programme-kinds. Without that second programme the distinct-airport
-// count and the event count agree at 2, and the assertion below passes
-// under either rule -- which is what the first version of this fixture
-// did, found by falsifying rather than by reading.
-const BOARD = faa.normalizeEvents([
-  { airport: 'EWR', type: 'Ground Stop', reason: 'Thunderstorms', avgDelay: '45 minutes' },
-  { airport: 'EWR', type: 'Airport Closure', reason: 'Runway damage' },
-  { airport: 'EWR', type: 'Departure Delay', reason: 'Volume', maxDelay: '1 hour 10 minutes' },
-  { airport: 'ORD', type: 'Ground Delay Program', reason: 'Wind', avgDelay: '30 minutes' },
-  { airport: 'ATL', type: 'Runway Configuration Change', reason: 'Wind' },
-]);
-
-test('a ground stop is found for the airport that has one and not for others', () => {
-  assert.strictEqual(faa.hasKind(BOARD, 'EWR', faa.KINDS.GROUND_STOP), true);
-  assert.strictEqual(faa.hasKind(BOARD, 'ORD', faa.KINDS.GROUND_STOP), false);
-  assert.strictEqual(faa.hasKind(BOARD, 'ATL', faa.KINDS.GROUND_STOP), false);
-  // Lower-case input must not silently miss -- an agent reading a
-  // market's params is not guaranteed to have upper-cased them.
-  assert.strictEqual(faa.hasKind(BOARD, 'ewr', faa.KINDS.GROUND_STOP), true);
-});
-
-test('the worst delay is the worst across every event naming that airport', () => {
-  // EWR has a 45-minute average and a 70-minute maximum on a second
-  // event. Reading only the first event would understate it by 25.
-  assert.strictEqual(faa.worstDelayMinutes(BOARD, 'EWR'), 70);
-  assert.strictEqual(faa.worstDelayMinutes(BOARD, 'ORD'), 30);
-});
-
-test('an airport with no reported delay is null, not zero', () => {
-  // ATL has an advisory with no delay figure, and DEN has nothing at
-  // all. Both must read as "no number", because a market comparing
-  // against a threshold would treat 0 as a real, very low delay.
-  assert.strictEqual(faa.worstDelayMinutes(BOARD, 'ATL'), null);
-  assert.strictEqual(faa.worstDelayMinutes(BOARD, 'DEN'), null);
-});
-
-test('the programme count is distinct airports, not events', () => {
-  // EWR contributes TWO programme-kind events (a ground stop and a
-  // closure), ORD one. So distinct airports is 2 and events is 3, and
-  // the two rules disagree -- which is the only way this assertion says
-  // anything. It is the same double-count market_participants() had to
-  // be written to avoid, and the same vacuous-pass trap that test's own
-  // first draft fell into.
-  assert.strictEqual(faa.airportsWithPrograms(BOARD), 2);
-  const programmeEvents = BOARD.filter((e) => ['ground_stop', 'ground_delay', 'closure'].includes(e.kind));
-  assert.strictEqual(programmeEvents.length, 3,
-    'the fixture no longer distinguishes the two rules -- this check is vacuous again');
-});
-
-console.log('\nthe observation row is the settlement record');
-
-test('the row carries our own observation time, never the feed\'s', () => {
-  const at = new Date('2026-09-30T14:00:00.000Z');
-  const row = faa.observationRow('EWR', BOARD, at);
-  assert.strictEqual(row.observed_at, '2026-09-30T14:00:00.000Z');
-  assert.strictEqual(row.airport, 'EWR');
-  assert.strictEqual(row.ground_stop, true);
-  assert.strictEqual(row.ground_delay, false);
-  assert.strictEqual(row.worst_delay_minutes, 70);
-  assert.strictEqual(row.event_count, 3);
-});
-
-test('an airport with nothing happening still produces a row', () => {
-  // This is the point of recording observations at all. "We looked at
-  // DEN at 14:00 and there was no programme" is the fact that settles a
-  // market NO; an absent row is indistinguishable from never having
-  // looked, which is what makes the feed's lack of history dangerous.
-  const row = faa.observationRow('DEN', BOARD, new Date('2026-09-30T14:00:00.000Z'));
+test('an airport with nothing at all is a real, empty observation', () => {
+  const row = faa.observationRow('ATL', faa.normalizeEvents([airportRow('ATL')]));
+  assert.strictEqual(row.program_count, 0);
+  assert.strictEqual(row.notice_count, 0);
   assert.strictEqual(row.ground_stop, false);
   assert.strictEqual(row.worst_delay_minutes, null);
-  assert.strictEqual(row.event_count, 0);
 });
 
-test('the row states no polarity, because threshold.js owns that', () => {
-  // Six places in this codebase have now got threshold polarity wrong
-  // by re-deriving it locally. The observation reports a level; whether
-  // "above" or "below" resolves YES is thresholdOutcome()'s decision
-  // and must not be duplicated here.
-  const row = faa.observationRow('EWR', BOARD);
-  for (const key of Object.keys(row)) {
-    assert.ok(!/above|below|outcome|yes|direction/i.test(key),
-      `observationRow exposes "${key}" -- polarity is leaking out of threshold.js`);
-  }
+// ---------------------------------------------------------------------
+console.log('\nshape tolerance, and the endpoint list the capture settled');
+
+test('a bare array and one wrapper shape both parse', () => {
+  const rows = [airportRow('EWR', { groundStop: notam('GS', '2026-09-30T18:00:00Z', '2026-09-30T21:00:00Z') })];
+  assert.strictEqual(faa.normalizeEvents(rows).length, 1, 'bare array');
+  assert.strictEqual(faa.normalizeEvents({ events: rows }).length, 1, 'wrapped');
+  assert.strictEqual(faa.normalizeEvents(null).length, 0, 'and nothing is not a crash');
+  assert.strictEqual(faa.normalizeEvents({}).length, 0);
 });
 
-console.log('\nreal fixtures, once Phase 0 has run');
+test('a row with no airport id yields nothing rather than a null airport', () => {
+  const ev = faa.normalizeEvents([{ groundStop: notam('GS', '2026-09-30T18:00:00Z', '2026-09-30T21:00:00Z') }]);
+  assert.strictEqual(ev.length, 0, 'an event with no airport cannot settle anything');
+});
 
-const FIXTURE_DIR = path.join(__dirname, 'fixtures', 'faa');
+test('only the endpoint that actually returns JSON is a candidate', () => {
+  // /api/airport-status-information returns 200 and XML, which is worse
+  // than a 404: the fall-through only fires on 404, so listing it would
+  // throw fatally on the first call every time.
+  assert.deepStrictEqual(faa.EVENT_PATHS, ['/api/airport-events']);
+  assert.ok(!faa.EVENT_PATHS.some((p) => p.includes('status-information')),
+    'the XML feed is not a JSON candidate');
+});
 
-test('captured responses parse into events', () => {
-  let files = [];
-  try {
-    files = fs.readdirSync(FIXTURE_DIR).filter((f) => f.endsWith('.json'));
-  } catch { /* directory does not exist yet */ }
+// ---------------------------------------------------------------------
+console.log('\nthe real captured response');
 
-  if (files.length === 0) {
-    // Reported, not skipped. Every scan in this repo refuses to pass on
-    // nothing, because a suite that quietly tests zero cases is how a
-    // check degrades into decoration.
-    console.log('      NOT YET VERIFIED AGAINST A REAL RESPONSE.');
-    console.log('      Run `node scripts/capture-faa-fixtures.js` from a machine with');
-    console.log('      egress, commit scripts/fixtures/faa/, and re-run this suite.');
-    console.log('      Until then agents/lib/faa.js is documented-shape only.');
-    return;
-  }
+const files = fs.existsSync(FIXTURES)
+  ? fs.readdirSync(FIXTURES).filter((f) => f.endsWith('.json'))
+  : [];
 
-  let withEvents = 0;
-  for (const f of files) {
-    const data = JSON.parse(fs.readFileSync(path.join(FIXTURE_DIR, f), 'utf8'));
-    const events = faa.normalizeEvents(data);
-    assert.ok(Array.isArray(events), `${f} did not normalise to an array`);
-    if (events.length) {
-      withEvents++;
-      for (const e of events) {
-        assert.ok(e.airport && e.airport.length <= 8, `${f}: bad airport code ${e.airport}`);
-        assert.ok(Object.values(faa.KINDS).includes(e.kind), `${f}: unknown kind ${e.kind}`);
+if (!files.length) {
+  console.error('  FAIL  scripts/fixtures/faa/ has no JSON fixtures');
+  console.error('        Run `node scripts/capture-faa-fixtures.js` from a machine');
+  console.error('        with egress. Until then nothing below runs and the parser');
+  console.error('        is only checked against shapes written here.');
+  process.exitCode = 1;
+} else {
+  test(`every fixture parses (${files.length} found)`, () => {
+    let total = 0;
+    for (const f of files) {
+      const data = JSON.parse(fs.readFileSync(path.join(FIXTURES, f), 'utf8'));
+      const ev = faa.normalizeEvents(data);
+      assert.ok(Array.isArray(ev), `${f} did not normalise to an array`);
+      total += ev.length;
+      for (const e of ev) {
+        assert.ok(e.airport && /^[A-Z]{3,4}$/.test(e.airport), `${f}: bad airport "${e.airport}"`);
+        assert.ok(Object.values(faa.KINDS).includes(e.kind), `${f}: unknown kind "${e.kind}"`);
+        assert.ok(Object.values(faa.LANES).includes(e.lane), `${f}: unknown lane "${e.lane}"`);
       }
     }
-    console.log(`      ${f}: ${events.length} events`);
-  }
+    assert.ok(total > 0,
+      'every fixture normalised to ZERO events. A quiet airspace is a real answer, ' +
+      'but it means these fixtures proved nothing about parsing -- re-capture on a ' +
+      'weather day.');
+  });
 
-  // A quiet airspace is a real answer, so zero events across every
-  // fixture is not automatically a parser failure -- but it does mean
-  // the fixtures proved nothing about parsing, and that has to be said
-  // rather than counted as a pass.
-  if (withEvents === 0) {
-    console.log('      every fixture normalised to 0 events. Either the airspace was');
-    console.log('      genuinely quiet, or the shape is not what ALIASES expects.');
-    console.log('      Re-capture during a weather day before trusting the parser.');
-  }
-});
+  test('the parser knows every key the real response sends', () => {
+    // The lockstep guard: us against the FAA. A new event field would
+    // otherwise be silently ignored -- an event the platform cannot see,
+    // which is this codebase's signature defect pointed outward.
+    const KNOWN_NON_EVENT = new Set([
+      'airportId', 'airportLongName', 'latitude', 'longitude',
+    ]);
+    const unknown = new Set();
+    for (const f of files) {
+      for (const row of JSON.parse(fs.readFileSync(path.join(FIXTURES, f), 'utf8'))) {
+        for (const k of Object.keys(row)) {
+          if (!KNOWN_NON_EVENT.has(k) && !(k in faa.EVENT_FIELDS)) unknown.add(k);
+        }
+      }
+    }
+    assert.strictEqual(unknown.size, 0,
+      `the response carries keys this parser does not classify: ${[...unknown].join(', ')} ` +
+      '-- add them to EVENT_FIELDS with a lane, or to KNOWN_NON_EVENT');
+  });
+
+  test('the capture contained no TMI event, which is why the lane matters', () => {
+    // Recorded as an assertion rather than prose so it stops being true
+    // loudly, the day a busy-day capture lands. When this fails, the
+    // delay-field ALIASES can finally be checked against reality and
+    // the header's "STILL A GUESS" note should be revised.
+    let tmi = 0;
+    for (const f of files) {
+      const ev = faa.normalizeEvents(JSON.parse(fs.readFileSync(path.join(FIXTURES, f), 'utf8')));
+      tmi += ev.filter((e) => e.tradeable).length;
+    }
+    assert.strictEqual(tmi, 0,
+      `a fixture now contains ${tmi} TMI event(s) -- re-check ALIASES' delay field names ` +
+      'against the real inner shape and update the confidence note in faa.js');
+  });
+
+  test('the real SNA closure is a notice, not a programme', () => {
+    // Read from the real bytes rather than the synthetic row above, so
+    // this fails if the fixture is ever replaced by one where it isn't.
+    const all = files.flatMap((f) =>
+      faa.normalizeEvents(JSON.parse(fs.readFileSync(path.join(FIXTURES, f), 'utf8'))));
+    const closures = all.filter((e) => e.kind === faa.KINDS.AIRPORT_CLOSURE);
+    if (!closures.length) {
+      assert.fail('no airportClosure in the fixtures -- this check has nothing to assert on');
+    }
+    for (const c of closures) {
+      assert.strictEqual(c.tradeable, false, `${c.airport} closure must not be tradeable`);
+    }
+  });
+}
 
 console.log(`\n${passed} passed${process.exitCode ? ', SOME FAILED' : ', all green'}\n`);

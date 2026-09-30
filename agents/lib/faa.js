@@ -17,11 +17,24 @@
 // ---------------------------------------------------------------------
 // API-CONFIDENCE NOTE, per the checklist in AGENTS.md's bridge section
 //
-// **This file has never made a real request.** nasstatus.faa.gov is
-// unreachable from the build sandbox (403 at the egress proxy, the same
-// policy that blocks esm.sh and api.open-meteo.com). Endpoint paths and
-// every field name below come from documentation, not from a response
-// this code has seen.
+// **Updated 2026-09-30: a real response has now been captured**, from a
+// machine with egress, and it is in scripts/fixtures/faa/. What that
+// changes, stated per piece rather than as one confidence level:
+//
+//   CERTAIN    the live endpoint, the outer shape (one row per airport),
+//              and the event kinds -- they are the response's own key
+//              names, so there is nothing left to guess.
+//   OBSERVED   the inner shape of an `airportClosure` and a `freeForm`:
+//              ten keys, identical across both.
+//   STILL A    the inner shape of the TMI lane -- groundStop,
+//   GUESS      groundDelay, arrivalDelay, departureDelay, deicing. Every
+//              one was null in the capture, and they are the only kinds
+//              a market may be built on (see LANES below). The delay
+//              field names in ALIASES remain documentation-derived.
+//
+// So the next thing this file needs is a capture taken during real
+// disruption -- a US weather afternoon. Until then a delay-MINUTES
+// market cannot honestly be minted; a ground-stop PRESENCE market can.
 //
 // That is the same confidence level agents/lib/openmeteo.js shipped at.
 // Its endpoint held and its parser held; agents/lib/moltbook.js, built
@@ -65,14 +78,25 @@
 
 const NAS_BASE = 'https://nasstatus.faa.gov';
 
-// Candidate paths, in preference order. Which one is live is part of
-// what capture-faa-fixtures.js exists to establish; asking in order and
-// falling through on a 404 costs one extra request on a cold path and
-// removes a single point of guesswork.
-const EVENT_PATHS = [
-  '/api/airport-status-information',
-  '/api/airport-events',
-];
+// Established by the first real capture rather than guessed:
+//
+//   /api/airport-events                 200, JSON        <- the one
+//   /api/airport-status-information     200, but **XML** (the legacy
+//                                       fly.faa.gov/AirportStatus.dtd
+//                                       feed) -- a second view of the
+//                                       same data, grouped by
+//                                       <Delay_type><Name>, worth
+//                                       keeping in mind as a cross-check
+//                                       but not parseable by this module
+//   /api/status                         404
+//   soa.smext.faa.gov/asws/...          ENOTFOUND -- that service is gone
+//
+// `nasstatus-alpha.faa.gov/api/airport-events` returned bytes identical
+// to production once the per-request `id` uuids are masked, so it is a
+// mirror rather than a fallback: if production is down alpha almost
+// certainly is too, and listing it would buy a retry against the same
+// outage.
+const EVENT_PATHS = ['/api/airport-events'];
 
 const MIN_GAP_MS = 2000;   // courtesy: no published limit is not a licence
 const TIMEOUT_MS = 20000;
@@ -193,207 +217,303 @@ function parseDelayMinutes(text) {
   return matched ? total : null;
 }
 
-// Normalised event kinds. Deliberately a small fixed set: it is what
-// market templates branch on, and a set that grows with whatever string
-// the FAA happened to send is a set nothing can be tested against.
-const KINDS = Object.freeze({
-  GROUND_STOP: 'ground_stop',
-  GROUND_DELAY: 'ground_delay',
-  CLOSURE: 'closure',
-  ARRIVAL_DELAY: 'arrival_delay',
-  DEPARTURE_DELAY: 'departure_delay',
-  DEICING: 'deicing',
-  ADVISORY: 'advisory',
+// ---------------------------------------------------------------------
+// WHAT THE REAL RESPONSE LOOKS LIKE (captured 2026-09-30, see fixtures)
+//
+// `/api/airport-events` returns **one row per AIRPORT**, and the event
+// kind is the KEY NAME rather than a `type` string to classify:
+//
+//   { airportId: 'SNA',
+//     groundStop: null, groundDelay: null, arrivalDelay: null,
+//     departureDelay: null, deicing: null, airportConfig: null,
+//     airportClosure: { ...ten keys... },     // non-null = in effect
+//     freeForm: null,
+//     airportLongName: 'John Wayne Airport-Orange County',
+//     latitude: '33.6763', longitude: '-117.8674' }
+//
+// That is a better shape than the one this file was first written
+// against: there is no classification step at all, so a kind cannot be
+// misread. The first version looked for a flat list of events each
+// carrying `type`/`reason`/`avgDelay`, found none of those names, and
+// returned an EMPTY ARRAY for an airport with a real ground stop in
+// effect -- which reads as quiet airspace, the one thing this module's
+// own header says it is never entitled to claim. Measured, not reasoned:
+// see the transcript in docs/session-notes-2026-09-30.md.
+//
+// Every non-null value observed carried the identical ten keys
+// (id, airportId, createdAt, updatedAt, startTime, endTime, simpleText,
+// text, notamNumber, issuedDate), across two different kinds -- so the
+// inner shape looks uniform. CONFIDENCE: that is two samples of two
+// kinds, both from the NOTAM lane below. The TMI lane's inner shape is
+// still unobserved, which is why ALIASES stays tolerant there.
+
+// ---------------------------------------------------------------------
+// THE FINDING THAT CHANGES MARKET DESIGN: PRESENCE IS NOT DISRUPTION
+//
+// Every one of the four events in the first real capture was a STANDING
+// ADMINISTRATIVE NOTAM, not an operational event:
+//
+//   LAX  freeForm        8782h  "CLSD TO NON SKED TRANSIENT GA ACFT"
+//   SAN  freeForm        4723h  "CLSD TO NON SKED TRANSIENT GA ACFT"
+//   SNA  airportClosure    55h  "DLY 0630-1315"   (the noise curfew)
+//   ASE  freeForm            8h  overnight GA restriction, daily
+//
+// LAX is not closed. It carries a year-long restriction on unscheduled
+// transient general aviation. SNA's is a daily curfew. So a market
+// asking "will SNA be closed today", settled on `airportClosure !== null`,
+// resolves **YES every single day** -- a trivially-YES question, which
+// is exactly what Phase 7 exists to stop minting, and it would pay real
+// balances and write a permanent forecast_scores row.
+//
+// And the feed's own classification does not separate them: three of
+// those closures arrived under `freeForm` and one under
+// `airportClosure`, with identical inner shape and identical `AD AP
+// CLSD` text. So the key name cannot be trusted to name the category
+// either -- a second, independent reason not to build a market on this
+// lane.
+//
+// Hence LANES. A market may only be built on TMI.
+const LANES = Object.freeze({
+  // Traffic Management Initiatives: real, dated, operational events.
+  // A market may be built on these -- presence genuinely means "in
+  // effect right now". None appeared in the first capture, so their
+  // inner shape is the thing a busy-day re-capture is for.
+  TMI: 'tmi',
+  // NOTAMs: mostly standing administrative text. Recorded, never the
+  // basis of a market, for the reason above.
+  NOTAM: 'notam',
+  // Informational: a runway configuration is not a delay at all.
+  INFO: 'info',
 });
 
-// Matched in order, so the most specific phrasing wins. "Ground Delay
-// Program" contains "delay" and must not fall through to a generic
-// delay classification.
-const KIND_PATTERNS = [
-  [/ground\s*stop|\bgs\b/i, KINDS.GROUND_STOP],
-  [/ground\s*delay|\bgdp\b/i, KINDS.GROUND_DELAY],
-  [/clos(ed|ure)/i, KINDS.CLOSURE],
-  [/deic/i, KINDS.DEICING],
-  [/arrival/i, KINDS.ARRIVAL_DELAY],
-  [/departure/i, KINDS.DEPARTURE_DELAY],
-];
+// The event kinds are the response's own key names, so this is a fact
+// about the feed rather than a guess -- and a fixed set is what market
+// templates branch on. Order is the order the FAA sends them.
+const KINDS = Object.freeze({
+  GROUND_STOP:     'ground_stop',
+  GROUND_DELAY:    'ground_delay',
+  AIRPORT_CLOSURE: 'airport_closure',
+  FREE_FORM:       'free_form',
+  ARRIVAL_DELAY:   'arrival_delay',
+  DEPARTURE_DELAY: 'departure_delay',
+  AIRPORT_CONFIG:  'airport_config',
+  DEICING:         'deicing',
+});
 
-function classifyKind(...texts) {
-  const joined = texts.filter(Boolean).join(' ');
-  for (const [re, kind] of KIND_PATTERNS) {
-    if (re.test(joined)) return kind;
-  }
-  return KINDS.ADVISORY;
-}
+// The whole classification, and it is a lookup rather than a regex
+// because the response key IS the kind.
+const EVENT_FIELDS = Object.freeze({
+  groundStop:     { kind: KINDS.GROUND_STOP,     lane: LANES.TMI },
+  groundDelay:    { kind: KINDS.GROUND_DELAY,    lane: LANES.TMI },
+  arrivalDelay:   { kind: KINDS.ARRIVAL_DELAY,   lane: LANES.TMI },
+  departureDelay: { kind: KINDS.DEPARTURE_DELAY, lane: LANES.TMI },
+  deicing:        { kind: KINDS.DEICING,         lane: LANES.TMI },
+  airportClosure: { kind: KINDS.AIRPORT_CLOSURE, lane: LANES.NOTAM },
+  freeForm:       { kind: KINDS.FREE_FORM,       lane: LANES.NOTAM },
+  airportConfig:  { kind: KINDS.AIRPORT_CONFIG,  lane: LANES.INFO },
+});
 
-// Field-name tolerance, the same idea as openmeteo.js's pickSeries and
-// for the same reason: the documentation and the live feed have
-// disagreed before. Each list is tried in order and the first present,
-// non-empty value wins.
-const ALIASES = {
-  airport: ['airport', 'Airport', 'airportCode', 'IATA', 'ICAO', 'Name', 'name', 'ident'],
-  kind: ['type', 'Type', 'eventType', 'delayType', 'status', 'Status'],
-  reason: ['reason', 'Reason', 'cause', 'Cause', 'message', 'Message', 'text'],
-  avgDelay: ['avgDelay', 'AvgDelay', 'averageDelay', 'avg', 'delay', 'Delay'],
-  maxDelay: ['maxDelay', 'MaxDelay', 'maximumDelay', 'max'],
+// Inner field spellings. The four observed keys are first and certain;
+// the rest are documented alternates kept because the TMI lane's own
+// inner shape has never been seen. Same two-layer tolerance
+// openmeteo.js's pickSeries() uses, for the same reason.
+const ALIASES = Object.freeze({
   startsAt: ['startTime', 'StartTime', 'start', 'beginTime', 'effectiveStart'],
-  endsAt: ['endTime', 'EndTime', 'end', 'expireTime', 'effectiveEnd'],
-};
+  endsAt:   ['endTime', 'EndTime', 'end', 'expireTime', 'effectiveEnd'],
+  reason:   ['text', 'simpleText', 'reason', 'Reason', 'cause', 'message'],
+  avgDelay: ['avgDelay', 'averageDelay', 'minDelay', 'avg', 'delay'],
+  maxDelay: ['maxDelay', 'maximumDelay', 'max'],
+  trend:    ['trend', 'Trend', 'direction'],
+});
 
 function pick(obj, names) {
-  if (!obj || typeof obj !== 'object') return undefined;
   for (const n of names) {
-    const v = obj[n];
-    if (v !== undefined && v !== null && v !== '') return v;
+    const v = obj?.[n];
+    if (v !== null && v !== undefined && v !== '') return v;
   }
-  return undefined;
+  return null;
 }
 
-// Find the event array wherever it is. The documented shapes disagree
-// about nesting -- a bare array, `{ events: [...] }`,
-// `{ AirportStatusInformation: { Delay: [...] } }` -- so walk the object
-// and take the first array of objects rather than depending on one.
-//
-// Depth-limited and breadth-first so a deeply nested coincidence cannot
-// beat the real payload, and it refuses to guess on a non-object.
-function pickEvents(data) {
-  if (Array.isArray(data)) return data.filter((e) => e && typeof e === 'object');
-  if (!data || typeof data !== 'object') return [];
-
-  const queue = [{ node: data, depth: 0 }];
-  while (queue.length) {
-    const { node, depth } = queue.shift();
-    if (depth > 4) continue;
-    for (const key of Object.keys(node)) {
-      const v = node[key];
-      if (Array.isArray(v) && v.some((e) => e && typeof e === 'object')) {
-        return v.filter((e) => e && typeof e === 'object');
+// The top level is an array of airport rows. Tolerant of one documented
+// wrapper shape, because a bare array is cheap to check for and an
+// envelope is the obvious way this could change.
+function pickAirports(data) {
+  if (Array.isArray(data)) return data.filter((r) => r && typeof r === 'object');
+  if (data && typeof data === 'object') {
+    for (const v of Object.values(data)) {
+      if (Array.isArray(v) && v.some((r) => r && typeof r === 'object')) {
+        return v.filter((r) => r && typeof r === 'object');
       }
-      if (v && typeof v === 'object') queue.push({ node: v, depth: depth + 1 });
     }
   }
   return [];
 }
 
-// One raw event -> one normalised record, or null if it carries no
-// airport at all (which makes it unattributable and therefore useless
-// for a market about a specific airport).
-//
-// `raw` is kept deliberately. The FAA's own time fields are the piece
-// this file is least confident about -- "until 2100Z", local vs Zulu,
-// sometimes absent -- so no timestamp is INVENTED here. A caller that
-// needs a real instant uses the observation time recorded by the
-// observer, which is a fact we own, rather than a string we guessed at.
-function normalizeEvent(raw) {
-  const airport = pick(raw, ALIASES.airport);
-  if (!airport) return null;
+// One airport row in, zero or more events out -- an airport with both a
+// ground stop and a departure delay is genuinely two events, and the
+// first version of this file collapsed a whole row into one.
+function eventsFromAirport(row) {
+  const airport = row?.airportId || row?.airport || null;
+  if (!airport) return [];
 
-  const kindText = pick(raw, ALIASES.kind);
-  const reason = pick(raw, ALIASES.reason);
+  const out = [];
+  for (const [field, meta] of Object.entries(EVENT_FIELDS)) {
+    const e = row[field];
+    if (!e || typeof e !== 'object') continue;   // null = not in effect
 
-  return {
-    airport: String(airport).trim().toUpperCase().slice(0, 8),
-    kind: classifyKind(kindText, reason),
-    reason: reason === undefined ? null : String(reason),
-    avgDelayMinutes: parseDelayMinutes(pick(raw, ALIASES.avgDelay)),
-    maxDelayMinutes: parseDelayMinutes(pick(raw, ALIASES.maxDelay)),
-    startsAtRaw: pick(raw, ALIASES.startsAt) ?? null,
-    endsAtRaw: pick(raw, ALIASES.endsAt) ?? null,
-    raw,
-  };
+    const startsAtRaw = pick(e, ALIASES.startsAt);
+    const endsAtRaw = pick(e, ALIASES.endsAt);
+
+    out.push({
+      airport: String(airport).toUpperCase(),
+      airportName: row.airportLongName || null,
+      kind: meta.kind,
+      lane: meta.lane,
+      // Market-relevant only when the lane says so. Carried on the
+      // event rather than left for each caller to re-derive, because
+      // re-deriving a classification per call site is how this
+      // codebase's worst bugs happen.
+      tradeable: meta.lane === LANES.TMI,
+      reason: pick(e, ALIASES.reason),
+      avgDelayMinutes: parseDelayMinutes(pick(e, ALIASES.avgDelay)),
+      maxDelayMinutes: parseDelayMinutes(pick(e, ALIASES.maxDelay)),
+      trend: pick(e, ALIASES.trend),
+      // Raw, never parsed into a Date. The feed's own time fields are
+      // the least confident part of it, and an observer has its own
+      // observed_at which is the timestamp settlement actually uses.
+      startsAtRaw: startsAtRaw === null ? null : String(startsAtRaw),
+      endsAtRaw: endsAtRaw === null ? null : String(endsAtRaw),
+      // Hours between the feed's own start and end, when both parse.
+      // This is the one number that separates a standing restriction
+      // from an event: LAX's ran 8782 hours. Null rather than 0 when
+      // either end is unreadable, for parseDelayMinutes' reason.
+      spanHours: spanHours(startsAtRaw, endsAtRaw),
+      raw: e,
+    });
+  }
+  return out;
+}
+
+function spanHours(startRaw, endRaw) {
+  if (!startRaw || !endRaw) return null;
+  const a = Date.parse(String(startRaw));
+  const b = Date.parse(String(endRaw));
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  return (b - a) / 3600000;
 }
 
 function normalizeEvents(data) {
-  return pickEvents(data).map(normalizeEvent).filter(Boolean);
+  return pickAirports(data).flatMap(eventsFromAirport);
 }
 
 // ---------------------------------------------------------------------
-// Reads over a normalised snapshot. These are what a factory and a
-// signal agent actually call, and each is a pure function so the
-// market-deciding half is testable without the feed.
+// Aggregates. Every one of these reads `tradeable` rather than counting
+// whatever is present, because presence is not disruption.
 // ---------------------------------------------------------------------
 
 function eventsFor(events, airport) {
-  const code = String(airport || '').trim().toUpperCase();
-  return events.filter((e) => e.airport === code);
+  const a = String(airport || '').toUpperCase();
+  return (events || []).filter((e) => e.airport === a);
 }
 
-function hasKind(events, airport, kind) {
-  return eventsFor(events, airport).some((e) => e.kind === kind);
+// TMI only, by construction. Asking `hasKind(events, 'SNA',
+// 'airport_closure')` returns false even when the curfew NOTAM is
+// present, and that is the point: the honest answer to "is SNA shut" on
+// an ordinary day is no.
+function hasProgram(events, airport, kind) {
+  return eventsFor(events, airport).some((e) => e.tradeable && e.kind === kind);
 }
 
-// The worst delay currently reported for an airport, across every event
-// naming it, on whichever of avg/max is present.
-//
-// Returns null rather than 0 when nothing is reported. "No delay
-// programme is active" and "a delay programme reporting zero minutes"
-// are different claims, and only the second is a number -- the same
-// distinction market_participants() draws by returning no row rather
-// than a zero for an untouched market.
+// Every NOTAM on an airport, tradeable or not -- recorded so an
+// observation is a full account of what the feed said, and so the
+// distinction is auditable rather than silently dropped at parse time.
+function noticesFor(events, airport) {
+  return eventsFor(events, airport).filter((e) => e.lane === LANES.NOTAM);
+}
+
+// Null when nothing tradeable reported a delay, never 0. An airport
+// with a ground stop and no stated minutes is a real state and is not
+// the same fact as an airport running on time.
 function worstDelayMinutes(events, airport) {
-  const vals = eventsFor(events, airport)
-    .flatMap((e) => [e.maxDelayMinutes, e.avgDelayMinutes])
-    .filter((v) => v !== null && v !== undefined && Number.isFinite(v));
-  return vals.length ? Math.max(...vals) : null;
+  const mins = eventsFor(events, airport)
+    .filter((e) => e.tradeable)
+    .flatMap((e) => [e.avgDelayMinutes, e.maxDelayMinutes])
+    .filter((m) => typeof m === 'number' && Number.isFinite(m));
+  return mins.length ? Math.max(...mins) : null;
 }
 
-// How many distinct airports currently have a programme of any
-// delay-ish kind. This is the count-vs-threshold shape
-// news_mention_count already established, and poissonThresholdFor() can
-// price it directly.
+// DISTINCT AIRPORTS, not events -- an airport with a ground stop and a
+// departure delay is one airport in trouble. The first version of this
+// file's own test passed on a fixture where the two rules happened to
+// agree, so the divergence is now asserted explicitly.
 function airportsWithPrograms(events) {
-  const kinds = new Set([KINDS.GROUND_STOP, KINDS.GROUND_DELAY, KINDS.CLOSURE]);
-  return new Set(events.filter((e) => kinds.has(e.kind)).map((e) => e.airport)).size;
+  return new Set(
+    (events || []).filter((e) => e.tradeable).map((e) => e.airport),
+  ).size;
 }
 
-// The row an hourly observer records, and the reason this module exists
-// in this shape. See the architectural note in the header: the feed
-// keeps no history, so what we saw when we looked IS the settlement
-// record. `observed_at` is ours, not the FAA's.
+// ---------------------------------------------------------------------
+// The settlement record. `observed_at` is OURS, never the feed's: the
+// feed has no history, so our own observation timestamp is the only
+// thing a market can be settled against.
 //
-// Deliberately NOT polarity-aware. A market may ask "above 45 minutes"
-// or "below 45 minutes" and agents/lib/threshold.js is the one place
-// that decides which -- duplicating that judgement here is precisely how
-// this codebase produced the same polarity bug in six places.
+// Reports levels and never an outcome. Threshold polarity lives in
+// agents/lib/threshold.js and has been got wrong six times in this
+// codebase by being re-derived locally; a test scans this row's own keys
+// for above/below/outcome/yes/direction.
+// ---------------------------------------------------------------------
 function observationRow(airport, events, observedAt = new Date()) {
+  const mine = eventsFor(events, airport);
+  const programs = mine.filter((e) => e.tradeable);
   return {
-    airport: String(airport).trim().toUpperCase(),
-    observed_at: observedAt.toISOString(),
-    ground_stop: hasKind(events, airport, KINDS.GROUND_STOP),
-    ground_delay: hasKind(events, airport, KINDS.GROUND_DELAY),
-    closure: hasKind(events, airport, KINDS.CLOSURE),
+    airport: String(airport || '').toUpperCase(),
+    observed_at: (observedAt instanceof Date ? observedAt : new Date(observedAt)).toISOString(),
+    ground_stop: programs.some((e) => e.kind === KINDS.GROUND_STOP),
+    ground_delay: programs.some((e) => e.kind === KINDS.GROUND_DELAY),
+    arrival_delay: programs.some((e) => e.kind === KINDS.ARRIVAL_DELAY),
+    departure_delay: programs.some((e) => e.kind === KINDS.DEPARTURE_DELAY),
+    deicing: programs.some((e) => e.kind === KINDS.DEICING),
     worst_delay_minutes: worstDelayMinutes(events, airport),
-    event_count: eventsFor(events, airport).length,
+    program_count: programs.length,
+    // Recorded, and deliberately kept apart from every field above.
+    notice_count: noticesFor(events, airport).length,
+    events: mine,
   };
 }
 
 // ---------------------------------------------------------------------
-// HTTP entry point. Falls through EVENT_PATHS on a 404 so a moved
-// endpoint costs one extra request rather than an outage, and throws
-// with every path it tried when none of them answered -- an empty array
-// here would read as "no airport in the United States has a delay",
-// which is a claim this function is never entitled to make.
+// HTTP entry point.
 // ---------------------------------------------------------------------
+
+// Throws rather than returning [] when no path answers. An empty array
+// would read as "no airport in the United States has a delay", which
+// this function is never entitled to claim.
 async function airportEvents() {
   const tried = [];
-  for (const p of EVENT_PATHS) {
-    const url = `${NAS_BASE}${p}`;
+  let lastErr = null;
+
+  for (const path of EVENT_PATHS) {
+    const url = `${NAS_BASE}${path}`;
+    tried.push(path);
     try {
-      const data = await request(url);
-      return { events: normalizeEvents(data), source: url, fetchedAt: new Date().toISOString() };
+      return normalizeEvents(await request(url));
     } catch (e) {
-      tried.push(`${p}: ${e.message.slice(0, 120)}`);
-      if (e?.status !== 404) throw e;   // a real failure is not a fall-through
+      lastErr = e;
+      if (e?.status === 404) continue;   // fall through to the next candidate
+      throw e;
     }
   }
-  throw new Error(`faa: no event endpoint answered. Tried -- ${tried.join(' | ')}`);
+
+  throw new Error(
+    `faa: no event path answered (tried ${tried.join(', ')}): ${lastErr?.message || 'unknown'}`,
+  );
 }
 
 module.exports = {
   airportEvents,
-  normalizeEvents, normalizeEvent, pickEvents,
-  parseDelayMinutes, classifyKind,
-  eventsFor, hasKind, worstDelayMinutes, airportsWithPrograms,
+  normalizeEvents, eventsFromAirport, pickAirports,
+  parseDelayMinutes, spanHours,
+  eventsFor, hasProgram, noticesFor, worstDelayMinutes, airportsWithPrograms,
   observationRow,
-  KINDS, ALIASES, EVENT_PATHS, NAS_BASE, TIMING, RETRYABLE_STATUS,
+  KINDS, LANES, EVENT_FIELDS, ALIASES, EVENT_PATHS, NAS_BASE, TIMING, RETRYABLE_STATUS,
 };
