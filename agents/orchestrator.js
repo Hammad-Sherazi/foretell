@@ -1,0 +1,334 @@
+// agents/orchestrator.js
+//
+// Reads every enabled row from public.agent_registry, signs in as each
+// one (real per-account attribution via auth.uid(), not service-role
+// impersonation), and runs its handler module from this directory.
+//
+// Run from GitHub Actions (see .github/workflows/agents.yml) rather than
+// Vercel Cron -- Vercel's free tier caps at 2 cron jobs (already spent on
+// the app's own maintenance job) and its per-invocation execution limit
+// doesn't scale to looping many agents each making real external API
+// calls. GitHub Actions has neither constraint at this project's size.
+//
+// Required env vars: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY
+
+const path = require('path');
+const { fetchWithRetry } = require('./lib/http');
+const llm = require('./lib/llm');
+
+// schema_v66. Returns what it claimed rather than throwing, so a
+// cooldown refusal -- which is the ordinary outcome most hours -- reads
+// as nothing to do rather than as a failed agent run.
+async function topUpAccount(supabaseUrl, headers, serviceHeaders, accountId) {
+  const claimed = [];
+  const errors = [];
+  if (!accountId) return { claimed, errors };
+
+  let need = null;
+  try {
+    const res = await fetch(`${supabaseUrl}/rest/v1/rpc/account_needs_topup`, {
+      method: 'POST', headers, body: JSON.stringify({ p_user_id: accountId }),
+    });
+    const rows = await res.json();
+    need = Array.isArray(rows) ? rows[0] : rows;
+  } catch (e) {
+    return { claimed, errors: [`needs_topup: ${e.message}`] };
+  }
+  if (!need) return { claimed, errors };
+
+  // Order matters: the daily claim is small and always worth taking,
+  // and taking it first can lift an account back over the relief floor
+  // so the bigger, weekly grant is still there when it is really needed.
+  const call = async (fn) => {
+    const res = await fetch(`${supabaseUrl}/rest/v1/rpc/${fn}`, {
+      method: 'POST', headers, body: JSON.stringify({}),
+    });
+    if (res.ok) { claimed.push(fn); return true; }
+    const body = await res.text();
+    // A cooldown is the expected answer, not a problem worth recording.
+    if (/already claimed|once every/i.test(body)) return false;
+    errors.push(`${fn}: ${body.slice(0, 120)}`);
+    return false;
+  };
+
+  if (need.can_claim_daily) { try { await call('claim_daily'); } catch (e) { errors.push(`claim_daily: ${e.message}`); } }
+  if (need.eligible_for_relief) { try { await call('claim_bankruptcy_relief'); } catch (e) { errors.push(`relief: ${e.message}`); } }
+  return { claimed, errors };
+}
+
+async function main() {
+  const { SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY } = process.env;
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !SUPABASE_SERVICE_ROLE_KEY) {
+    console.error('orchestrator is not configured: missing SUPABASE_URL / SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY');
+    process.exit(1);
+  }
+
+  const serviceHeaders = {
+    'Content-Type': 'application/json',
+    apikey: SUPABASE_SERVICE_ROLE_KEY,
+    Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+  };
+
+  // Service role bypasses RLS entirely -- this is the one place allowed to
+  // read agent_registry directly, the same trust level api/cron/maintenance.js
+  // and api/verify.js already operate at.
+  // Retried: a single Gateway Timeout here used to end the whole run
+  // having executed nothing at all, because one slow read of one table
+  // was treated as fatal.
+  let agents;
+  try {
+    const res = await fetchWithRetry(
+      // ORDER BY slug, because without one PostgREST returns rows in
+      // whatever order the table happens to be in -- and that order used to
+      // decide which agents got model prose and which silently fell back,
+      // since the budget was first-come-first-served. The reservation in
+      // llm.js is what actually fixes the fairness; this only makes the
+      // sequence reproducible, so one run can be compared against the last.
+      `${SUPABASE_URL}/rest/v1/agent_registry?enabled=eq.true&select=*,users(username)`
+      + `&order=slug.asc`,
+      { headers: serviceHeaders },
+      { label: 'load agent_registry' }
+    );
+    agents = await res.json();
+  } catch (e) {
+    console.error('failed to load agent_registry:', e.message);
+    process.exit(1);
+  }
+
+  if (!Array.isArray(agents)) {
+    console.error('failed to load agent_registry:', JSON.stringify(agents));
+    process.exit(1);
+  }
+
+  // ONLY_HANDLER runs a single handler and skips every other enabled agent.
+  //
+  // This exists so the planner can run more often than the rest, which is the
+  // one safe way to raise how much of the droplet gets used: it reads GDELT
+  // and CoinGecko, both free and keyless. Running the WHOLE orchestrator twice
+  // an hour would be actively harmful -- finance-factory and finance-signal
+  // gate themselves on `active_hour_mod` against the UTC hour to split Alpha
+  // Vantage's 25 requests a day, and a second pass inside the same hour would
+  // spend that budget twice while both agents believed they were on-cycle.
+  //
+  // A filter rather than a separate entry point, so the second pass gets the
+  // same sign-in, the same per-account attribution, the same top-ups and the
+  // same telemetry flush as the hourly run.
+  const onlyHandler = (process.env.ONLY_HANDLER || '').trim();
+  if (onlyHandler) {
+    const before = agents.length;
+    agents = agents.filter((a) => a.handler === onlyHandler);
+    console.log(`ONLY_HANDLER=${onlyHandler}: running ${agents.length} of ${before} enabled agents`);
+    if (!agents.length) {
+      // Not a failure. An agent that is disabled, or a handler name that does
+      // not match any enabled row, is a data question and not a crash -- and
+      // exiting non-zero would turn a deliberately quiet schedule red.
+      console.log('nothing to run');
+      return 0;
+    }
+  }
+
+  // The planner runs first, deliberately: every other handler reads the
+  // directive queue it fills, so a subject flagged this run is claimable in
+  // the same run rather than an hour later. Done here rather than in the
+  // query because PostgREST's `order` takes columns, not expressions -- an
+  // `order=handler.eq.planner.desc` would simply have been rejected.
+  agents.sort((a, b) => (a.handler === 'planner' ? -1 : 0) - (b.handler === 'planner' ? -1 : 0));
+
+  let failures = 0;
+
+  for (let i = 0; i < agents.length; i++) {
+    const agent = agents[i];
+    // How many agents, including this one, still have to run. llm.js holds
+    // back a reserve for the ones after this, so an agent early in the list
+    // can use real surplus without starving the tail -- which is exactly
+    // what used to happen, silently, to whoever the database returned last.
+    llm.beginAgent(agents.length - i);
+    const username = agent.users?.username;
+    console.log(`--- running agent "${agent.slug}" (${agent.handler}) as ${username} ---`);
+
+    if (!username) {
+      console.error('  skipped: no linked account');
+      failures++;
+      continue;
+    }
+
+    let handlerFn;
+    try {
+      handlerFn = require(path.join(__dirname, `${agent.handler}.js`));
+    } catch (e) {
+      console.error(`  skipped: no handler module "${agent.handler}": ${e.message}`);
+      failures++;
+      continue;
+    }
+
+    try {
+      // Sign in as the agent's own account -- same synthesized-email
+      // scheme public/app.js's emailFor() uses for real users.
+      const email = `${username.toLowerCase()}@foretell.local`;
+      // Retried for the same reason. A wrong password returns 400 and is
+      // NOT retried -- only "not now" statuses are, so a genuinely bad
+      // credential still fails immediately and loudly.
+      const signIn = await fetchWithRetry(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY },
+        body: JSON.stringify({ email, password: agent.credential_password }),
+      }, { label: `sign in ${username}` }).then((r) => r.json());
+      if (!signIn.access_token) throw new Error(`sign-in failed: ${JSON.stringify(signIn)}`);
+
+      const headers = {
+        'Content-Type': 'application/json',
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${signIn.access_token}`,
+      };
+
+      // schema_v66. The safety nets existed and no agent could reach
+      // them: claim_daily() and claim_bankruptcy_relief() are the only
+      // inflows after signup, both are documented in the public
+      // contract, and nothing in agents/ ever called either. Meanwhile
+      // the 2% fee takes from both sides of every trade and never comes
+      // back, so every agent was on a one-way trip. schema_v65's decay
+      // would have been a third drain on accounts with no tap at all.
+      //
+      // Done here rather than in each handler because it is identical
+      // for every agent and has nothing to do with what any of them
+      // forecasts -- and because this is the one place that already
+      // holds the agent's own bearer token, which both functions
+      // require: they check auth.uid(), and calling them at
+      // service-role trust would launder them past the identity check
+      // they exist to make.
+      //
+      // Entirely best-effort. A refused claim is the normal case (the
+      // 20h cooldown), never an error, and must never stop the agent
+      // from doing its actual work.
+      const topUp = await topUpAccount(SUPABASE_URL, headers, serviceHeaders, agent.account_id);
+      if (topUp.claimed.length) console.log('  top-up:', topUp.claimed.join(', '));
+
+      const result = await handlerFn({
+        supabaseUrl: SUPABASE_URL, headers, config: agent.config || {}, accountId: agent.account_id,
+        // Backward-compatible addition, the same shape accountId arrived
+        // in: a handler that ignores slug is unaffected. It is what lets
+        // an agent be given a voice of its own (agents/lib/persona.js).
+        slug: agent.slug,
+      });
+      console.log('  result:', JSON.stringify(result));
+
+      await fetch(`${SUPABASE_URL}/rest/v1/agent_registry?id=eq.${agent.id}`, {
+        method: 'PATCH',
+        headers: { ...serviceHeaders, Prefer: 'return=minimal' },
+        body: JSON.stringify({ last_run_at: new Date().toISOString(), last_result: result }),
+      });
+    } catch (e) {
+      console.error('  error:', e.message);
+      failures++;
+
+      // Record the failure on the row, not just in this log.
+      //
+      // Until now a failing agent wrote nothing at all, so last_run_at
+      // stayed null forever and the only account of what went wrong was a
+      // GitHub Actions log. That was tolerable while every agent here was
+      // ours. It is not now that operators register their own: someone
+      // who mistypes their password gets an agent that silently never
+      // runs, with the explanation somewhere they cannot look.
+      //
+      // Best-effort on purpose -- if recording the failure itself fails,
+      // that must not mask the original error or stop the other agents.
+      try {
+        await fetch(`${SUPABASE_URL}/rest/v1/agent_registry?id=eq.${agent.id}`, {
+          method: 'PATCH',
+          headers: { ...serviceHeaders, Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            last_run_at: new Date().toISOString(),
+            last_result: { error: String(e.message || e).slice(0, 500) },
+          }),
+        });
+      } catch (e2) {
+        console.error('  could not record the failure:', e2.message);
+      }
+    }
+  }
+
+  // Finalize any market whose challenge window has closed.
+  //
+  // This ALSO runs in api/cron/maintenance.js, and the duplication is the
+  // point rather than an oversight. That cron fires once a day at 03:00 UTC,
+  // but a market's own 24h window closes at whatever time of day it was
+  // proposed -- so the real wait was 24h of window plus up to 24h more of
+  // waiting for the next sweep, averaging ~36h for a safety period that is
+  // meant to be 24. The orchestrator already runs hourly and already holds
+  // the service-role key, so the honest fix is to sweep where the schedule
+  // already is. Both callers are idempotent: finalize_resolution() refuses a
+  // market inside its window and refuses one that is not pending, so whoever
+  // gets there second does nothing.
+  //
+  // Called at service-role trust, which is correct here and is NOT the
+  // exception schema_v66 had to argue for. finalize_resolution() is ungated
+  // and deterministic by design -- same class as snapshot_accounts() and
+  // recompute_badges() -- precisely so an unauthenticated cron can call it;
+  // it takes no auth.uid() and there is no identity to launder past.
+  //
+  // Swallowed per market and reported as a count: a market still inside its
+  // window is the ordinary outcome, not an error, and one genuinely broken
+  // settlement must not stop the rest of the queue clearing.
+  try {
+    const pending = await fetch(
+      `${SUPABASE_URL}/rest/v1/markets?status=eq.pending_resolution&select=id`,
+      { headers: serviceHeaders }
+    ).then((r) => r.json());
+
+    let finalized = 0;
+    let stillWaiting = 0;
+    for (const m of Array.isArray(pending) ? pending : []) {
+      const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/finalize_resolution`, {
+        method: 'POST',
+        headers: serviceHeaders,
+        body: JSON.stringify({ p_market_id: m.id }),
+      });
+      if (r.ok) { finalized++; continue; }
+      const body = await r.text();
+      if (/window has not elapsed|not pending/i.test(body)) stillWaiting++;
+      else console.error(`  finalize ${m.id}: ${body.slice(0, 160)}`);
+    }
+    if (finalized || stillWaiting) {
+      console.log(`  resolution: ${finalized} finalized, ${stillWaiting} still inside their window`);
+    }
+  } catch (e) {
+    console.error('  could not sweep the resolution queue:', e.message);
+  }
+
+  // The model's own trial log (schema_v49), written once per run rather
+  // than per call. Deliberately the LAST thing and deliberately swallowed:
+  // an agent run that traded correctly must not be reported as failed
+  // because a telemetry insert did not land. The rows are dropped either
+  // way -- drain() clears them -- so a failed write loses one run's
+  // records rather than re-sending them forever.
+  try {
+    const rows = llm.drain();
+    if (rows.length) {
+      const r = await fetch(`${SUPABASE_URL}/rest/v1/model_calls`, {
+        method: 'POST',
+        headers: { ...serviceHeaders, Prefer: 'return=minimal' },
+        body: JSON.stringify(rows),
+      });
+      if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+      const s = llm.report();
+      console.log(`  llm: ${rows.length} call(s) logged, ${s.ok} accepted, ${s.invalid} rejected`);
+    }
+  } catch (e) {
+    console.error('  could not record the model calls:', e.message);
+  }
+
+  console.log(`--- done: ${agents.length} agent(s), ${failures} failure(s) ---`);
+  return failures;
+}
+
+// Exported so a test can drive it, and returning the failure count
+// rather than calling process.exit itself.
+//
+// Both of those are why the failure path above went untested for so
+// long: a module that runs on import and then kills the process cannot
+// be exercised at all. Exiting is the CLI wrapper's job, below.
+module.exports = { main };
+
+if (require.main === module) {
+  main().then((failures) => { if (failures > 0) process.exitCode = 1; });
+}

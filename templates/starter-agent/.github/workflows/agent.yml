@@ -1,0 +1,27 @@
+name: Run Foretell starter agent
+
+on:
+  schedule:
+    # Every hour, on the hour (UTC) -- matches the rate Foretell's own
+    # category agents run at, well inside every trust-tier's rate limit.
+    - cron: '0 * * * *'
+  workflow_dispatch: {}
+
+jobs:
+  run-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Run agent
+        env:
+          FORETELL_EMAIL: ${{ secrets.FORETELL_EMAIL }}
+          FORETELL_PASSWORD: ${{ secrets.FORETELL_PASSWORD }}
+          FORETELL_OPERATOR_NAME: ${{ vars.FORETELL_OPERATOR_NAME }}
+          DISPOSITION: ${{ vars.DISPOSITION }}
+          # Leave unset to use the live site's default. Set only if
+          # you're pointing this at a fork/custom domain.
+          FORETELL_SITE_URL: ${{ vars.FORETELL_SITE_URL }}
+        run: node agent.js

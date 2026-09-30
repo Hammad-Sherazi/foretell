@@ -1,0 +1,153 @@
+#!/usr/bin/env node
+//
+// scripts/extract-user-turns.js
+//
+//   node scripts/extract-user-turns.js <transcript.jsonl> [--since 2026-09-19T10:40:00Z]
+//
+// Pulls the operator's OWN words out of an agent session transcript, for
+// the "my entries verbatim" half of docs/session-notes-*.md.
+//
+// This exists because reconstructing those entries from memory is not
+// verbatim, and docs/session-notes-2026-09-19.md had to say so in its own
+// text ("verbatim as recorded rather than certainly byte-exact"). With the
+// transcript on disk there is no reason to settle for that.
+//
+// THE ONE THING THAT MAKES THIS NON-TRIVIAL: not every `type: "user"`
+// entry is the user. The same type carries
+//
+//   - tool_result blocks (the output of OUR calls, echoed back)
+//   - <system-reminder> blocks (injected context, never typed by anyone)
+//   - context-window summaries, which open with
+//     <artifact-content-authored-by-others/> or "This session is being
+//     continued from a previous conversation" -- these are a MODEL's
+//     summary of earlier turns, delivered in the user role
+//   - local command echoes (<command-name>, <local-command-stdout>)
+//   - harness notices ("[Request interrupted by user]", shell cwd resets)
+//
+// Treating any of those as the operator's words puts text in a document
+// under their name that they never wrote. So the filter is deny-list
+// driven and each pattern says which artefact it is excluding.
+//
+// Zero dependencies, streaming line-by-line -- these transcripts run to
+// 130MB+ and must not be read into memory whole.
+
+const fs = require('fs');
+const readline = require('readline');
+
+// Each entry: a pattern, and what it excludes. Anything matching at the
+// START of the (system-reminder-stripped) text is not the operator.
+const NOT_THE_OPERATOR = [
+  [/^<artifact-content-authored-by-others\/>/, 'context-window summary'],
+  [/^This session is being continued from a previous conversation/, 'context-window summary'],
+  [/^Caveat: The messages below/, 'harness caveat'],
+  [/^<command-name>/, 'local slash command echo'],
+  [/^<command-message>/, 'local slash command echo'],
+  [/^<local-command-std/, 'local command output'],
+  [/^<bash-(input|stdout|stderr)>/, 'local bash echo'],
+  [/^\[Request interrupted/, 'harness notice'],
+  [/^Shell cwd was reset/, 'harness notice'],
+  [/^API Error/, 'harness notice'],
+  [/^<user-prompt-submitted-hook>/, 'hook output'],
+  [/^The user doesn't want to (proceed|take)/, 'permission refusal notice'],
+];
+
+function classify(text) {
+  for (const [re, why] of NOT_THE_OPERATOR) if (re.test(text)) return why;
+  return null;
+}
+
+function textOf(msg) {
+  if (!msg) return null;
+  if (typeof msg.content === 'string') return msg.content;
+  if (!Array.isArray(msg.content)) return null;
+  // A content array holding only tool_result blocks is our own output
+  // coming back, not a turn. Only text parts count.
+  const parts = msg.content.filter((c) => c && c.type === 'text' && typeof c.text === 'string');
+  return parts.length ? parts.map((p) => p.text).join('\n') : null;
+}
+
+async function extract(file, since) {
+  const rl = readline.createInterface({
+    input: fs.createReadStream(file),
+    crlfDelay: Infinity,
+  });
+
+  const kept = [];
+  const dropped = new Map();
+  let lines = 0;
+
+  for await (const line of rl) {
+    lines++;
+    if (!line.trim()) continue;
+    let e;
+    try { e = JSON.parse(line); } catch { continue; }
+    if (e.type !== 'user' || e.isMeta) continue;
+
+    const raw = textOf(e.message);
+    if (!raw) continue;
+
+    // Strip injected reminders first: a real turn often has one appended,
+    // and judging the turn by the reminder's text would drop it.
+    const text = raw.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
+    if (!text) continue;
+
+    if (since && e.timestamp && e.timestamp < since) continue;
+
+    const why = classify(text);
+    if (why) {
+      dropped.set(why, (dropped.get(why) || 0) + 1);
+      continue;
+    }
+    kept.push({ line: lines, ts: e.timestamp || null, uuid: e.uuid || null, text });
+  }
+
+  return { lines, kept, dropped };
+}
+
+function parseArgs(argv) {
+  const file = argv[2];
+  let since = null;
+  const i = argv.indexOf('--since');
+  if (i > -1) since = argv[i + 1];
+  return { file, since };
+}
+
+async function main() {
+  const { file, since } = parseArgs(process.argv);
+  if (!file) {
+    console.error('usage: node scripts/extract-user-turns.js <transcript.jsonl> [--since <iso8601>]');
+    console.error('');
+    console.error('Transcripts live in ~/.claude/projects/<slugified-cwd>/<session-id>.jsonl');
+    process.exit(2);
+  }
+  if (!fs.existsSync(file)) {
+    console.error(`no such transcript: ${file}`);
+    process.exit(2);
+  }
+
+  const { lines, kept, dropped } = await extract(file, since);
+
+  // Markdown on stdout, so it can be appended straight into a report;
+  // the counts go to stderr so a redirect does not capture them.
+  for (const t of kept) {
+    const stamp = t.ts ? t.ts.replace('T', ' ').replace(/\..*/, ' UTC') : 'unknown time';
+    console.log(`**${stamp}**\n`);
+    for (const l of t.text.split('\n')) console.log(`> ${l}`);
+    console.log('');
+  }
+
+  console.error(`scanned ${lines} lines${since ? `, since ${since}` : ''}`);
+  console.error(`kept ${kept.length} operator turns`);
+  for (const [why, n] of [...dropped].sort((a, b) => b[1] - a[1])) {
+    console.error(`  dropped ${n} x ${why}`);
+  }
+  if (kept.length === 0) {
+    console.error('');
+    console.error('Nothing kept. Either --since is past the last turn, or every');
+    console.error('user entry matched an exclusion -- check NOT_THE_OPERATOR before');
+    console.error('concluding the operator said nothing.');
+    process.exitCode = 1;
+  }
+}
+
+main().catch((e) => { console.error(e?.message || e); process.exit(1); });

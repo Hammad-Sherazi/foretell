@@ -1,0 +1,31 @@
+{
+  "note": "Candidate phrasings for the explain_thesis instruction, compared by --live over the same golden cases. Adding a variant is a data change, not a code change. The instrument, not the answer: which one wins is a measurement nobody in this repo has taken yet, because it needs the droplet.",
+  "measured": {
+    "ms_per_completion_token": 51,
+    "ms_per_prompt_token": 17.8,
+    "note": "Input is ~2.9x cheaper than output on this box, which is the whole reason a longer prompt asking for a shorter answer can be a net win. A variant that adds 60 prompt tokens costs ~1.07s; one that saves 20 completion tokens saves ~1.02s. Roughly break-even on time, and better-shaped output is the actual prize."
+  },
+  "variants": [
+    {
+      "id": "current",
+      "instruction": "Reply with ONE sentence of plain prose. Use only these figures, exactly as given: {facts}. Do not add any other number. Do not add a link. No preamble.",
+      "why": "What ships today. Three negative instructions, which small models follow inconsistently -- the observed preamble ('Sure! Here is one sentence:') is one of them being ignored, and it costs both completion tokens and characters against the 320 limit."
+    },
+    {
+      "id": "positive-framing",
+      "instruction": "Write one sentence a forecasting desk would publish. The only numbers you may use are: {facts}. Begin with the subject, not with a preamble.",
+      "why": "Same constraints stated as what TO do rather than what not to. Cheaper in prompt tokens than the current version and avoids the 'do not' framing a 0.5B handles poorly."
+    },
+    {
+      "id": "few-shot",
+      "instruction": "Write one sentence a forecasting desk would publish, using only these figures: {facts}.\n\nExample, given 76741 and 3.1:\nBTC at 76741 has only moved 3.1% in a day, so this threshold is further away than it looks.\n\nExample, given 22.5 and 0.8:\nThe models agree to within 0.8C around 22.5C, which makes this close to settled already.\n\nNow yours:",
+      "why": "The real bet. A 0.5B imitates a demonstrated format far more reliably than it follows a described one, and at 17.8ms/prompt-token two examples cost ~1s -- against a preamble that wastes completion tokens at 51ms each plus characters against the cap. This is the concrete form of 'move work into the prompt'."
+    },
+    {
+      "id": "few-shot-stopped",
+      "instruction": "Write one sentence a forecasting desk would publish, using only these figures: {facts}.\n\nExample, given 76741 and 3.1:\nBTC at 76741 has only moved 3.1% in a day, so this threshold is further away than it looks.\n\nNow yours:",
+      "stop": ["\n\n"],
+      "why": "One example plus a stop sequence on a paragraph break. The trailing 'Let me know if you would like...' that small models append is pure waste -- completion tokens at 51ms each, and the characters push a good sentence over the 320 limit into too_long. Stopping at the paragraph break ends generation EARLY, so this is the one variant that should be faster than today rather than merely better. The risk worth watching: a model that emits a blank line first produces nothing and falls back, so the accept rate is the number to read, not just the timing."
+    }
+  ]
+}

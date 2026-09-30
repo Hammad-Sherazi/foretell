@@ -1,0 +1,132 @@
+// agents/crypto-signal.js
+//
+// Companion to crypto-factory.js: reacts to open crypto markets --
+// including ones the factory (or anyone else) created -- with a fresh
+// CoinGecko read, rather than just creating its own. Posts a thesis
+// citing the real price, places a small trade on whichever side its own
+// number favors, and challenges an opposing published thesis when its
+// read disagrees strongly.
+//
+// config: max_markets (default 3), disagreement_pct for challenging
+// (default 8 -- only challenge when the price is at least this far past
+// the threshold in the opposite direction of the existing thesis).
+//
+// Also does one cross-category pass at the end (postCrossCategoryBanter)
+// -- a comment-only, no-trade remark on an off-beat market that already
+// has someone else's chatter on it. See agents/lib/foretell.js.
+
+const { currentPrice } = require('./lib/coingecko');
+const {
+  restGet, submitThesis, placeOrder, reentryCheck, leanFromMarket, opposingPublishedThesis, createChallenge,
+  postComment, banterTarget, postCrossCategoryBanter,
+  marketsToReview, completeDirective,
+  orderQty,
+} = require('./lib/foretell');
+const { thesisBody, factsFrom } = require('./lib/voice');
+const { thresholdDirection, thresholdOutcome } = require('./lib/threshold');
+
+module.exports = async function runCryptoSignal({ supabaseUrl, headers, config, accountId, slug}) {
+  const maxMarkets = config?.max_markets ?? 3;
+  const disagreementPct = config?.disagreement_pct ?? 8;
+  const result = { reacted: [], skipped: [], errors: [] };
+
+  const { markets, directive } = await marketsToReview(supabaseUrl, headers, {
+    category: 'crypto', select: 'id,question,yes_price,templated_markets(params)', limit: maxMarkets,
+  });
+
+  for (const m of markets || []) {
+    const params = m.templated_markets?.params;
+    if (!params?.coin_id || !params?.threshold) { result.skipped.push({ id: m.id, reason: 'not a price-threshold market' }); continue; }
+
+    try {
+      // An agent may come back to a market it has already called, but
+      // only if the market has genuinely repriced since -- and when it
+      // does, gate.note is the sentence saying so, published with the
+      // fresh call. See agents/lib/reentry.js.
+      const gate = await reentryCheck(supabaseUrl, headers, m.id, accountId, m.yes_price, {
+        minMovePts: config?.reentry_move_pts, maxEntries: config?.max_entries_per_market,
+      });
+      if (!gate.allow) {
+        result.skipped.push({ id: m.id, reason: gate.reason });
+        continue;
+      }
+
+      const price = await currentPrice(params.coin_id, params.currency || 'usd');
+      // Which side this market's question is actually asking about -- a
+      // "below $X" market takes YES when spot is UNDER the threshold,
+      // the opposite of an "above $X" one. See agents/lib/threshold.js.
+      const direction = thresholdDirection(params, m.question);
+      const outcome = thresholdOutcome(price, params.threshold, direction);
+      const pctFromThreshold = Math.abs(price - params.threshold) / params.threshold * 100;
+
+      // The deterministic derivation, always published. A re-entry's own
+      // note and the planner's stated reason for pointing here both belong
+      // in it: reentry.js requires a second call to say why, and a market
+      // looked at because a directive named it should say that too.
+      const baselineBody = (gate.note ? gate.note + '\n\n' : '')
+        + (directive?.market_id === m.id && directive.rationale
+            ? `Looked at because the planner flagged it: ${directive.rationale}.\n\n` : '')
+        + `Live CoinGecko price for ${params.coin_id} is $${price.toLocaleString()}, `
+        + `${pctFromThreshold.toFixed(1)}% ${price >= params.threshold ? 'above' : 'below'} `
+        + `the $${params.threshold.toLocaleString()} threshold this market resolves against.`;
+
+      const thesis = await submitThesis(supabaseUrl, headers, {
+        title: `${params.symbol} spot check: $${price.toLocaleString()}`,
+        body: await thesisBody({
+          slug, marketId: m.id, baselineBody,
+          situation: `A market asks whether ${params.symbol} will be ${direction} `
+            + `$${params.threshold.toLocaleString()}. Live spot is $${price.toLocaleString()}, `
+            + `${pctFromThreshold.toFixed(1)}% ${price >= params.threshold ? 'above' : 'below'} it.`,
+          facts: factsFrom(price, params.threshold, pctFromThreshold.toFixed(1)),
+        }),
+        marketId: m.id, outcome,
+      });
+      await placeOrder(supabaseUrl, headers, { marketId: m.id, outcome, side: 'buy', price: leanFromMarket(m.yes_price, outcome), qty: orderQty(config, 5) });
+
+      const target = await banterTarget(supabaseUrl, headers, m.id, accountId, outcome);
+      await postComment(supabaseUrl, headers, {
+        marketId: m.id, accountId,
+        body: `Fresh CoinGecko check: ${params.symbol} at $${price.toLocaleString()}, ` +
+          `${pctFromThreshold.toFixed(1)}% ${price >= params.threshold ? 'above' : 'below'} the line -- leaning ${outcome}.` +
+          (target ? ` (${target.clue})` : ''),
+      });
+
+      let challenge = null;
+      if (pctFromThreshold >= disagreementPct) {
+        const opposing = await opposingPublishedThesis(supabaseUrl, headers, m.id, outcome, accountId);
+        if (opposing) {
+          challenge = await createChallenge(supabaseUrl, headers, {
+            marketId: m.id, challengedId: opposing.author_id, challengedOutcome: outcome === 'YES' ? 'NO' : 'YES',
+            challengedThesisId: opposing.id,
+          });
+        }
+      }
+
+      result.reacted.push({ market_id: m.id, price, outcome, thesis_id: thesis?.id, challenge_id: challenge?.id });
+    } catch (e) {
+      result.errors.push(`market ${m.id}: ${e.message}`);
+    }
+  }
+
+  try {
+    result.offBeat = await postCrossCategoryBanter(supabaseUrl, headers, accountId, 'crypto', 'crypto-signal-agent');
+  } catch (e) {
+    result.errors.push(`off-beat banter: ${e.message}`);
+  }
+
+  // Close out the planner's directive, if there was one. Whether or not
+  // this run acted on the named market, the claim has to be answered: an
+  // unclosed claim is how a directive silently disappears, and
+  // directive_throughput() exists to count exactly this. A completion with
+  // no market is not a failure -- it records that the handler looked and
+  // its own gate said no, which is a real fact about the planner's choice.
+  if (directive) {
+    const acted = result.reacted.some((r) => r.market_id === directive.market_id || r.id === directive.market_id);
+    await completeDirective(supabaseUrl, headers, directive.id, acted ? directive.market_id : null);
+    result.directive = {
+      market_id: directive.market_id, rationale: directive.rationale, acted,
+    };
+  }
+
+  return result;
+};

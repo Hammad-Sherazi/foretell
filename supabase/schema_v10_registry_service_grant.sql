@@ -1,0 +1,21 @@
+-- ============================================================================
+-- Foretell — schema v10: grant service_role access to agent_registry
+--
+-- Discovered running the orchestrator for the first time: "permission
+-- denied for table agent_registry" using the service-role key. Every
+-- other place in this codebase that uses service_role (api/verify.js,
+-- api/cron/maintenance.js) only ever calls SECURITY DEFINER functions,
+-- which run as the function owner (postgres) and never touch the
+-- caller's own grants. agents/orchestrator.js is the first thing that
+-- queries a table directly via service-role REST instead of going
+-- through a function -- and service_role bypassing RLS (which it does)
+-- is a completely separate mechanism from service_role having base
+-- table grants (which it doesn't, on a table nobody explicitly granted
+-- it access to). Same class of gap schema_v7_grants.sql fixed for
+-- anon/authenticated, just for service_role, on a table that didn't
+-- exist when v7 ran.
+--
+-- Run this AFTER schema_v9_agent_registry.sql.
+-- ============================================================================
+
+grant select, update on public.agent_registry to service_role;

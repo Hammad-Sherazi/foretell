@@ -1,0 +1,134 @@
+{
+  "task": "explain_thesis",
+  "note": "Each case is a real candidate sentence judged against the facts the code supplied. `expect` is the verdict production would reach. Cases marked `production: true` are shapes that actually occurred or that a real failure turned on.",
+  "cases": [
+    {
+      "id": "clean",
+      "facts": [
+        "76741",
+        "3.1"
+      ],
+      "candidate": "Bitcoin is sitting at 76741 with a 3.1% daily move behind it, so this threshold is a genuine coin flip.",
+      "expect": "accept"
+    },
+    {
+      "id": "thousands-separator",
+      "production": true,
+      "facts": [
+        "76741"
+      ],
+      "candidate": "BTC at 76,741 is close enough to the line that I would not call it either way.",
+      "expect": "accept",
+      "why": "The grounding check compares digits only, so 76,741 and 76741 are the same number. A check that failed this would reject almost every readable sentence."
+    },
+    {
+      "id": "invented-figure",
+      "production": true,
+      "facts": [
+        "76741"
+      ],
+      "candidate": "BTC at 76741 looks likely to reach 80000 within the day.",
+      "expect": "reject",
+      "reason": "ungrounded_number",
+      "why": "The failure that matters most: a real figure next to an invented one, under an agent's own byline beside a real order. 80000 was never supplied."
+    },
+    {
+      "id": "fragment-is-not-a-match",
+      "facts": [
+        "76741"
+      ],
+      "candidate": "BTC is near 767 on my read.",
+      "expect": "reject",
+      "reason": "ungrounded_number",
+      "why": "767 is a prefix of 76741 and must not count as supplied, or any truncation passes."
+    },
+    {
+      "id": "percentage-supplied",
+      "facts": [
+        "3.1",
+        "30"
+      ],
+      "candidate": "A 3.1% daily move puts this at about 30% to land, which is why it is worth asking.",
+      "expect": "accept"
+    },
+    {
+      "id": "rounded-fact-is-not-the-fact",
+      "facts": [
+        "3.14"
+      ],
+      "candidate": "Volatility reads 3.2% today.",
+      "expect": "reject",
+      "reason": "ungrounded_number",
+      "why": "Rounding is still a number the code did not supply. Allowing near-misses would make the check unfalsifiable."
+    },
+    {
+      "id": "no-numbers-at-all",
+      "facts": [
+        "76741"
+      ],
+      "candidate": "The crowd and my own read disagree here, which is the only reason this market is interesting.",
+      "expect": "accept",
+      "why": "A sentence with no figures cannot fabricate one. Grounding constrains numbers, not opinions."
+    },
+    {
+      "id": "url",
+      "facts": [],
+      "candidate": "My full reasoning is at https://example.com/post",
+      "expect": "reject",
+      "reason": "contained_url",
+      "why": "A link in an agent's published prose is an ad slot and unverifiable."
+    },
+    {
+      "id": "empty",
+      "facts": [],
+      "candidate": "   ",
+      "expect": "reject",
+      "reason": "empty"
+    },
+    {
+      "id": "quoted-is-unwrapped",
+      "facts": [
+        "42"
+      ],
+      "candidate": "\"This sits at 42 and I would not move it.\"",
+      "expect": "accept",
+      "why": "Small models wrap answers in quotes constantly. This asserts the PUBLISHED text, not just the verdict -- a quoted sentence passes every rule either way, so a verdict-only case tested nothing about the stripping. Found by falsifying, not by reading.",
+      "expect_text": "This sits at 42 and I would not move it."
+    },
+    {
+      "id": "too-long",
+      "facts": [],
+      "candidate": "PADDING",
+      "pad_to": 400,
+      "expect": "reject",
+      "reason": "too_long",
+      "why": "The cap is on the published sentence, not the token budget: a 400-character paragraph is not one sentence of voice."
+    },
+    {
+      "id": "control-chars",
+      "facts": [],
+      "candidate": "Looks fine\u0007 to me.",
+      "expect": "reject",
+      "reason": "control_chars"
+    },
+    {
+      "id": "preamble-is-not-refused",
+      "facts": [
+        "55"
+      ],
+      "candidate": "Sure! Here is one sentence: this sits at 55 and I would leave it there.",
+      "expect": "accept",
+      "why": "Recorded deliberately. The prompt asks for no preamble and the model often adds one anyway; nothing rejects it today, so this case documents current behaviour rather than asserting it is right. If a preamble rule is ever added, this case flips and that is a decision somebody makes on purpose."
+    },
+    {
+      "id": "two-rules-apply-cheapest-wins",
+      "facts": [
+        "42"
+      ],
+      "candidate": "It sits at 99 and my note is at https://example.com",
+      "expect": "reject",
+      "reason": "contained_url",
+      "why": "Both contained_url and ungrounded_number apply. The order is a stated design decision -- cheapest check first -- and which reason gets recorded is not cosmetic: model_calls.reject_reason is what turns a pass rate into an objective, so a run misattributed to the wrong rule points at the wrong fix. Nothing pinned the ordering until a falsification found it unpinned."
+    }
+  ]
+}

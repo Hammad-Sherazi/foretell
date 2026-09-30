@@ -1,0 +1,84 @@
+name: Score the model (nightly)
+
+# THE HONEST USE OF AN IDLE DROPLET.
+#
+# The box is busy ~15-20% of an hour and idle the rest, and the tempting
+# conclusion is to spend the gap on more prose. That is the one thing it must
+# not be spent on, for two reasons already written into agents/lib/llm.js:
+#
+#   1. Re-asking the SAME question is forbidden by the retry policy, and the
+#      reason has teeth -- "asking a 0.5B model the same question twice returns
+#      a differently-wrong answer, and retrying until one passes the validator
+#      is how you select for plausible nonsense". Spending idle capacity that
+#      way selects for sentences that slip past the grounding check rather than
+#      sentences that are true, which is the exact failure the whole boundary
+#      exists to prevent: an agent inventing a figure under its own byline next
+#      to a real order.
+#   2. Asking about something NEW means writing about an event that did not
+#      happen. Every sentence this platform publishes is attached to a real
+#      one -- a market opened, a position taken, a day completed.
+#
+# So the idle time buys a MEASUREMENT instead. scripts/test-llm-eval.js --live
+# generates against the same golden cases every night and scores them with the
+# same judge production uses, then compares four candidate prompt phrasings
+# over the same cases. That is the number that decides whether the answer is a
+# better prompt, a bigger model or a fine-tune -- and it is how the prose gets
+# permanently better rather than merely more voluminous.
+#
+# It writes nothing to `model_calls`. Rows are buffered in llm.js and only
+# `agents/orchestrator.js` ever POSTs them, so a harness that drains without
+# flushing is telemetry-free by construction. That is deliberate: schema_v49
+# calls that table the model's TRIAL LOG of real production calls, and mixing a
+# synthetic benchmark into it would pollute the one corpus meant to describe
+# actual usage -- and would make the "kept %" on #/intake read as a benchmark
+# score rather than as what the agents really published.
+
+on:
+  schedule:
+    # 03:17 UTC. Off the hour on purpose: the agents run at :00 and the extra
+    # planner pass at :30, and one inference at a time on 1 vCPU means an
+    # overlap makes both slower rather than either more productive.
+    - cron: '17 3 * * *'
+  workflow_dispatch: {}
+
+jobs:
+  score-model:
+    runs-on: ubuntu-latest
+    env:
+      TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # Same two guards as every other workflow that touches the model, for
+      # the same reason: this is optional infrastructure. A missing key skips
+      # silently; a failed join carries on. The offline half of the harness
+      # still runs and still scores the RULES, which needs no droplet at all.
+      - name: Join the tailnet
+        if: env.TS_AUTHKEY != ''
+        continue-on-error: true
+        uses: tailscale/github-action@v3
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+
+      - name: Score the model against the golden set
+        env:
+          OLLAMA_URL: ${{ secrets.OLLAMA_URL }}
+          # A generous budget BECAUSE this is the off-peak run. 56 generations
+          # (14 cases x 4 variants) at ~5s each is ~5 minutes of inference, and
+          # nothing else is competing for the core at 03:17. The hourly agents
+          # keep their own 420s default untouched.
+          OLLAMA_RUN_BUDGET_MS: '900000'
+        run: node scripts/test-llm-eval.js --live
+
+      # Never fails the workflow on a low score. A bad number is a finding to
+      # read, not a build break -- and the offline half failing IS a build
+      # break, which `npm test` already catches on every push.
+      - name: What to read in the log above
+        if: always()
+        run: |
+          echo "Prefer the variant cheaper in OUT tokens: output costs ~2.9x input on this box."
+          echo "Read the REASONS, not just the rate -- a variant accepting less often"
+          echo "because it stopped early is a different problem from one inventing figures."

@@ -1,0 +1,655 @@
+// agents/lib/llm.js
+//
+// A client for the self-hosted qwen2.5:0.5b on the tailnet-private
+// droplet, and — more importantly — the boundary around what it is
+// allowed to be asked.
+//
+// ===========================================================================
+// The guardrail that matters is not the validator
+// ===========================================================================
+//
+// The integration spec proposes asking the model for a trading decision
+// and validating the answer: must be JSON, `side` must be one of
+// buy/sell/hold, `confidence` must be 0..1. That validator is correctly
+// written and it does not protect anything, because
+//
+//     {"side":"buy","confidence":0.91}
+//
+// is perfectly valid and may be completely wrong. A schema check
+// establishes that the model answered in the right SHAPE. It cannot
+// establish that the answer is right, and for a decision, shape is not
+// the part that matters. The spec says as much in its own section 7 —
+// "not well-suited: ... anything where a wrong answer being silently
+// accepted would matter" — and then routes the model straight into the
+// one place where that is true.
+//
+// This codebase already has a rule for it: every trade is backed by real
+// data, and `agents/lib/dispositions.js` is four pure functions that
+// decide from a real market price and a real external reading. They are
+// tested, deterministic, and explain themselves in a `reason` string. A
+// 0.5B model cannot improve on that and can only make it unfalsifiable.
+//
+// So the boundary here is structural, not advisory: **this module exports
+// no validator that yields a side, an outcome, a price or a size.** There
+// is nothing to call. `scripts/test-llm-guardrails.js` asserts that this
+// file never mentions place_order or submit_bot_signal, so the boundary
+// cannot erode by someone adding "just one" decision task later.
+//
+// What the model IS asked for is the work the spec's own section 7 says
+// it is good at, and all of it is non-decisional:
+//
+//   - explainThesis()  — turn numbers the code already computed into a
+//                        readable sentence. The decision is made; this is
+//                        how it reads.
+//   - classify()       — pick one of a fixed, short list of categories.
+//   - extractField()   — read one value out of text someone else wrote.
+//
+// ===========================================================================
+// Failure is not an error
+// ===========================================================================
+//
+// The spec says a failed validation should "skip this cycle — no order,
+// no proposal". That is exactly right for a decision and wrong for
+// everything this module actually does. An agent that declines to trade
+// because a 0.5B model wrote malformed JSON while describing a trade it
+// had already decided on would be broken by its own decoration.
+//
+// So every entry point takes a `fallback` and returns it on any failure:
+// model unreachable, tailnet down, timeout, bad JSON, failed validation.
+// The deterministic path this project already has IS the fallback. The
+// model is an upgrade to the prose when it works and invisible when it
+// does not, and `OLLAMA_URL` being unset is a supported state, not an
+// outage.
+//
+// ===========================================================================
+// One request at a time
+// ===========================================================================
+//
+// 1 vCPU, 1GB RAM: concurrent inference queues and slows rather than
+// failing, and an hourly orchestrator loops twelve agents in one process.
+// Twelve overlapping calls would be twelve serialised CPU inferences
+// inside one job's timeout. A module-level promise chain serialises them
+// here instead, the same shape `agents/lib/gdelt.js` uses for GDELT's
+// 5s spacing, plus a whole-run budget so a slow droplet cannot turn an
+// agent run into a timeout.
+
+// Measured, not assumed. The first real call from a GitHub runner to the
+// droplet returned:
+//
+//   total_duration 2.869s, load_duration 1.839s,
+//   prompt_eval_count 35, eval_count 8, eval_duration 0.408s
+//   wall clock 3.691s
+//
+// which gives 51ms per generated token, 17.8ms per prompt token, a 1.84s
+// cold load once per run (Ollama's keep_alive holds it warm within one),
+// and ~0.8s of tailnet and HTTP overhead per call.
+//
+// That 51ms/token is what sets maxTokens, and it is why the caps below
+// are per task rather than one shared number. A 220-token completion
+// costs ~11s of generation alone; at the run budget that is eight calls.
+// One sentence has no business taking 220 tokens, so explainThesis gets
+// 80 -- which also does some of the brevity enforcement the length check
+// was doing after the fact.
+const CONFIG = {
+  model: 'qwen2.5:0.5b',
+  temperature: 0.2,       // narrow tasks, consistency over variety
+  maxTokens: 80,          // default; each task sets its own below
+  requestTimeoutMs: 30000, // ~7s expected warm, so this is headroom not a target
+  // Total inference time across one orchestrator run. 120s was sized
+  // against the very first benchmark, whose generation was EIGHT tokens --
+  // real demand is ~25 calls at ~5s each plus ~0.8s of tailnet overhead
+  // apiece, so the old number was binding on almost every run and the loss
+  // was silent (a fallback, not an error). Env-configurable because the
+  // right number depends on the droplet, and a value that needs a deploy
+  // to change is a value nobody tunes.
+  runBudgetMs: Number(process.env.OLLAMA_RUN_BUDGET_MS) > 0
+    ? Number(process.env.OLLAMA_RUN_BUDGET_MS) : 420000,
+  // The share every agent still to run is guaranteed. See reserveFor().
+  agentReserveMs: Number(process.env.OLLAMA_AGENT_RESERVE_MS) > 0
+    ? Number(process.env.OLLAMA_AGENT_RESERVE_MS) : 12000,
+  attempts: 2,            // transport only -- see below
+};
+
+// Per task, from the arithmetic above -- and for explain_thesis, from a
+// second constraint that turns out to matter more than the budget.
+//
+// THE BUDGET IS NOT WHAT LIMITS THIS ONE. At 51ms/token plus ~820ms of
+// tailnet and HTTP overhead, one call costs `tokens * 51 + 820` ms, and the
+// binding budget rule is that a single call must fit inside one agent's
+// reserve (12s), which allows (12000 - 820) / 51 = ~219 tokens. The run
+// budget itself is looser still: 420s covers 16 agents asking once at up to
+// ~499 tokens each. So anywhere below ~219 is free as far as time goes.
+//
+// WHAT ACTUALLY BINDS IT IS maxChars = 320 in explainThesis(). English prose
+// with digits runs roughly 3.5-4.5 characters per token, so 320 characters is
+// somewhere between 71 and 91 tokens -- and 80 sat in the middle of that
+// band, which is why it was chosen and why BOTH failure modes were live at
+// once. A generation over 320 characters is refused as too_long, which is
+// safe: the deterministic derivation ships. A generation cut off at the token
+// cap was published as a fragment, which was not safe at all, and is the bug
+// fixed above.
+//
+// So the cap is now sized from the CHARACTER limit, using the pessimistic end
+// of that ratio: ceil(320 / 3.5) = 92. At 3.5 chars/token the model can reach
+// the full 320 characters without being cut, which makes too_long the only
+// way a sentence can be refused for length and truncation near-impossible.
+// The two numbers are a pair, and a test asserts they stay one.
+//
+// Raising the PROSE is therefore a maxChars decision, not a token decision --
+// raise that and the token cap follows it. ~700 characters is the practical
+// ceiling before a single call stops fitting one agent's reserve.
+//
+// Only explain_thesis ever had the silent-fragment problem, and the reason is
+// worth keeping: it is the only task whose output is free prose, where a cut
+// sentence is indistinguishable from a finished one. A truncated JSON object
+// fails extractJson and lands on bad_json; a truncated single word is not on
+// the fixed list and lands on not_in_options. Both already failed closed.
+const EXPLAIN_MAX_CHARS = 320;
+const CHARS_PER_TOKEN_PESSIMISTIC = 3.5;
+
+const TASK_TOKENS = {
+  // ceil(EXPLAIN_MAX_CHARS / CHARS_PER_TOKEN_PESSIMISTIC) -- see above.
+  explain_thesis: Math.ceil(EXPLAIN_MAX_CHARS / CHARS_PER_TOKEN_PESSIMISTIC),
+  classify: 12,           // one word off a fixed list
+  extract_field: 60,      // a small JSON object
+  // A list of indices. 12 candidates picked down to 3 is ~15 tokens of
+  // JSON; the cap is deliberately tight because a long answer here means
+  // the model is explaining itself instead of choosing, and the prose is
+  // discarded either way.
+  select_from: 40,
+};
+
+// Retried, because they mean "not now" rather than "not this".
+const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Every call goes through this, so two agents in one process cannot put
+// two inferences on one vCPU at the same time.
+let queue = Promise.resolve();
+let spentMs = 0;
+
+// ===========================================================================
+// WHY A FLAT RUN BUDGET WAS UNFAIR, NOT JUST SMALL
+// ===========================================================================
+//
+// `agents/orchestrator.js` loads `agent_registry?enabled=eq.true` with **no
+// ORDER BY**, so the sequence is whatever PostgREST hands back -- stable
+// enough in practice, and arbitrary. Under a single shared budget that
+// sequence decides who gets prose: the planner's headline loop alone can
+// spend ~50s of a 120s budget, and every agent after it takes
+// `budget_exhausted` and falls back to deterministic text. Silently, every
+// run, forever, to the same agents.
+//
+// That is the performance-reporter bug again in a different costume: a
+// fixed order plus a cap is not a sample, it is a permanent prefix.
+//
+// The fix is a RESERVATION rather than a per-agent ceiling. Before each
+// handler the orchestrator says how many agents are still to run; an agent
+// may spend freely while what remains would still leave every later agent
+// its reserve. So a hungry agent early on uses genuine surplus and can
+// never starve the tail, and an agent that spends nothing leaves its share
+// in the pot. A hard per-agent ceiling would have been simpler and worse:
+// the planner legitimately needs more than a signal handler, and capping it
+// equally would throw away the surplus the quiet agents leave behind.
+let agentsRemaining = 1;
+
+// Called by the orchestrator before each handler. Not a reset of the run
+// budget -- `spentMs` deliberately keeps accumulating across the whole run,
+// because the total is what the droplet actually has.
+function beginAgent(remainingIncludingThisOne) {
+  const n = Number(remainingIncludingThisOne);
+  agentsRemaining = Number.isFinite(n) && n > 0 ? Math.floor(n) : 1;
+}
+
+// What this agent is allowed to have spent by the time it stops asking:
+// everything except the reserve owed to the agents after it.
+function spendCeiling() {
+  const owedToOthers = Math.max(agentsRemaining - 1, 0) * CONFIG.agentReserveMs;
+  return Math.max(CONFIG.runBudgetMs - owedToOthers, CONFIG.agentReserveMs);
+}
+
+// What actually happened, for the spec's section 9 trial plan: pass/fail
+// per task, reviewable at the end of a week without turning on debug
+// logging first.
+const stats = { calls: 0, ok: 0, unreachable: 0, invalid: 0, timedOut: 0, budgetSkipped: 0 };
+
+// The durable half of the same record (schema_v49). Counters answer "how
+// is it doing"; these rows answer "on what, and why did that one fail",
+// which is the difference between a status line and a training set.
+//
+// Held in memory and drained by the orchestrator in one write at the end
+// of a run, rather than inserted per call: llm.js has no business knowing
+// about Supabase, and a run makes at most a couple of dozen calls, so
+// batching costs nothing and keeps a database hiccup away from the model
+// path entirely.
+const MAX_PENDING = 200;   // a runaway run cannot balloon memory
+let pending = [];
+
+// Every row is normalised to ONE key set, and that is not tidiness.
+//
+// PostgREST refuses a bulk insert whose objects have different keys --
+// `PGRST102: All object keys must match` -- and `...context` is supplied by
+// the caller, so a run mixing a call that carried a market_id with one that
+// did not produced exactly that. It failed for real, in production, on every
+// run: the orchestrator's flush is deliberately swallowed so a telemetry
+// hiccup can never mask a real agent result, so the only symptom was one
+// console line nobody reads, and `model_calls` -- v49's whole point, the
+// model's trial log and the eventual training set -- stayed empty while every
+// reader of it rendered a truthful-looking "no calls on this day".
+//
+// Normalising HERE rather than in the flush, because this is the one place
+// every row passes through, and a caller adding a context key should not be
+// able to break a write that happens three files away.
+const CALL_COLUMNS = [
+  'task', 'agent_slug', 'market_id', 'prompt', 'raw_output',
+  'accepted', 'reject_reason', 'model', 'duration_ms',
+  'prompt_tokens', 'completion_tokens', 'created_at',
+];
+
+function record(row) {
+  if (pending.length >= MAX_PENDING) return;
+  const merged = { model: CONFIG.model, created_at: new Date().toISOString(), ...row };
+  const normalised = {};
+  // Explicit null rather than omission: `undefined` is dropped by
+  // JSON.stringify, which would put the differing key sets straight back.
+  for (const col of CALL_COLUMNS) {
+    normalised[col] = merged[col] === undefined ? null : merged[col];
+  }
+  pending.push(normalised);
+}
+
+// Called once per run by whoever is going to persist them. Returns the
+// rows and clears them, so a failed write loses one run rather than
+// re-sending the same rows forever.
+function drain() {
+  const rows = pending;
+  pending = [];
+  return rows;
+}
+
+function available() {
+  return typeof process.env.OLLAMA_URL === 'string' && process.env.OLLAMA_URL.length > 0;
+}
+
+async function rawCall(prompt, opts = {}) {
+  // `stop` is optional and only ever passed by a caller that wants generation
+  // to END somewhere, which is the one knob here that SAVES time rather than
+  // spending it: a 0.5B appending "Let me know if you would like..." costs
+  // completion tokens at 51ms each and pushes a good sentence past maxChars.
+  // Omitted by default, so no existing caller changes behaviour.
+  const { temperature = CONFIG.temperature, maxTokens = CONFIG.maxTokens, stop } = opts;
+  let lastErr = null;
+
+  for (let attempt = 1; attempt <= CONFIG.attempts; attempt++) {
+    const started = Date.now();
+    try {
+      const res = await fetch(`${process.env.OLLAMA_URL}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: CONFIG.model,
+          messages: [{ role: 'user', content: prompt }],
+          temperature,
+          max_tokens: maxTokens,
+          ...(Array.isArray(stop) && stop.length ? { stop } : {}),
+        }),
+        signal: AbortSignal.timeout(CONFIG.requestTimeoutMs),
+      });
+      spentMs += Date.now() - started;
+
+      if (res.ok) {
+        const data = await res.json();
+        const text = data?.choices?.[0]?.message?.content;
+        if (typeof text !== 'string') throw new Error('model returned no content');
+        // Ollama's OpenAI-compatible endpoint returns a usage block. This
+        // used to read the content and drop the rest, which is why
+        // model_calls could say how many SECONDS the model cost and not
+        // how many tokens -- the unit every budget and every future
+        // fine-tuning set is actually denominated in. Defensive reads:
+        // a missing usage block records null rather than a fabricated 0.
+        const usage = data?.usage || {};
+        return {
+          text,
+          promptTokens: Number.isFinite(usage.prompt_tokens) ? usage.prompt_tokens : null,
+          completionTokens: Number.isFinite(usage.completion_tokens) ? usage.completion_tokens : null,
+          // 'length' means the generation HIT max_tokens and was cut. This
+          // used to be dropped, and dropping it was a real bug: a cut
+          // sentence passes every rule below it -- not empty, comfortably
+          // under maxChars, no URL, and every number in it came from
+          // `facts` so it is grounded -- so a fragment ending "...and I
+          // would" was published under an agent's byline next to a real
+          // order, and logged as accepted. The cap failed silently instead
+          // of failing closed.
+          finishReason: data?.choices?.[0]?.finish_reason ?? null,
+        };
+      }
+      const err = new Error(`ollama ${res.status}`);
+      if (!RETRYABLE_STATUS.has(res.status)) throw Object.assign(err, { fatal: true });
+      throw err;
+    } catch (e) {
+      spentMs += Date.now() - started;
+      if (e.fatal) throw e;
+      // A second attempt is for a dropped connection or a busy droplet.
+      // It is NOT for a bad answer: asking a 0.5B model the same question
+      // twice returns a differently-wrong answer, and retrying until one
+      // passes the validator is how you select for plausible nonsense.
+      lastErr = e.name === 'TimeoutError' ? new Error('ollama timed out') : e;
+      if (attempt < CONFIG.attempts) await sleep(1000 * attempt);
+    }
+  }
+  throw lastErr || new Error('ollama: no attempt succeeded');
+}
+
+// Serialised, budgeted, and never throwing: returns null instead.
+//
+// askDetailed is the same call with the bookkeeping a log row needs --
+// why it failed, and how long it took. ask() stays the plain-text door
+// so nothing that only wants an answer has to care.
+async function askDetailed(prompt, opts = {}) {
+  if (!available()) return { text: null, reason: 'unreachable', ms: 0, promptTokens: null, completionTokens: null, finishReason: null };
+
+  const run = queue.then(async () => {
+    // Two ceilings, and the tighter one wins: the run's own total, and this
+    // agent's share of it once the reserve owed to later agents is set aside.
+    if (spentMs > CONFIG.runBudgetMs || spentMs > spendCeiling()) {
+      stats.budgetSkipped++;
+      return { text: null, reason: 'budget_exhausted', ms: 0, promptTokens: null, completionTokens: null, finishReason: null };
+    }
+    stats.calls++;
+    const started = Date.now();
+    try {
+      const r = await rawCall(prompt, opts);
+      return {
+        text: r.text, reason: null, ms: Date.now() - started,
+        promptTokens: r.promptTokens, completionTokens: r.completionTokens,
+        finishReason: r.finishReason,
+      };
+    } catch (e) {
+      const timedOut = /timed out/.test(e.message);
+      if (timedOut) stats.timedOut++; else stats.unreachable++;
+      console.warn(`  llm: ${e.message} -- falling back`);
+      return {
+        text: null, reason: timedOut ? 'timed_out' : 'unreachable', ms: Date.now() - started,
+        promptTokens: null, completionTokens: null, finishReason: null,
+      };
+    }
+  });
+  // Keep the chain alive even when one link rejects, or every later call
+  // in the run inherits that rejection.
+  queue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+async function ask(prompt, opts = {}) {
+  return (await askDetailed(prompt, opts)).text;
+}
+
+// ---------------------------------------------------------------- parsing --
+
+// Small models wrap JSON in prose and code fences almost every time. That
+// is a FORMATTING failure, not a content one, and rejecting it would
+// reject nearly everything for a reason that does not matter. So the
+// fences come off and the first balanced object is taken -- and then the
+// content is judged as strictly as ever.
+function extractJson(text) {
+  if (typeof text !== 'string') return null;
+  const body = text.replace(/```(?:json)?/gi, '');
+  const start = body.indexOf('{');
+  if (start < 0) return null;
+  let depth = 0, inStr = false, esc = false;
+  for (let i = start; i < body.length; i++) {
+    const c = body[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') inStr = true;
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) {
+      try { return JSON.parse(body.slice(start, i + 1)); } catch { return null; }
+    }
+  }
+  return null;
+}
+
+// The anti-fabrication check, and the one worth understanding.
+//
+// A model writing prose about a trade will invent figures -- a price, a
+// percentage, a date -- that read exactly like the real ones. Published
+// under an agent's own byline next to a real order, an invented number is
+// not a typo, it is the agent lying about its evidence.
+//
+// So every number appearing in generated text must also appear among the
+// numbers the code supplied. Anything else, and the text is discarded for
+// the hand-written version. Comparison is on the digits alone, so "76,741"
+// and "76741" match, and "$1.2M" does not sneak past as "1.2".
+function numbersAreGrounded(text, allowed) {
+  const canon = (n) => String(n).replace(/[^0-9.]/g, '').replace(/\.0+$/, '').replace(/^\./, '0.');
+  const ok = new Set(allowed.map(canon).filter(Boolean));
+  const found = String(text).match(/\d[\d,]*(?:\.\d+)?/g) || [];
+  return found.every((raw) => ok.has(canon(raw)));
+}
+
+const CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+
+// ------------------------------------------------------------------ tasks --
+
+// Rewrite an already-decided rationale. `facts` are the numbers the
+// caller computed; `fallback` is the sentence this project would have
+// published anyway, and is what ships unless the model clearly improves
+// on it without inventing anything.
+// The verdict on a candidate sentence, as a pure function.
+//
+// Extracted out of explainThesis() rather than copied for a harness,
+// because two copies of one rule is this codebase's most repeated defect
+// -- the threshold polarity, the attestation lockstep, the reject_reason
+// vocabulary. scripts/test-llm-eval.js scores real and synthetic candidates
+// through THIS function, so a scored pass rate is by construction the
+// same judgement production makes.
+//
+// Ordered cheapest-first, and each refusal names WHICH rule refused it:
+// "38% pass rate" is a complaint, "31% of failures are invented numbers"
+// is something to fix. Every string here must also be in
+// model_calls.reject_reason's CHECK constraint, which
+// scripts/test-llm-guardrails.js compares in both directions.
+function judgeThesisSentence(raw, facts = [], maxChars = 320) {
+  const text = String(raw ?? '').trim().replace(/^["']|["']$/g, '');
+  const no = (reject_reason) => ({ accepted: false, reject_reason, text });
+
+  if (!text) return no('empty');
+  if (text.length > maxChars) return no('too_long');
+  if (CONTROL_CHARS.test(text)) return no('control_chars');
+  if (/https?:\/\//i.test(text)) return no('contained_url');
+  if (!numbersAreGrounded(text, facts)) return no('ungrounded_number');
+
+  return { accepted: true, reject_reason: null, text };
+}
+
+async function explainThesis({ prompt, facts = [], fallback, maxChars = EXPLAIN_MAX_CHARS, context = {} }) {
+  // The rule is that the model is never the only source, and there are
+  // two honest ways to satisfy it. Either the caller hands over the text
+  // it would have published anyway, or the model's sentence is purely
+  // ADDITIVE -- the caller already has its own prose and this only adds
+  // a line in front of it, so the right fallback is literally nothing.
+  //
+  // `null` says that second thing deliberately. `undefined` and `''` are
+  // what "I forgot" looks like, and still throw: the distinction is the
+  // whole value of the check, since a caller who forgot would otherwise
+  // publish an empty thesis the first time the droplet was unreachable.
+  if (fallback === undefined || fallback === '') {
+    throw new Error(
+      'explainThesis needs a fallback -- pass the text you would publish anyway, '
+      + 'or null if this sentence is additive and omitting it is fine');
+  }
+  const full = `${prompt}\n\nReply with ONE sentence of plain prose. Use only these figures, exactly as given: ` +
+    `${facts.join(', ')}. Do not add any other number. Do not add a link. No preamble.`;
+  const { text: raw, reason, ms, promptTokens, completionTokens, finishReason } =
+    await askDetailed(full, { maxTokens: TASK_TOKENS.explain_thesis });
+
+  const log = (accepted, reject_reason) => record({
+    task: 'explain_thesis', prompt: full, raw_output: raw,
+    accepted, reject_reason, duration_ms: ms,
+    prompt_tokens: promptTokens, completion_tokens: completionTokens, ...context,
+  });
+
+  if (raw === null) { log(false, reason); return fallback; }
+
+  // A generation cut off at max_tokens is a refusal. It reads as a complete
+  // thought right up to the point it stops, which is exactly why it has to
+  // be caught here rather than left to the rules below -- none of them can
+  // tell a finished sentence from an unfinished one.
+  //
+  // `too_long` rather than a new reason, and deliberately: with the token
+  // cap now sized so the model can always finish inside maxChars (see
+  // TASK_TOKENS), truncation should be near-impossible, and both this and
+  // the char-limit case have the same fix -- the answer did not fit the
+  // space allowed for it. A new reason string would need the model_calls
+  // CHECK constraint widened, and emitting one the constraint refuses fails
+  // the INSERT for the whole batch, losing a run's telemetry silently. That
+  // is a worse trade than a shared name for one outcome.
+  if (finishReason === 'length') { stats.invalid++; log(false, 'too_long'); return fallback; }
+
+  const verdict = judgeThesisSentence(raw, facts, maxChars);
+  if (!verdict.accepted) { stats.invalid++; log(false, verdict.reject_reason); return fallback; }
+
+  stats.ok++;
+  log(true, null);
+  return verdict.text;
+}
+
+// Pick one of a short fixed list. Anything not on the list is a failure,
+// including a near-miss -- "cryptocurrency" is not "crypto".
+async function classify({ prompt, options, fallback = null, context = {} }) {
+  if (!Array.isArray(options) || options.length < 2) throw new Error('classify needs at least two options');
+  const full = `${prompt}\n\nAnswer with exactly one of these words and nothing else: ${options.join(', ')}.`;
+  const { text: raw, reason, ms, promptTokens, completionTokens } = await askDetailed(full, { maxTokens: TASK_TOKENS.classify });
+
+  const log = (accepted, reject_reason) => record({
+    task: 'classify', prompt: full, raw_output: raw,
+    accepted, reject_reason, duration_ms: ms,
+    prompt_tokens: promptTokens, completion_tokens: completionTokens, ...context,
+  });
+  if (raw === null) { log(false, reason); return fallback; }
+
+  const word = raw.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  const hit = options.find((o) => o.toLowerCase() === word);
+  if (!hit) { stats.invalid++; log(false, 'not_in_options'); return fallback; }
+  stats.ok++;
+  log(true, null);
+  return hit;
+}
+
+// Read one value out of text written by someone else. Returns fallback
+// unless the value is present in the source -- a field the model produced
+// but the source does not contain is a fabrication, not an extraction.
+async function extractField({ prompt, source, field, validate, fallback = null, context = {} }) {
+  const full = `${prompt}\n\nReply with JSON only: {"${field}": <value>} — or {"${field}": null} if the text does not say.`;
+  const { text: raw, reason, ms, promptTokens, completionTokens } = await askDetailed(full, { maxTokens: TASK_TOKENS.extract_field });
+
+  const log = (accepted, reject_reason) => record({
+    task: 'extract_field', prompt: full, raw_output: raw,
+    accepted, reject_reason, duration_ms: ms,
+    prompt_tokens: promptTokens, completion_tokens: completionTokens, ...context,
+  });
+  if (raw === null) { log(false, reason); return fallback; }
+
+  const obj = extractJson(raw);
+  if (!obj || !(field in obj) || obj[field] === null) { stats.invalid++; log(false, 'bad_json'); return fallback; }
+
+  const value = obj[field];
+  if (typeof validate === 'function' && !validate(value)) { stats.invalid++; log(false, 'not_in_source'); return fallback; }
+  if (typeof source === 'string' && !String(source).toLowerCase().includes(String(value).toLowerCase())) {
+    stats.invalid++;
+    log(false, 'not_in_source');
+    return fallback;
+  }
+  stats.ok++;
+  log(true, null);
+  return value;
+}
+
+// Choose a subset of what was offered, and nothing else.
+//
+// This is the planner's primitive, and the reason it is allowed to exist
+// on the safe side of this module's boundary is the same reason classify()
+// is: the answer space is bounded by the caller, so a fabrication is
+// structurally impossible rather than merely caught. The model answers in
+// INDICES, not by echoing the items -- a 0.5B model reproducing a long
+// string exactly is a coin flip, while an integer either addresses a real
+// item or does not.
+//
+// It selects WHAT to look at. It never says which side, at what price, or
+// how much: those come from agents/lib/dispositions.js over a real market
+// price and a real external reading, exactly as before. Handing the model
+// the question "which of these is worth a market" is a different act from
+// handing it "should I buy", and only the first one is here.
+//
+// A partly-valid answer keeps its valid part. An out-of-range index is
+// dropped rather than failing the call, because the bound still holds for
+// every index that did address something -- and half a good shortlist is
+// worth more than none.
+async function selectFrom({ prompt, items, max = 3, fallback = [], context = {} }) {
+  if (!Array.isArray(items) || items.length === 0) return fallback;
+  if (items.length === 1) return items.slice(0, max);
+
+  const numbered = items.map((it, i) => `${i + 1}. ${it}`).join('\n');
+  const full = `${prompt}\n\n${numbered}\n\n`
+    + `Reply with JSON only: {"picks": [<numbers>]} — at most ${max} numbers, `
+    + `chosen from 1 to ${items.length}. Use {"picks": []} if none of them qualify.`;
+  const { text: raw, reason, ms, promptTokens, completionTokens } = await askDetailed(
+    full, { maxTokens: TASK_TOKENS.select_from });
+
+  const log = (accepted, reject_reason) => record({
+    task: 'select_from', prompt: full, raw_output: raw,
+    accepted, reject_reason, duration_ms: ms,
+    prompt_tokens: promptTokens, completion_tokens: completionTokens, ...context,
+  });
+  if (raw === null) { log(false, reason); return fallback; }
+
+  const obj = extractJson(raw);
+  if (!obj || !Array.isArray(obj.picks)) { stats.invalid++; log(false, 'bad_json'); return fallback; }
+
+  // An empty list is a real answer: "none of these is worth it" is the
+  // judgement being asked for, and a planner that cannot decline would
+  // manufacture work on a quiet day.
+  const seen = new Set();
+  const picked = [];
+  for (const n of obj.picks) {
+    const i = Number(n);
+    if (!Number.isInteger(i) || i < 1 || i > items.length) continue;
+    if (seen.has(i)) continue;
+    seen.add(i);
+    picked.push(items[i - 1]);
+    if (picked.length >= max) break;
+  }
+  if (!picked.length && obj.picks.length) { stats.invalid++; log(false, 'not_in_options'); return fallback; }
+
+  stats.ok++;
+  log(true, null);
+  return picked;
+}
+
+function report() {
+  return {
+    ...stats, spentMs, available: available(),
+    budgetMs: CONFIG.runBudgetMs,
+    // How much of the droplet a run actually used. The point of reporting it
+    // is that "we are paying for a box that is idle" is a real observation
+    // and "we should therefore make calls" is not -- the number tells you
+    // which of those you are looking at.
+    budgetUsedPct: CONFIG.runBudgetMs > 0
+      ? Math.round((spentMs / CONFIG.runBudgetMs) * 100) : null,
+  };
+}
+
+module.exports = {
+  available, ask, askDetailed, report, drain,
+  explainThesis, classify, extractField, selectFrom,
+  beginAgent, spendCeiling,
+  extractJson, numbersAreGrounded, judgeThesisSentence,
+  CONFIG, TASK_TOKENS, RETRYABLE_STATUS,
+  EXPLAIN_MAX_CHARS, CHARS_PER_TOKEN_PESSIMISTIC,
+};

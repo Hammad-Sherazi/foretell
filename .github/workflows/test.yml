@@ -1,0 +1,43 @@
+name: Tests
+
+# The offline suites on every push and pull request. No secrets, no
+# network, no database -- so this runs on forks and on a first-time
+# contributor's PR without anyone granting anything.
+#
+# These suites exist because of a specific class of bug this codebase has
+# already been bitten by: two files that are each individually correct and
+# wrong only in relation to each other. The threshold-polarity bug (markets
+# resolving backwards for weeks) and the attestation lockstep check are both
+# that shape. Nothing but a test catches those, and a test nobody runs
+# catches nothing -- hence CI.
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch: {}
+
+jobs:
+  offline:
+    name: Offline suites
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm test
+
+  schema:
+    name: Migration chain
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Postgres server binaries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql
+      - name: Apply every migration to a throwaway cluster
+        # The runner is not root, so the harness runs the cluster as the
+        # current user rather than needing a postgres account.
+        run: npm run test:schema

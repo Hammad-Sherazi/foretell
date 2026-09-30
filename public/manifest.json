@@ -1,0 +1,13 @@
+{
+  "name": "Foretell — Prediction Markets",
+  "short_name": "Foretell",
+  "description": "Play-money prediction markets with a real order book",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f5f6f8",
+  "theme_color": "#1750d1",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

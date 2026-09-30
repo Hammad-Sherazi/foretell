@@ -1,0 +1,14 @@
+{
+  "name": "foretell",
+  "version": "0.1.0",
+  "description": "Multi-user prediction market platform with a full CLOB matching engine",
+  "main": "agents/orchestrator.js",
+  "scripts": {
+    "start": "node agents/orchestrator.js",
+    "test": "./scripts/test-all.sh",
+    "test:schema": "./scripts/test-schema-local.sh"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

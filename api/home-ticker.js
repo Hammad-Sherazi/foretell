@@ -1,0 +1,140 @@
+// GET /api/home-ticker
+//
+// Both homepage tickers -- crypto prices and news article counts -- from
+// one edge-cached endpoint.
+//
+// ---------------------------------------------------------------------
+// Why they are fetched server-side
+//
+// Each used to be called directly from the visitor's browser on every
+// page load. The original rationale was sound as far as it went: both
+// CoinGecko and GDELT are free, keyless and CORS-permitted, so there was
+// nothing secret to protect. What it missed is that both rate-limit per
+// SOURCE IP, and "once per visitor per page load" is the wrong shape for
+// a number that is identical for everyone and changes slowly.
+//
+// GDELT broke first. Its limit is one request per 5 seconds per IP; the
+// component paced 5.5s between topics, but per component instance, so
+// two page loads within five seconds start two independent loops and the
+// cleanup's `cancelled` flag cannot recall a request already in flight.
+// A reload was enough to earn a 429 -- and because GDELT omits
+// Access-Control-Allow-Origin on error responses, the browser reported
+// that 429 as a CORS failure, naming entirely the wrong problem.
+//
+// ---------------------------------------------------------------------
+// Why they share one function
+//
+// Vercel counts every file under api/ as a Serverless Function and the
+// Hobby plan allows twelve per deployment. This project was at exactly
+// twelve; splitting these into api/crypto-ticker.js and
+// api/news-ticker.js took it to fourteen and broke every deployment on
+// the branch for about eight seconds' worth of build, while GitHub
+// Actions stayed green and said nothing.
+//
+// They cost nothing by sharing: different hosts, so they run
+// concurrently and the whole handler takes about as long as the slower
+// one alone. Crypto does not wait behind GDELT's 5s pacing.
+
+const { pricesWithChange } = require('../agents/lib/coingecko');
+const { articleCount } = require('../agents/lib/gdelt');
+
+// Eight, not three, and the count is free. CoinGecko's /simple/price
+// takes every id in ONE request, so this is the same single upstream
+// call three coins made -- there was never a technical ceiling here, it
+// was just a short list nobody revisited.
+//
+// Note the asymmetry with TOPICS below, which looks like the same kind
+// of list and is not: GDELT is one request PER topic, paced 5s apart, so
+// topics cost real time and coins cost nothing. Do not "balance" these.
+const COINS = [
+  { id: 'bitcoin', label: 'BTC' },
+  { id: 'ethereum', label: 'ETH' },
+  { id: 'solana', label: 'SOL' },
+  { id: 'ripple', label: 'XRP' },
+  { id: 'binancecoin', label: 'BNB' },
+  { id: 'dogecoin', label: 'DOGE' },
+  { id: 'cardano', label: 'ADA' },
+  { id: 'avalanche-2', label: 'AVAX' },
+];
+
+// Two topics, not three, and the reason is a hard budget rather than
+// taste. gdelt.js paces requests 5s apart, so N topics take roughly
+// (N-1)*5s against a 10s function ceiling. Three would put the last
+// request at t~10s, and a run that always skips its last topic always
+// has a non-empty `errors`, so it always takes the short cache window
+// below -- turning four upstream bursts an hour into sixty, a nastier
+// version of the per-IP problem this endpoint exists to fix.
+const TOPICS = ['artificial intelligence', 'Federal Reserve'];
+const WINDOW_HOURS = 12;
+
+const CONFIG = { deadlineMs: 7000 };
+
+async function loadCoins() {
+  try {
+    const prices = await pricesWithChange(COINS.map((c) => c.id));
+    return {
+      coins: COINS.map(({ id, label }) => ({
+        id, label,
+        usd: prices[id]?.price ?? null,
+        change24hPct: prices[id]?.change24hPct ?? null,
+      })),
+      error: null,
+    };
+  } catch (e) {
+    // Every coin keeps its slot. A missing price renders as absent; it
+    // must never render as zero, which would be a lie.
+    return { coins: COINS.map(({ id, label }) => ({ id, label, usd: null, change24hPct: null })), error: e.message };
+  }
+}
+
+async function loadTopics() {
+  const started = Date.now();
+  const topics = [];
+  const errors = [];
+
+  for (const topic of TOPICS) {
+    if (Date.now() - started > CONFIG.deadlineMs) {
+      errors.push(`${topic}: skipped, ran out of time`);
+      topics.push({ topic, count: null });
+      continue;
+    }
+    try {
+      topics.push({ topic, count: await articleCount(topic, WINDOW_HOURS) });
+    } catch (e) {
+      errors.push(`${topic}: ${e.message}`);
+      topics.push({ topic, count: null });
+    }
+  }
+  return { topics, errors };
+}
+
+module.exports = async (req, res) => {
+  // Concurrently: different hosts, no shared rate limit, and the crypto
+  // half has no reason to wait behind GDELT's pacing.
+  const [crypto, news] = await Promise.all([loadCoins(), loadTopics()]);
+
+  const errors = [...(crypto.error ? [`crypto: ${crypto.error}`] : []), ...news.errors];
+
+  // Only a clean run earns the long window. Caching a rate-limited run
+  // would pin an empty ticker in front of every visitor for as long as
+  // the cache holds -- the original bug, centralised and longer-lived.
+  //
+  // 60s rather than the crypto half's natural 15, because a partial
+  // response here is usually GDELT rate-limiting us and retrying every
+  // 15s is how that stays true.
+  res.setHeader('Cache-Control', errors.length
+    ? 'public, s-maxage=60'
+    : 'public, s-maxage=300, stale-while-revalidate=86400');
+
+  res.status(200).json({
+    as_of: new Date().toISOString(),
+    window_hours: WINDOW_HOURS,
+    coins: crypto.coins,
+    topics: news.topics,
+    errors,
+  });
+};
+
+module.exports.CONFIG = CONFIG;
+module.exports.TOPICS = TOPICS;
+module.exports.COINS = COINS;

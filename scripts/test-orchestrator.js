@@ -1,0 +1,258 @@
+// scripts/test-orchestrator.js
+//
+//   node scripts/test-orchestrator.js
+//
+// The orchestrator's failure path, which until now wrote nothing.
+//
+// A failing agent logged to stderr, incremented a counter and moved on.
+// agent_registry was left untouched, so last_run_at stayed null forever
+// and the only account of what went wrong lived in a GitHub Actions log.
+//
+// That was survivable while every agent was ours -- we can read the log.
+// It stopped being survivable the moment operators could register their
+// own (schema_v45): someone who mistypes their account password gets an
+// agent that silently never runs, and the panel that is supposed to show
+// them what it did shows an indefinite blank instead.
+//
+// Nothing here talks to a network. Supabase and every handler are stubbed
+// at fetch and at the module registry.
+
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const ROOT = path.join(__dirname, '..');
+const Module = require('module');
+
+const realLog = console.log;
+const realWarn = console.warn;
+const realError = console.error;
+
+let passed = 0;
+// Report through the REAL console, captured before the suite stubs them out.
+// The stubs exist to silence the orchestrator's own logging, and they were
+// silencing this too: a failing assertion set process.exitCode and printed
+// nothing, so `npm test` said SOME FAILED without ever saying which one. That
+// is the same invisible-failure shape this repo keeps finding in production.
+async function test(name, fn) {
+  try { await fn(); passed++; realLog(`  ok  ${name}`); }
+  catch (e) { realError(`FAIL  ${name}\n      ${e.message}`); process.exitCode = 1; }
+}
+
+const realFetch = global.fetch;
+const realEnv = { ...process.env };
+
+process.env.SUPABASE_URL = 'https://db.invalid';
+process.env.SUPABASE_ANON_KEY = 'anon';
+process.env.SUPABASE_SERVICE_ROLE_KEY = 'service';
+
+// Swap the handler module the orchestrator requires, so a test can make
+// an agent succeed or throw without a real data source.
+//
+// require.cache alone is not enough: Node resolves the path before it
+// consults the cache, and a file that does not exist on disk fails at
+// resolution. So resolution is intercepted for this one path.
+const HANDLER = path.join(__dirname, '..', 'agents', 'stub-handler.js');
+const realResolve = Module._resolveFilename;
+Module._resolveFilename = function (request, ...rest) {
+  if (request === HANDLER) return HANDLER;
+  return realResolve.call(this, request, ...rest);
+};
+function installHandler(fn) {
+  require.cache[HANDLER] = { id: HANDLER, filename: HANDLER, loaded: true, exports: fn };
+}
+
+const { main } = require('../agents/orchestrator');
+
+// Records every PATCH the orchestrator sends to agent_registry.
+function stub({ agents, handler }) {
+  installHandler(handler);
+  const patches = [];
+  global.fetch = async (url, options = {}) => {
+    if (url.includes('/rest/v1/agent_registry') && options.method === 'PATCH') {
+      patches.push({ url, body: JSON.parse(options.body) });
+      return { status: 204, ok: true, json: async () => ({}), text: async () => '' };
+    }
+    if (url.includes('/rest/v1/agent_registry')) {
+      return { status: 200, ok: true, json: async () => agents, text: async () => JSON.stringify(agents) };
+    }
+    if (url.includes('/auth/v1/token')) {
+      const body = JSON.parse(options.body);
+      // A wrong password is the single likeliest way an operator's own
+      // agent fails, so the stub models it exactly as Supabase does.
+      if (body.password !== 'right-password') {
+        return { status: 400, ok: false, json: async () => ({ error: 'invalid_grant', message: 'Invalid login credentials' }) };
+      }
+      return { status: 200, ok: true, json: async () => ({ access_token: 'token' }) };
+    }
+    throw new Error(`unexpected url: ${url}`);
+  };
+  return patches;
+}
+
+const AGENT = {
+  id: 'agent-1', slug: 'testbot', handler: 'stub-handler',
+  account_id: 'acc-1', config: {}, credential_password: 'right-password',
+  users: { username: 'testbot' },
+};
+
+(async () => {
+  console.log = () => {}; console.warn = () => {}; console.error = () => {};
+
+  await test('a successful run records its result', async () => {
+    const patches = stub({ agents: [AGENT], handler: async () => ({ reacted: ['m1'] }) });
+    await main();
+    assert.strictEqual(patches.length, 1);
+    assert.deepStrictEqual(patches[0].body.last_result, { reacted: ['m1'] });
+    assert.ok(patches[0].body.last_run_at, 'last_run_at was not stamped');
+  });
+
+  await test('a THROWN handler still records last_run_at and the error', async () => {
+    // The gap this suite exists for. Before, this wrote nothing at all.
+    const patches = stub({
+      agents: [AGENT],
+      handler: async () => { throw new Error('CoinGecko 503'); },
+    });
+    await main();
+    assert.strictEqual(patches.length, 1, 'a failed agent must still write a row');
+    assert.ok(patches[0].body.last_run_at, 'last_run_at was not stamped on failure');
+    assert.match(patches[0].body.last_result.error, /CoinGecko 503/);
+  });
+
+  await test('a wrong password is recorded, not just logged', async () => {
+    // An operator mistyping their password is the likeliest failure of
+    // the whole self-serve flow, and the one they can least diagnose.
+    const patches = stub({
+      agents: [{ ...AGENT, credential_password: 'wrong-password' }],
+      handler: async () => ({ reacted: [] }),
+    });
+    await main();
+    assert.strictEqual(patches.length, 1);
+    assert.match(patches[0].body.last_result.error, /sign-in failed/i);
+  });
+
+  await test('the recorded error is bounded', async () => {
+    // last_result is shown verbatim in the operator's panel; an
+    // unbounded upstream error body should not land there whole.
+    const patches = stub({
+      agents: [AGENT],
+      handler: async () => { throw new Error('x'.repeat(5000)); },
+    });
+    await main();
+    assert.ok(patches[0].body.last_result.error.length <= 500,
+      `error was ${patches[0].body.last_result.error.length} chars`);
+  });
+
+  await test('one agent failing does not stop the next', async () => {
+    let calls = 0;
+    const patches = stub({
+      agents: [
+        { ...AGENT, id: 'a1', slug: 'bad', users: { username: 'bad' } },
+        { ...AGENT, id: 'a2', slug: 'good', users: { username: 'good' } },
+      ],
+      handler: async () => { calls++; if (calls === 1) throw new Error('first one fails'); return { ok: true }; },
+    });
+    await main();
+    assert.strictEqual(patches.length, 2, 'both agents should have written a row');
+    assert.match(patches[0].body.last_result.error, /first one fails/);
+    assert.deepStrictEqual(patches[1].body.last_result, { ok: true });
+  });
+
+  await test('an agent with no linked account is skipped without a crash', async () => {
+    const patches = stub({ agents: [{ ...AGENT, users: null }], handler: async () => ({}) });
+    await main();
+    assert.strictEqual(patches.length, 0);
+  });
+
+  global.fetch = realFetch;
+  Module._resolveFilename = realResolve;
+  console.log = realLog; console.warn = realWarn; console.error = realError;
+
+  test('the extra planner pass cannot spend an hour-gated API budget twice', () => {
+    // The trap this guards. finance-factory and finance-signal gate on
+    // `active_hour_mod` against the UTC HOUR to split Alpha Vantage's 25
+    // requests a day. Running the whole orchestrator a second time inside the
+    // same hour would spend that budget twice with both agents believing they
+    // were on-cycle -- so the extra pass MUST be scoped to one handler.
+    const wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'planner.yml'), 'utf8');
+    assert.ok(/ONLY_HANDLER:\s*planner/.test(wf),
+      'planner.yml runs the orchestrator without ONLY_HANDLER, so it runs every enabled agent');
+    assert.ok(!/cron:\s*'0 \* \* \* \*'/.test(wf),
+      'planner.yml carries the same hourly cron as agents.yml, so the two passes collide');
+    assert.ok(/cron:\s*'30 \* \* \* \*'/.test(wf),
+      'planner.yml has no half-past schedule, so the extra pass never runs');
+
+    // And the orchestrator has to honour it, or the workflow is decoration.
+    const src = fs.readFileSync(path.join(ROOT, 'agents', 'orchestrator.js'), 'utf8');
+    assert.ok(/ONLY_HANDLER/.test(src),
+      'orchestrator.js ignores ONLY_HANDLER, so the scoped pass runs everything anyway');
+    assert.ok(/a\.handler === onlyHandler/.test(src),
+      'ONLY_HANDLER is read but never used to filter the agent list');
+  });
+
+  test('the full hourly pass is still unscoped', () => {
+    // The mirror of the check above. If agents.yml ever picked up an
+    // ONLY_HANDLER of its own, every agent but one would silently stop running
+    // and the only symptom would be a quiet board.
+    const wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'agents.yml'), 'utf8');
+    assert.ok(!/ONLY_HANDLER/.test(wf),
+      'agents.yml now scopes itself to one handler, so every other agent has stopped running');
+    assert.ok(/cron:\s*'0 \* \* \* \*'/.test(wf), 'agents.yml lost its hourly schedule');
+  });
+
+  // -------------------------------------------------------------------
+  // THE NIGHTLY EVAL: idle capacity spent on a measurement, not more prose.
+  //
+  // Why it must not be more prose is in llm.js's own retry policy: re-asking a
+  // 0.5B the same question returns a differently-wrong answer, so spending
+  // idle time that way selects for sentences that slip past the grounding
+  // check rather than sentences that are true. And asking about something NEW
+  // means writing about an event that did not happen.
+  await test('the nightly eval runs the live harness, off the hour, and cannot fail the run', () => {
+    const wf = fs.readFileSync(
+      path.join(__dirname, '..', '.github', 'workflows', 'model-eval.yml'), 'utf8');
+
+    assert.ok(/--live/.test(wf),
+      'the nightly job omits --live, so it scores the rules the offline suite '
+      + 'already scores and never touches the model at all');
+
+    // Off :00 and off :30 -- one inference at a time on 1 vCPU means an overlap
+    // with the agents or the extra planner pass makes both slower rather than
+    // either more productive.
+    const cron = (wf.match(/cron:\s*'([^']+)'/) || [])[1];
+    assert.ok(cron, 'model-eval.yml has no schedule');
+    const minute = cron.split(/\s+/)[0];
+    assert.ok(minute !== '0' && minute !== '30',
+      `the eval is scheduled at minute ${minute}, colliding with the agents (:00) `
+      + 'or the extra planner pass (:30)');
+
+    assert.ok(/if:\s*env\.TS_AUTHKEY != ''/.test(wf),
+      'the tailnet step is not guarded on the key existing');
+    assert.ok(/continue-on-error:\s*true/.test(wf),
+      'a failed tailnet join would fail the nightly job rather than being survived');
+  });
+
+  await test('the eval harness writes nothing to model_calls', () => {
+    // Load-bearing twice over, so asserted rather than trusted. Rows are
+    // buffered by llm.js's record() and only orchestrator.js ever POSTs them,
+    // so a harness that drains without flushing is telemetry-free BY
+    // CONSTRUCTION -- which is exactly the kind of claim that stops being true
+    // the moment somebody adds a convenience.
+    //
+    // Why it matters: schema_v49 calls model_calls the model's trial log of
+    // REAL production calls, and 56 synthetic generations a night would swamp
+    // the ~25-35 real ones, making the "kept %" on #/intake read as a
+    // benchmark score rather than as what the agents actually published.
+    const src = fs.readFileSync(path.join(__dirname, 'test-llm-eval.js'), 'utf8');
+    const code = src.split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n');
+
+    assert.ok(!/model_calls/.test(code),
+      'the harness names model_calls in code -- it must not write telemetry');
+    assert.ok(!/rest\/v1/.test(code) && !/supabase/i.test(code),
+      'the harness reaches Supabase, so it can write the trial log');
+    assert.ok(/llm\.drain\(\)/.test(code),
+      'the harness never drains, so buffered rows accumulate across a 56-call run');
+  });
+
+  process.env = realEnv;
+  console.log(`\n${passed} passed${process.exitCode ? ', SOME FAILED' : ', all green'}\n`);
+})();

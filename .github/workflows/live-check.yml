@@ -1,0 +1,51 @@
+name: Live check
+
+# Deliberately NOT on a schedule. This writes to the real Supabase
+# project -- two throwaway accounts, one market and a handful of
+# challenge rows, all deleted at the end -- so it runs only when a human
+# asks for it, from the Actions tab.
+#
+# What it is for: proving a migration actually applied to THIS project,
+# and that PostgREST can resolve the calls agents make. Neither is
+# something the local schema harness can answer. schema_v27 sat unapplied
+# for weeks; schema_v24/v25 were documented as reconciled while the
+# deployed function was still the old one; schema_v60's duplicate
+# create_challenge broke every agent call for a day with no symptom but a
+# line in last_result.
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 'Which live reconciliation to run'
+        required: true
+        default: challenges
+        type: choice
+        options:
+          - challenges
+          - v4-v5
+
+jobs:
+  live-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Challenges, forecast cap and their reads (schema_v59-v62)
+        if: inputs.suite == 'challenges'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/test-challenges-live.js
+
+      - name: Abuse detection and the agent pipeline (schema_v4/v5)
+        if: inputs.suite == 'v4-v5'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          APP_VERIFY_SECRET: ${{ secrets.APP_VERIFY_SECRET }}
+        run: node scripts/test-v4-v5-live.js

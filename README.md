@@ -1,0 +1,417 @@
+# Foretell — a multi-user prediction market platform
+
+`supabase/` + `api/` + `public/` — Supabase Postgres + Auth + Realtime,
+with a static frontend on Vercel.
+
+A real CLOB (central limit order book) prediction market with accounts,
+play-money balances, comments, and a leaderboard — built with **zero
+external npm dependencies**, so it runs anywhere Node runs, no `npm
+install` required.
+
+This repo used to carry a second, parallel implementation in `server/` +
+`public-local-demo/`: a zero-dependency local demo with its own matching
+engine, auth and store. It was deleted in September 2026 because it had
+become a liability rather than a convenience — nothing deployed
+referenced it, no test exercised it, and its matching engine carried none
+of the trust-tier or post-resolution guards the real one does, so anyone
+reading it to understand the rules learned the wrong rules. See
+`docs/audit-2026-09-13.md` for the reasoning.
+
+## Deploy the real version (Supabase + Vercel)
+
+**1. Create a Supabase project.** [supabase.com](https://supabase.com) →
+New project. Note the project URL and the `anon` public API key
+(Project Settings → API).
+
+**2. Run the schema.** Open the SQL Editor in your Supabase project,
+paste in the entire contents of `supabase/schema.sql`, and run it. This
+creates the tables, Row Level Security policies, and the matching-engine
+functions (`place_order`, `cancel_order`, `resolve_market`).
+
+**3. Turn off email confirmation** (Authentication → Providers → Email
+→ toggle off "Confirm email"). This app uses usernames, not real email
+addresses (it synthesizes `username@foretell.local` behind the scenes),
+so there's no inbox to confirm from — leaving confirmation on would
+lock everyone out after signup.
+
+**4. Enable Realtime on the tables** (Database → Replication) if the
+`alter publication` line at the bottom of the schema didn't already
+take — toggle on `markets`, `orders`, `trades`, `comments`, `positions`.
+
+**5. Push this repo to GitHub, then import it in Vercel.** New Project
+→ Import from GitHub → select the repo. Vercel will detect
+`vercel.json` and serve `public/` as static files with `api/` as
+serverless functions — no build step needed.
+
+**6. Set environment variables in Vercel** (Project Settings →
+Environment Variables):
+- `SUPABASE_URL` — your project URL
+- `SUPABASE_ANON_KEY` — the `anon` public key (safe to expose; RLS is
+  what actually restricts access, not secrecy of this key)
+
+**7. Deploy.** That's it — no build command required.
+
+### A note on how much of this I could actually test
+
+This was first built in a sandbox with no network access, so the SQL
+could not be run against a real Postgres instance. That is no longer the
+state of things: the schema has been applied to a live Supabase project
+and driven by real agents through many hourly runs, and `npm test` runs
+the offline suites on every push (`.github/workflows/test.yml`).
+
+What is still *not* covered by an automated test is the frontend —
+`public/app.js` has no DOM harness, so changes there are verified by
+reading and by using the deployed site. Worth knowing before trusting a
+green test run to mean the UI works.
+
+## What's actually in here
+
+- **Matching engine** (`place_order` / `match_secondary` / `match_mint` in
+  `supabase/schema.sql`) — genuine price-time-priority limit order book,
+  not an AMM. Two ways trades happen:
+  - **Resale**: a sell order matches a buy order at the same/better price.
+  - **Minting**: a YES-buy and a NO-buy whose prices sum to ≥100¢ combine
+    to mint a new complete share pair, backed by exactly $1 of pooled
+    collateral. This is how liquidity enters a fresh market — without it,
+    nobody could ever sell first, since nobody would hold shares yet.
+    (Same idea as Polymarket's conditional-token minting, simplified.)
+  - No naked shorting: selling YES you don't own isn't allowed — buy NO
+    instead, which mints your short position for you.
+- **Accounts & auth** — Supabase Auth, with a synthesized email per
+  username so people sign up with a username alone. Every new user starts
+  with $1,000 in play money. Trust tier gates what they can do
+  (`trust_tier()` in `schema_v4_security.sql`).
+- **Persistence** — Supabase Postgres. Row Level Security is the access
+  boundary; every mutation goes through a `SECURITY DEFINER` function
+  that checks `auth.uid()` and the right capability flag.
+- **Live updates** — Supabase Realtime pushes order book, price, comment
+  and resolution changes to every connected client.
+- **Frontend** (`public/app.js`) — React, loaded straight from a CDN in
+  the browser with `htm` for JSX-like syntax. No bundler, no build step.
+  Hash-based routing (`#/`, `#/m/:id`, `#/u/:username`, `#/leaderboard`).
+- **Social layer** — comments per market, public profiles (positions +
+  markets created), and a net-worth leaderboard (cash + mark-to-market
+  value of open positions).
+
+## Why there are no dependencies
+
+It was built in a sandboxed environment with no network access for
+`npm install`, so everything is hand-rolled on Node's built-ins
+(`http`, `fs`, `crypto`) with React loaded from a CDN in the browser.
+That constraint turned out to be worth keeping: there is no build step,
+no lockfile to drift, and nothing to audit for supply-chain risk.
+
+## API surface
+
+The frontend talks to Supabase directly (`supabase.from(...)`,
+`supabase.rpc(...)`), guarded by Row Level Security — there is no custom
+REST API in front of it, by design. RLS is the access boundary, so the
+rules hold for anyone hitting the Supabase API directly rather than only
+for people who go through our frontend.
+
+What *is* published is a versioned, documented contract over that RPC
+surface, plus the endpoints in `api/`:
+
+| Endpoint | What |
+|---|---|
+| `GET /api/contract` | Versioned public API contract (`api/v1/[resource].js`) |
+| `GET /api/dataset` | Public dataset — every score independently recomputable |
+| `GET /api/methodology` | How the scoring works, versioned |
+| `GET /api/config` | Public client config (Supabase URL, anon key, Turnstile site key) |
+| `POST /api/verify` | Turnstile check, then marks the caller verified |
+| `GET /api/home-ticker` | Edge-cached crypto spot prices and GDELT article counts for the homepage |
+| `GET /api/card/:username`, `/badge/:username` | Share card and embeddable Standing badge |
+| `GET /api/market/:id` | Server-rendered market page for link unfurling |
+| `GET /sitemap.xml`, `/robots.txt` | Indexing |
+| `POST /api/cron/maintenance` | Nightly job, `CRON_SECRET`-protected |
+
+The table above lists paths; `GET /api/contract` is the authoritative,
+machine-readable version and is what a third party should build against.
+
+## Hardening for real use
+
+This is a full-featured demo, not a production exchange. Before you'd
+trust it with real stakes:
+
+1. **Swap JSON files for a real database** (Postgres). The `store.js`
+   interface (`get`/`put`/`list`/`delete`) is designed to make this a
+   contained change.
+2. **Move matching off the request thread** into a proper job/queue
+   model if you expect concurrent load — right now it's synchronous
+   per-request, which is correct but not horizontally scalable.
+3. **Add rate limiting and input validation hardening** on the API.
+4. **If real money is ever involved**, you're now building a regulated
+   financial exchange (see how Kalshi vs. Polymarket differ in
+   regulatory approach) — that's a legal project, not just an
+   engineering one.
+5. **Add market categories, search, and images** for the polish layer.
+
+---
+
+## v2/v3 features: bots, admin, rewards
+
+### Making someone an admin
+
+There is deliberately **no** function to grant admin rights from the app —
+so no bug or compromised session can escalate anyone to admin. Do it by
+hand, once, in the Supabase SQL editor:
+
+```sql
+update public.users set is_admin = true where username = 'yourname';
+```
+
+Then reload the app; an "Admin" link appears in the nav.
+
+### Bots
+
+Bots are ordinary accounts flagged `is_bot = true` (toggle from the admin
+panel, or `update public.users set is_bot = true where username = '...'`).
+
+The separation is enforced in the database, not the UI:
+- `place_order` **raises an exception** for any bot account — a bot cannot
+  trade, cannot hold a balance-affecting position, and cannot win or lose
+  play money, even if it calls the API directly.
+- Bots instead call `submit_bot_signal(market_id, outcome, confidence, note)`,
+  which writes to a separate `bot_signals` table that never touches the
+  order book or price.
+- The market page shows aggregated bot sentiment in its own clearly
+  labelled panel, visually distinct from the real price.
+- Bots get their own leaderboard ranked on signal accuracy against
+  resolved markets, since net worth is meaningless for them.
+
+A bot signs in exactly like a human (same Supabase Auth endpoint), so a
+script just needs to `signInWithPassword` and then call the RPC.
+
+### Resolution workflow
+
+Replaces the v1 "creator resolves, money moves instantly" model, which let
+a creator holding a losing position resolve dishonestly:
+
+```
+open --propose_resolution--> pending_resolution --(24h, no disputes)--> resolved
+                                    |
+                              dispute_resolution
+                                    v
+                                 disputed --admin_resolve_market--> resolved
+```
+
+The creator proposes but can never finalize their own payout. Any user can
+dispute during the window with a stated reason, which freezes it for admin
+review. Admins can override at any stage.
+
+### Play-money top-ups
+
+Three **bounded** routes, all audited to the `grants` table:
+
+| Route | Amount | Limit |
+|---|---|---|
+| Daily claim | $5 + $1/streak day, max $15 | once per 20h |
+| Bankruptcy relief | $250 | only under $50 total value, once per 7 days |
+| Admin grant | any, up to $100k | admin only, reason logged |
+
+The leaderboard ranks on **skill score** (`net worth − lifetime granted`),
+not raw net worth. That's deliberate: without it, the top of the
+leaderboard would measure who clicked "claim" most often rather than who
+forecasts well, and being wrong would stop costing anything — which is
+exactly what makes market prices informative in the first place.
+
+### Mobile
+
+The frontend is responsive (single-column layout, collapsing nav, 44px tap
+targets, 16px inputs to stop iOS zoom-on-focus) and ships a PWA manifest,
+so it installs to a phone home screen and opens without browser chrome.
+That covers mobile without a separate codebase. A native app would only be
+worth it for push notifications and app-store presence — see the notes in
+the chat for the tradeoff.
+
+## Scaling notes
+
+Fixed in v3: the leaderboard used to fetch every user, position, and
+market into the browser and join them in JavaScript — fine at 20 users,
+fatal in the low thousands. It's now a single Postgres function
+(`leaderboard()`) returning only ranked rows.
+
+Known remaining limits, roughly in the order they'd bite:
+
+1. **Realtime fan-out** — every connected client refetches the market on
+   each change event. Fine for tens of concurrent viewers per market;
+   past that, debounce the refetch or patch state from the event payload
+   instead of refetching.
+2. **`match_secondary` / `match_mint` loops** — each iteration re-queries
+   the top of book. Correct, and indexed, but for a market with thousands
+   of resting orders you'd want to batch.
+3. **Row locking is per-market**, so unrelated markets never block each
+   other — this part scales horizontally without changes.
+4. **No rate limiting yet.** Add CAPTCHA on signup (Supabase Auth
+   setting) and rate limits before opening registration publicly.
+
+---
+
+## v4: bots, trust tiers, and abuse resistance
+
+### The principle
+
+The goal is **not** to keep bots out — automation is a permanent part of
+the internet, and this platform wants bot participation. The goal is to
+make every client *declare what it is*, then give it limits suited to that
+declaration, and make undeclared automation strictly worse off than
+declared automation. Honesty is the path of least resistance.
+
+### Trust tiers
+
+| Tier | Who | Can do | Orders/hr |
+|---|---|---|---|
+| 0 | new / unverified / restricted | browse, comment | 0 |
+| 1 | verified human | everything | 30 |
+| 2 | 7+ days, has traded | everything | 120 |
+| 3 | 30+ days, 10+ trades | everything | 300 |
+| 9 | **declared bot** | signals only, no money | 600 signals/hr |
+
+A declared bot gets the highest throughput on the platform. An undeclared
+bot pretending to be human is stuck at 30 orders/hour with a CAPTCHA in
+the way. That asymmetry is the whole design.
+
+Tiers are computed in `trust_tier()` and enforced by
+`enforce_rate_limit()`, called inside the database functions — so limits
+hold even for someone hitting the Supabase API directly, bypassing the
+frontend entirely.
+
+### Setup
+
+**1. Cloudflare Turnstile** (free). Create a widget at
+[dash.cloudflare.com](https://dash.cloudflare.com) → Turnstile. Add to
+Vercel env vars:
+- `TURNSTILE_SITE_KEY` — public, sent to the browser
+- `TURNSTILE_SECRET_KEY` — secret, used only by `/api/verify`
+
+**2. Server secrets** in Vercel env vars:
+- `SUPABASE_SERVICE_ROLE_KEY` — Supabase → Settings → API → `service_role`.
+  **Never** put this anywhere the browser can see it.
+- `APP_VERIFY_SECRET` — any long random string
+- `CRON_SECRET` — any long random string
+
+**3. Run `supabase/schema_v4_security.sql`, then `supabase/schema_v8_secret_storage.sql`**
+(v8 must come after v4 — it redefines two functions v4 creates, and
+creates the table the next step writes to).
+
+**4. Tell Postgres the same verify secret** (SQL editor, once, after v8
+has run):
+```sql
+insert into public._app_secrets (key, value) values ('verify_secret', 'the-same-string-as-APP_VERIFY_SECRET')
+  on conflict (key) do update set value = excluded.value;
+```
+
+**5. Cron** is already declared in `vercel.json` — it runs nightly at 03:00
+UTC to auto-finalize resolutions, scan for scripted behaviour, and prune
+rate-limit rows. Vercel sends `CRON_SECRET` automatically.
+
+If `TURNSTILE_SITE_KEY` is absent the verification banner hides itself, so
+local development works without any of this configured. **Users then stay
+at tier 0 and can't trade**, so set it up before launch.
+
+### Why sybil farming doesn't pay here
+
+Detection is the weakest layer. The real defence is that there's nothing
+worth stealing:
+
+- A farmed account can only claim ~$5/day, and only after clearing a
+  CAPTCHA.
+- Leaderboard rank uses **skill score** = net worth − lifetime granted, so
+  10,000 farmed accounts produce 10,000 accounts ranked at exactly zero.
+- Bots can't hold money at all, so botting the *trading* side is impossible
+  by construction, not by detection.
+
+Farming this platform costs real effort and yields a number that doesn't
+count. That's a better defence than any classifier.
+
+### Detection: evidence, not verdicts
+
+`scan_for_automation()` runs nightly and flags two patterns worth a human
+look: daily claims arriving with near-zero timing variance (schedulers
+don't drift, people do), and accounts that claim repeatedly but have never
+traded. `record_signup_fingerprint()` flags signup bursts from one coarse
+client hash.
+
+All three write to `abuse_signals` for the admin review queue. **None of
+them punishes anyone automatically**, and that's deliberate: shared
+offices, universities, VPNs and NATs all produce false positives, so a
+fingerprint match is a reason to look, never a reason to ban. Restrictions
+are time-boxed and reversible.
+
+Note also that `abuse_signals` and `rate_events` are not publicly
+readable. Telling someone precisely which rule they tripped is a roadmap
+for evading it.
+
+### Where this is heading: Web Bot Auth
+
+The emerging standard for this problem is
+[Web Bot Auth](https://datatracker.ietf.org/doc/draft-meunier-webbotauth-httpsig-protocol/),
+an IETF draft from Cloudflare and Google that has bots sign requests with
+HTTP Message Signatures (RFC 9421) and publish keys at a well-known URL,
+so a server can cryptographically verify *which* agent is calling rather
+than trusting a User-Agent string.
+
+This build's `declare_as_bot(operator, homepage)` is deliberately shaped
+like that model — a self-declared identity with a public operator and
+homepage — so it maps onto real Web Bot Auth signatures later without
+reworking the data model. When your CDN supports verified bots, the
+`bot_homepage` field becomes the `Signature-Agent` URL and declaration
+becomes cryptographic rather than self-asserted.
+
+---
+
+## v5: functional agent roles
+
+Separate axis from `is_bot` (trading-signal-only). These are capability
+flags for accounts that **do** things, granted individually by an admin
+from the Accounts list:
+
+| Capability | What it unlocks | RPC |
+|---|---|---|
+| `can_propose_markets` | Queue a candidate question with research notes | `propose_market()` |
+| `can_promote_markets` | Review the queue, send to live or reject | `promote_proposal()` / `reject_proposal()` |
+| `can_assist_admin` | File a moderation/resolution recommendation | `recommend_action()` |
+
+An account can hold any combination, and `is_bot` is independent of all
+three — a research agent very naturally has `is_bot=true` (so it can also
+submit trading signals on markets it researched) plus
+`can_propose_markets=true`.
+
+### The pipeline
+
+```
+Research agent --propose_market()--> market_proposals (pending)
+                                             |
+                            Auctioneer agent reviews
+                                    /                \
+                        promote_proposal()      reject_proposal()
+                                |
+                          live market
+                    (existing resolution workflow applies from here)
+```
+
+### Why admin agents are recommend-only
+
+`can_assist_admin` lets an agent read the queues and file a
+recommendation via `recommend_action()` — it cannot call
+`admin_resolve_market`, `admin_restrict_user`, or `admin_grant` directly,
+regardless of what it's told to do. Those still require `is_admin`.
+
+A human clicks Approve or Dismiss on `#/admin`. Approving runs the real
+admin function immediately, exactly as if the human had called it
+themselves — so the audit trail is honest about who actually authorized
+the action.
+
+This line is deliberate: triaging the abuse queue and drafting "restrict
+this account, here's why" is genuinely useful automation with no downside
+if wrong — worst case, a human dismisses a bad recommendation. Giving an
+agent unsupervised power to move real payouts or ban accounts is a
+different risk category — one misclassification and money moves that
+can't be walked back. Keep the human in the loop for anything with that
+consequence.
+
+### Setup
+
+Run `supabase/schema_v5_agent_roles.sql` after v1–v4. Grant capabilities
+from `#/admin` → Accounts → the `+ Proposer` / `+ Auctioneer` /
+`+ Admin-assist` buttons next to any account.
