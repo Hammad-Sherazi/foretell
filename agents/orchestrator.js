@@ -13,7 +13,7 @@
 // Required env vars: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY
 
 const path = require('path');
-const { fetchWithRetry } = require('./lib/http');
+const { fetchWithRetry, jsonOrThrow } = require('./lib/http');
 const llm = require('./lib/llm');
 
 // schema_v66. Returns what it claimed rather than throwing, so a
@@ -29,7 +29,12 @@ async function topUpAccount(supabaseUrl, headers, serviceHeaders, accountId) {
     const res = await fetch(`${supabaseUrl}/rest/v1/rpc/account_needs_topup`, {
       method: 'POST', headers, body: JSON.stringify({ p_user_id: accountId }),
     });
-    const rows = await res.json();
+    // jsonOrThrow, so a 500 reports as a 500. Deliberately NOT retried,
+    // unlike the sweep below: this runs once per agent on the critical
+    // path, and 16 agents x 4 attempts of backoff would cost a real
+    // slice of the run budget to chase a $5 claim that self-heals on the
+    // next hourly run anyway.
+    const rows = await jsonOrThrow(res, 'account_needs_topup');
     need = Array.isArray(rows) ? rows[0] : rows;
   } catch (e) {
     return { claimed, errors: [`needs_topup: ${e.message}`] };
@@ -89,7 +94,9 @@ async function main() {
       { headers: serviceHeaders },
       { label: 'load agent_registry' }
     );
-    agents = await res.json();
+    // Via jsonOrThrow, not res.json(). A 500 here used to surface as a
+    // JSON syntax error and hide the status -- see lib/http.js.
+    agents = await jsonOrThrow(res, 'load agent_registry');
   } catch (e) {
     console.error('failed to load agent_registry:', e.message);
     process.exit(1);
@@ -172,7 +179,7 @@ async function main() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY },
         body: JSON.stringify({ email, password: agent.credential_password }),
-      }, { label: `sign in ${username}` }).then((r) => r.json());
+      }, { label: `sign in ${username}` }).then((r) => jsonOrThrow(r, `sign in ${username}`));
       if (!signIn.access_token) throw new Error(`sign-in failed: ${JSON.stringify(signIn)}`);
 
       const headers = {
@@ -270,10 +277,17 @@ async function main() {
   // window is the ordinary outcome, not an error, and one genuinely broken
   // settlement must not stop the rest of the queue clearing.
   try {
-    const pending = await fetch(
+    // Retried as well as guarded, which the two calls above are not.
+    // A transient 500 on this one read means no market finalizes for a
+    // whole hour -- exactly the "one slow read of one table was treated
+    // as fatal" failure lib/http.js exists for. And it used to report a
+    // JSON syntax error, or hand `pending` a non-array that the loop
+    // below would then throw on.
+    const pending = await fetchWithRetry(
       `${SUPABASE_URL}/rest/v1/markets?status=eq.pending_resolution&select=id`,
-      { headers: serviceHeaders }
-    ).then((r) => r.json());
+      { headers: serviceHeaders },
+      { label: 'pending-resolution sweep' }
+    ).then((r) => jsonOrThrow(r, 'pending-resolution sweep'));
 
     let finalized = 0;
     let stillWaiting = 0;

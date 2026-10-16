@@ -9,7 +9,21 @@
 // the failure would take four times as long to surface.
 
 const assert = require('assert');
-const { fetchWithRetry, RETRYABLE_STATUS, delayFor, DEFAULTS } = require('../agents/lib/http');
+const { fetchWithRetry, jsonOrThrow, RETRYABLE_STATUS, delayFor, DEFAULTS } = require('../agents/lib/http');
+const fs = require('fs');
+const path = require('path');
+
+// A Response-like object. jsonOrThrow reads the body with text() once,
+// so the stub has to behave that way too -- a stub that hands back a
+// pre-parsed object would test something the real path never does.
+function resLike(status, body) {
+  let read = 0;
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    text: async () => { read++; if (read > 1) throw new Error('body already consumed'); return body; },
+  };
+}
 
 let passed = 0;
 function test(name, fn) {
@@ -108,6 +122,85 @@ function stubFetch(sequence) {
     assert.ok(d99 <= cfg.maxDelayMs, `cap exceeded: ${d99}`);
     const sample = new Set(Array.from({ length: 20 }, () => delayFor(3, cfg)));
     assert.ok(sample.size > 1, 'delays must be jittered, or every agent retries in lockstep');
+  });
+
+  console.log('\na failure must name the status, not the parse');
+
+  // THE PRODUCTION CASE, 15 October, verbatim. Supabase answered the
+  // orchestrator's first call with 500 and a plain-text body; the caller
+  // parsed it blindly and the run died naming JSON instead of the 500
+  // that lib/http.js had deliberately preserved.
+  await test('a 500 with a plain-text body names 500, not the parse', async () => {
+    await assert.rejects(
+      () => jsonOrThrow(resLike(500, 'Internal Server Error'), 'load agent_registry'),
+      (e) => {
+        assert.ok(/HTTP 500/.test(e.message), `must name the status: ${e.message}`);
+        assert.ok(/Internal Server Error/.test(e.message), `must quote the body: ${e.message}`);
+        // The regression itself. If this ever passes again the message is
+        // back to blaming JSON for someone else's outage.
+        assert.ok(!/Unexpected token/.test(e.message),
+          `must not report a JSON syntax error: ${e.message}`);
+        // And it must be the NON-OK branch, not the bad-body one. Found by
+        // falsifying: with the res.ok check removed, a 500 with a text body
+        // falls through to JSON.parse, throws, and lands in the "not JSON"
+        // message -- which also names the status, so every assertion above
+        // passed against the broken code. A 500 is a status failure, not a
+        // parse failure, and the message has to say which.
+        assert.ok(!/not JSON/.test(e.message),
+          `a 500 must read as a status failure, not a parse failure: ${e.message}`);
+        return true;
+      });
+  });
+
+  // A rotated key is the case that would have cost a whole cycle: under
+  // the old code it read "Unexpected token" too, pointing at JSON when
+  // the fact was an expired credential.
+  await test('a 401 names 401, so a rotated key is diagnosable', async () => {
+    await assert.rejects(
+      () => jsonOrThrow(resLike(401, '{"message":"Invalid API key"}'), 'sign in x'),
+      (e) => /HTTP 401/.test(e.message) && /Invalid API key/.test(e.message));
+  });
+
+  // Genuinely different from a 500, and must read differently: the
+  // request succeeded and the body is not JSON.
+  await test('a 200 with a non-JSON body is a distinct message', async () => {
+    await assert.rejects(
+      () => jsonOrThrow(resLike(200, '<html>maintenance</html>'), 'load agent_registry'),
+      (e) => {
+        assert.ok(/HTTP 200/.test(e.message), e.message);
+        assert.ok(/not JSON/.test(e.message), e.message);
+        return true;
+      });
+  });
+
+  await test('a 200 with real JSON comes back parsed', async () => {
+    const out = await jsonOrThrow(resLike(200, '[{"slug":"crypto-signal"}]'), 'load');
+    assert.deepStrictEqual(out, [{ slug: 'crypto-signal' }]);
+  });
+
+  await test('the body is read once, never twice', async () => {
+    // Reading after a failed parse gets an empty stream, so a second
+    // read would silently drop the snippet from the message.
+    const r = resLike(500, 'Internal Server Error');
+    await assert.rejects(() => jsonOrThrow(r, 'x'), /Internal Server Error/);
+  });
+
+  // The door check. This repo's most repeated failure is a helper that
+  // exists and nothing calls -- so assert the two sites that actually
+  // died are the two sites that use it, rather than trusting the fix
+  // stays wired up.
+  await test('both orchestrator call sites parse through jsonOrThrow', () => {
+    const src = fs.readFileSync(
+      path.join(__dirname, '..', 'agents', 'orchestrator.js'), 'utf8')
+      .split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n');  // strip comments
+
+    const blind = [...src.matchAll(/\.json\(\)/g)].length;
+    assert.strictEqual(blind, 0,
+      `${blind} blind .json() parse(s) left in orchestrator.js -- a non-2xx there reports as a syntax error`);
+
+    const guarded = [...src.matchAll(/jsonOrThrow\(/g)].length;
+    assert.ok(guarded >= 2,
+      `expected both the registry load and the sign-in to use jsonOrThrow, found ${guarded}`);
   });
 
   global.fetch = realFetch;

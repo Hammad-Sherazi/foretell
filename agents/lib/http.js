@@ -71,4 +71,46 @@ async function fetchWithRetry(url, options = {}, opts = {}) {
   throw lastErr || new Error(`${label}: exhausted ${cfg.attempts} attempts`);
 }
 
-module.exports = { fetchWithRetry, RETRYABLE_STATUS, delayFor, DEFAULTS };
+// fetchWithRetry's last line hands the real status back to the caller on
+// purpose ("caller sees the real status"). On 15 October nobody read it.
+// Supabase answered the orchestrator's first call -- loading
+// agent_registry -- with HTTP 500 and the plain-text body "Internal
+// Server Error", four times across eleven seconds, and the caller ran
+// `await res.json()` on it. The run died with:
+//
+//   failed to load agent_registry: Unexpected token 'I', "Internal s"... is not valid JSON
+//
+// Every word of that is true and none of it is the fact. The fact is
+// HTTP 500, which this module had deliberately preserved. Two files each
+// individually correct, wrong only in relation to each other -- this
+// codebase's signature defect, and the same class as `fetch failed`
+// naming nothing until agents/lib/openmeteo.js learned to read
+// `cause`.
+//
+// It also made the diagnosis depend on luck. September's version of the
+// same incident read `{"message":"Gateway Timeout"}`, which at least
+// named the problem -- only because that upstream error happened to be
+// JSON. A rotated key (401), a paused project (503) and a real 500 would
+// all have surfaced as "Unexpected token".
+//
+// So the promise and the way to consume it now live in one file, as a
+// function rather than as a convention every caller has to remember.
+// Reads the body once: a second read after a failed parse gets nothing,
+// because the stream is already consumed.
+async function jsonOrThrow(res, label = 'request') {
+  const body = await res.text().catch(() => '');
+  const snippet = body.slice(0, 200).replace(/\s+/g, ' ').trim();
+
+  if (!res.ok) {
+    throw new Error(`${label}: HTTP ${res.status}${snippet ? ` -- ${snippet}` : ''}`);
+  }
+  try {
+    return JSON.parse(body);
+  } catch {
+    // A genuinely different fact from the one above, and worth saying
+    // separately: the request succeeded and the body is not JSON.
+    throw new Error(`${label}: HTTP ${res.status} but the body is not JSON -- ${snippet}`);
+  }
+}
+
+module.exports = { fetchWithRetry, jsonOrThrow, RETRYABLE_STATUS, delayFor, DEFAULTS };

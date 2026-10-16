@@ -18,6 +18,19 @@
 // at fetch and at the module registry.
 
 const assert = require('assert');
+// A faithful Response stub: one body string, with text() and json()
+// both derived from it so they cannot drift. Two of these used to carry
+// json() and no text(), which is a shape no real Response has.
+function jsonRes(status, obj) {
+  const body = JSON.stringify(obj);
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    json: async () => JSON.parse(body),
+    text: async () => body,
+  };
+}
+
 const fs = require('fs');
 const path = require('path');
 const ROOT = path.join(__dirname, '..');
@@ -70,19 +83,19 @@ function stub({ agents, handler }) {
   global.fetch = async (url, options = {}) => {
     if (url.includes('/rest/v1/agent_registry') && options.method === 'PATCH') {
       patches.push({ url, body: JSON.parse(options.body) });
-      return { status: 204, ok: true, json: async () => ({}), text: async () => '' };
+      return jsonRes(204, {});
     }
     if (url.includes('/rest/v1/agent_registry')) {
-      return { status: 200, ok: true, json: async () => agents, text: async () => JSON.stringify(agents) };
+      return jsonRes(200, agents);
     }
     if (url.includes('/auth/v1/token')) {
       const body = JSON.parse(options.body);
       // A wrong password is the single likeliest way an operator's own
       // agent fails, so the stub models it exactly as Supabase does.
       if (body.password !== 'right-password') {
-        return { status: 400, ok: false, json: async () => ({ error: 'invalid_grant', message: 'Invalid login credentials' }) };
+        return jsonRes(400, { error: 'invalid_grant', message: 'Invalid login credentials' });
       }
-      return { status: 200, ok: true, json: async () => ({ access_token: 'token' }) };
+      return jsonRes(200, { access_token: 'token' });
     }
     throw new Error(`unexpected url: ${url}`);
   };
@@ -127,7 +140,7 @@ const AGENT = {
     });
     await main();
     assert.strictEqual(patches.length, 1);
-    assert.match(patches[0].body.last_result.error, /sign-in failed/i);
+    assert.match(patches[0].body.last_result.error, /HTTP 400[\s\S]*Invalid login credentials/i);
   });
 
   await test('the recorded error is bounded', async () => {
