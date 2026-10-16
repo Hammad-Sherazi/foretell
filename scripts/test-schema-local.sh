@@ -232,6 +232,10 @@ psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v56_super
   | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^SET$|^RESET$|^-+$|^\(1 row\)|^$|^ *\(" \
   | sed 's/^psql:[^ ]* //'
 
+psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v85_aviation.sql" 2>&1 \
+  | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^SET$|^RESET$|^-+$|^\(1 row\)|^$|^ *\(" \
+  | sed 's/^psql:[^ ]* //'
+
 psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v54_marketplace_fee.sql" 2>&1 \
   | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^SET$|^RESET$|^-+$|^\(1 row\)|^$|^ *\(" \
   | sed 's/^psql:[^ ]* //'

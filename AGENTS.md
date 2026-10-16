@@ -8383,3 +8383,188 @@ the binding constraint and the next thing to read is whether
 `crypto-factory` and `crypto-signal` are simply bidding the **same
 side** -- in which case no edge setting can help and the momentum
 account is the whole fix.
+
+## Aviation Phase 2: the observer, and why absence is not evidence (schema_v85)
+
+Built now rather than later for a reason that is not enthusiasm: **the FAA
+feed keeps no history and there is no way to backfill.** A market may only
+cover a window the observer was already running for, so every hour it is
+not enabled is an hour no aviation market can ever be written about. The
+parser was already verified against real bytes; this is the piece that
+starts the clock.
+
+It also makes aviation the **first category since `trade_volume` (v14)
+whose outcome is computable purely in SQL**, precisely because we store
+the evidence ourselves. Every other factory has to fetch real external
+truth in Node and call `propose_resolution()` directly, because
+`resolve_templated_market()` can only answer from data already in
+Postgres. Aviation observations *are* in Postgres, so the resolver gets a
+new `elsif` exactly as schema_v14 designed for.
+
+### The all-clear row is the valuable one
+
+The feed returns only airports that currently have something. Recording
+just those makes absence unreadable: no row for EWR would mean both "no
+ground stop at EWR" and "we were not looking at EWR", and nothing
+downstream could tell which. So the observer writes a row for every
+**watched** airport on every run, and `ground_stop = false` is a positive
+statement that we looked and saw nothing. The watch list is therefore what
+*defines* coverage, which is why it is a fixed list rather than "whatever
+the feed mentioned".
+
+### Coverage, which is the rule the whole migration exists for
+
+If the observer missed six hours and a ground stop happened in that gap,
+then "no observation recorded a ground stop" is **not** the same fact as
+"there was no ground stop". Resolving NO on a gap is the
+threshold-polarity class of defect: a silently wrong outcome paying real
+balances and writing a permanent `forecast_scores` row.
+
+So `aviation_window_coverage()` is a first-class read with **one**
+definition used by both the resolver and the base rate, and
+`aviation_ground_stop_in_window()` returns **null** — a third answer that
+must not collapse into false — when the window is not covered. The
+resolver then raises rather than settling, leaving the market open for a
+human. Same discipline as `observedMaxTemp()` returning null instead of
+guessing.
+
+### An opening price from measured history, not from an assumption
+
+schema_v37 requires every factory to open a market at a real probability.
+Crypto gets one from a log-normal with an assumed zero drift; weather from
+the spread between forecast models. Aviation can do what neither can:
+**count how often this actually happened.** `aviation_base_rate()` is the
+fraction of W-hour windows in the lookback that contained a ground stop —
+an empirical frequency with no independence assumption, since ground stops
+are strongly autocorrelated and `1-(1-p)^W` would badly overstate them.
+
+Computed only over windows we genuinely covered, so a rate is never biased
+by our own outages. With too little covered history it reports zero windows
+evaluated and the caller must refuse to create a market — schema_v38's rule
+again, where a meter claiming zero uncertainty refuses to price rather than
+inventing odds.
+
+### The bug in the first draft, found by reading a number
+
+The harness went green on the first run and one figure did not add up:
+
+```
+ok  a covered airport reports a real empirical base rate (0.0090 over 335 windows)
+```
+
+EWR had **seven** observations. Seven observations cannot cover 335
+two-hour windows. `aviation_window_coverage()` computed, for a window with
+*zero* observations, exactly one gap — window start to window end — which
+for a 2-hour window is 120 minutes, **under** the 150-minute tolerance. So
+it read covered, and the ground-stop read answered `false` for a window
+nobody had ever looked at. The precise failure the migration exists to
+prevent, inverted by any window shorter than the tolerance.
+
+My own test passed only because I happened to use a six-hour window.
+`observations > 0` is the fix; the rate is now 0.4286 over 7 real windows.
+
+Same way the threshold-polarity bug surfaced — from 74 markets and 2
+trades, not from reading the code.
+
+### Two settled functions re-emitted, and neither retyped
+
+`resolve_templated_market()` needed a branch and `admin_set_capability()`
+needed an elsif, so both had to be replaced whole. I wrote both by hand
+and then diffed them against the real deployed text — schema_v64's lesson
+— and it caught **twelve** divergences:
+
+- **`admin_set_capability`** — the real signature takes a 4th `p_label`
+  argument and `returns public.users`, not `void`; every branch also sets
+  `agent_label = coalesce(p_label, agent_label)` and feeds `returning *
+  into v_user` for a "no such user" guard; and the column is
+  `can_watch_ecosystem`, not `watch_ecosystem`. That last one applies
+  perfectly cleanly — a plpgsql body is not validated until it runs — and
+  would have failed the first time an admin touched it, which is exactly
+  how schema_v57's badge bug survived for months.
+- **`resolve_templated_market`** — `returns public.markets`, not `text`;
+  the `trade_volume` param is `trade_threshold` not `threshold`; its
+  default is 3 not 1; the window runs from the **market's** `created_at`,
+  **exclusive** of `resolves_at`. Three of those would have silently
+  changed how every existing platform-volume market resolves.
+
+Both bodies in the migration are now the real v14 and v76 text with the
+new branch **spliced in programmatically** — every pre-existing line
+byte-for-byte identical, insertions only. **Don't retype a settled
+function; derive it.**
+
+### The observer
+
+`agents/aviation-observer.js`, hourly, in `non_forecasting_handlers()`
+alongside `ecosystem-scout` and `performance-reporter` so schema_v67's
+stall flag does not judge it on a lane it is not in.
+
+One request for the whole country — the feed is national, so fifteen
+airports cost one fetch. And when that fetch fails it writes **nothing**:
+fifteen false all-clear rows would make a window read as covered and the
+resolver settle NO on it, manufacturing evidence of calm out of our own
+blindness. `faa.js` already throws rather than returning `[]` for exactly
+this reason; letting it throw is the correct behaviour, not a gap.
+
+### A vacuous pass in my own test, and a vacuous falsification
+
+The observer suite's first draft stubbed `global.fetch` for Supabase only
+and reassigned `faa.airportEvents` to simulate an outage — which does
+nothing, because the handler destructures that function at import. **The
+outage test passed anyway**, for the wrong reason: the Supabase-shaped
+stub also answered the FAA call and the parse failed. Found by the other
+tests breaking around it. The stub now routes by URL, so the real HTTP,
+throttle, retry and parser all run and nothing is monkey-patched — at the
+cost of ~16s for the suite, which is worth paying for the only path that
+writes data nothing can backfill.
+
+Then one of the five falsifications — "record only airports the feed
+mentioned" — **did not fire**, and the reason was my own: the patch
+silently matched nothing, so "the check didn't fire" was
+indistinguishable from "the edit didn't apply". A falsification needs the
+same refuse-to-pass-on-no-match rule as every scan in this repo. Re-run
+with an assertion that the patch landed, it fires.
+
+### Verification
+
+**85 migrations applied, 442 schema assertions, exit 0. 33 node suites
+green**, the new `aviation-observer` suite among them at 10 assertions.
+
+Nine falsifications run for real, each reported by name: dropping
+`observations > 0` from coverage; coalescing the uncovered answer to
+false; removing the resolver's refusal so a gap resolves NO; settling on
+notices instead of programs (the SNA curfew case); writing all-clears
+while blind to the airspace; recording only airports the feed mentioned;
+coalescing an unstated delay to 0; making one airport's failure fatal; and
+parsing the write response blindly the way run #715 did.
+
+### What is deliberately NOT built
+
+**The factory.** `aviation_base_rate()` needs real covered history before
+it can price a market honestly, which is roughly two weeks of observing.
+Writing the factory now would mean writing it against a base rate I cannot
+exercise, and shipping a market-creating agent whose opening price comes
+from a number that does not exist yet. That is not a scope cut — it is the
+dependency order.
+
+**Delay-minutes markets.** Every traffic-management field in the one real
+capture was null (all four events were standing NOTAMs), so the inner
+shape of a live ground stop has never been seen. `scripts/test-faa.js`
+already carries the tripwire — `the capture contained no TMI event` —
+which fails the day a busy-day fixture lands, and that is when `ALIASES`
+can finally be checked against reality. A **ground-stop presence** market
+rests only on the five TMI key names, which are the response's own, so
+that one is safe to build.
+
+### Turning it on
+
+```
+export SUPABASE_URL=...
+export SUPABASE_SERVICE_ROLE_KEY=...
+node scripts/setup-aviation-observer.js
+```
+
+Then apply `schema_v85_aviation_observations.sql`, flip
+`agent_registry.enabled = true` for `aviation-observer-agent`, and trigger
+one run from the Actions tab. The script prints the sequence, including
+what to check on the first run that coincides with real disruption. Row
+ships `enabled = false`, same convention as every agent before it.

@@ -30,6 +30,7 @@ SUITES=(
   attestation-lockstep
   weather
   faa
+  aviation-observer
   starter-lockstep
   reentry
   canonicalize
