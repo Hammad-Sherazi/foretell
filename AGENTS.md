@@ -8568,3 +8568,147 @@ Then apply `schema_v85_aviation_observations.sql`, flip
 one run from the Actions tab. The script prints the sequence, including
 what to check on the first run that coincides with real disruption. Row
 ships `enabled = false`, same convention as every agent before it.
+
+## The first live traffic-management event, and what it corrected
+
+The observer was enabled and its first run produced the thing this
+vertical had never had: **real disruption in the feed.** Two predictions
+written before the run held, one broke, and the one that broke answered
+the biggest open question in the build.
+
+**Held.** Fifteen rows, one per watched airport including every quiet
+one — the all-clear design, which is what makes absence readable. And
+LAX came back `notice_count = 1, program_count = 0, ground_stop = false`:
+its 8,782-hour general-aviation restriction recorded in full and
+correctly not tradeable. A market keyed on "is there a notice" would
+have resolved YES on it, which is the trivially-YES question the lane
+split exists to prevent.
+
+**Broke.** BOS: `program_count = 1`, `worst_delay_minutes = 279`.
+
+### ALIASES was right, and the tripwire is what said so
+
+`scripts/test-faa.js` had carried a deliberate tripwire on our own
+ignorance since Phase 1 — *the capture contained no TMI event* — because
+every traffic-management field in the 2026-09-30 capture was null, so
+the delay field names were documentation-derived guesses nothing had
+ever checked. It fired on the recapture with the exact message it was
+written to produce:
+
+```
+a fixture now contains 4 TMI event(s) -- re-check ALIASES' delay field
+names against the real inner shape and update the confidence note
+```
+
+The real object:
+
+```js
+groundDelay: { impactingCondition: 'runway construction',
+               avgDelay: 55, maxDelay: 279,
+               startTime: '…T17:00:00Z', endTime: '…T03:59:00Z',
+               fadtParamType: 'GDP', center: 'ZBW', advisoryUrl: '…' }
+```
+
+`avgDelay`/`maxDelay` were both in the guess. The single most likely
+thing to be silently wrong was not.
+
+### Two things the file claimed that the bytes disproved
+
+- **"A delay is prose in this feed."** It is not: these are plain
+  integers, so the hours/minutes regex that makes up most of
+  `parseDelayMinutes` is dead code against nasstatus today and the
+  numeric branch is the one that runs. Both stay — the prose forms cost
+  nothing and the FAA has moved this feed's shape before — but the
+  comment now says which is real.
+- **"alpha returned bytes identical to production, so it is a mirror."**
+  On 2026-09-30 it did. On 2026-10-21, mid-GDP, production returned five
+  airports (ASE BOS ELM LAX SAN) and alpha returned four. "Identical"
+  described a coincidence of a still airspace, not a property of the two
+  hosts. It stays off `EVENT_PATHS` for a better reason now: it is a
+  staging host whose contents we have watched diverge, and settling
+  markets against it during an outage would mean vouching for a dataset
+  we cannot.
+
+### The unit was the load-bearing assumption, and the same capture settled it
+
+`parseDelayMinutes` says *"a bare number is minutes by convention in this
+feed"* and nothing had confirmed it. `avgDelay: 55` against
+`maxDelay: 279`, on a programme running 17:00Z–03:59Z, settles it:
+nobody files an eleven-hour advisory over a 55-**second** average delay.
+
+### A claim of mine that was wrong, corrected within the hour
+
+I said the single `worst_delay_minutes` column was discarding `avgDelay`
+and that every hour of observing was losing it unrecoverably. **It is
+not.** `eventsFromAirport` already carries `avgDelayMinutes`,
+`maxDelayMinutes` and the entire `raw` FAA object onto each event; the
+observer sends that whole blob as `p_events` and v85 stores it in the
+`events` jsonb column. So 55, `impactingCondition` and `advisoryUrl` are
+all in the database. Promoting avg/max to first-class columns is still
+worth doing — a market should settle against a column rather than a
+jsonb dig — but that is the factory's problem in a fortnight, not an
+emergency today.
+
+### The recapture destroyed evidence, and the suite noticed
+
+Capturing during the GDP wrote to the same filenames and overwrote the
+quiet capture — which held SNA's `airportClosure`, the example behind
+the whole "presence is not disruption" finding. The suite caught it
+immediately: *no airportClosure in the fixtures — this check has nothing
+to assert on.*
+
+A quiet capture and a disrupted one prove **different halves** of this
+parser, and neither can be re-taken from a feed with no history. So
+`capture-faa-fixtures.js` now date-stamps every file it writes, the
+2026-09-30 capture is restored from git alongside the 2026-10-21 one,
+and the suite reads all of them. `test-aviation-observer.js` picks its
+fixture by **what it contains** (a NOTAM-lane event) rather than by
+filename, and throws rather than testing vacuously if none has one.
+
+### The tripwire, flipped rather than deleted
+
+It now asserts the opposite and still refuses to pass vacuously: the
+fixtures must contain a TMI event **with real delay numbers**, or every
+assertion about delay parsing is checking nothing. A quiet recapture
+that dropped the only GDP would turn this suite back into a shape test,
+so it fails loudly instead.
+
+Pinned alongside it: the BOS programme parses with both numbers kept
+(55 and 279, separately), the observation row flattens to the max
+without the average vanishing from the stored blob, and **a live
+deicing event at ELM is tradeable and carries no delay numbers at all** —
+`eventTime`/`expTime` and nothing else, so a TMI event without minutes
+is a real state rather than a parse failure.
+
+### Verification
+
+24 assertions in the FAA suite (up from 21), 10 in the observer suite,
+**33 node suites green**.
+
+Five falsifications run for real, each reported by name: the quiet
+capture deleted again (reproducing exactly what the recapture did), the
+GDP dropped from the fixtures, `worstDelayMinutes` taking the average
+instead of the max, and an unstated delay coalesced to 0.
+
+**One falsification of mine was wrong rather than the test.** Stripping
+the GDP from the production fixture alone did not fire the tripwire,
+because the *alpha* capture also carries BOS's `groundDelay` and the
+suite globs every fixture. The check was behaving correctly; my patch
+only touched one of two files. Re-run against both, with an assertion
+that the patch landed, it fires — the same refuse-on-no-match rule every
+scan here follows, applied to the falsifications themselves.
+
+### Live state
+
+`aviation-observer-agent` is provisioned, `can_observe_aviation` granted,
+`enabled = true`, and the clock has started. **schema_v84's trigger is
+confirmed working in production** — this was the first account
+provisioned since it applied, and `operator_id` came back populated
+against `Foretell Agent Ops` on a plain service-role write, which is the
+exact path that had left the weather pair, the planner and the reporter
+unaffiliated. That migration had only ever been verified in the local
+harness.
+
+Still ahead, unchanged: `aviation_base_rate()` needs roughly two weeks of
+covered history before the factory can price anything honestly, and a
+delay-minutes market needs avg/max promoted to columns first.

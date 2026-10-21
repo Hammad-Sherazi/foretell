@@ -91,11 +91,20 @@ const NAS_BASE = 'https://nasstatus.faa.gov';
 //   /api/status                         404
 //   soa.smext.faa.gov/asws/...          ENOTFOUND -- that service is gone
 //
-// `nasstatus-alpha.faa.gov/api/airport-events` returned bytes identical
-// to production once the per-request `id` uuids are masked, so it is a
-// mirror rather than a fallback: if production is down alpha almost
-// certainly is too, and listing it would buy a retry against the same
-// outage.
+// `nasstatus-alpha.faa.gov/api/airport-events` is NOT a byte-identical
+// mirror, which the first capture wrongly concluded. On 2026-09-30 the
+// two matched once the per-request `id` uuids were masked -- but that
+// was one quiet moment with four standing NOTAMs and nothing moving. On
+// 2026-10-21, during a real ground delay programme, production returned
+// FIVE airports (ASE BOS ELM LAX SAN) and alpha returned FOUR. They
+// disagree about live state, so "identical" described a coincidence of
+// a still airspace rather than a property of the two hosts.
+//
+// It stays off EVENT_PATHS regardless, and now for a better reason:
+// production is the authoritative feed, alpha is a staging host whose
+// contents we have just watched diverge, and falling back to it during
+// an outage would settle markets against a dataset we cannot vouch for.
+// Both are captured as fixtures so the divergence stays checkable.
 const EVENT_PATHS = ['/api/airport-events'];
 
 const MIN_GAP_MS = 2000;   // courtesy: no published limit is not a licence
@@ -196,6 +205,19 @@ async function request(url) {
 // and reentry.js hit (an invented 30-point move). A delay of zero
 // minutes and an unparseable delay field are different facts and the
 // caller must be able to tell them apart.
+// CORRECTED 2026-10-21 by a live capture: THIS FEED SENDS NUMBERS.
+//
+// BOS was running a ground delay programme and its real fields were
+// `avgDelay: 55, maxDelay: 279` -- plain integers, not prose. So the
+// hours/minutes regex below is dead code against nasstatus today, and
+// the numeric branch is the one that actually runs. Both stay: the
+// prose forms cost nothing and the FAA has moved this feed's shape
+// before.
+//
+// The unit is the load-bearing assumption, and the same capture settled
+// it. 55 average against 279 worst, on a programme running 17:00Z to
+// 03:59Z, is minutes: nobody files an eleven-hour advisory over a
+// 55-SECOND average delay.
 function parseDelayMinutes(text) {
   if (text === null || text === undefined) return null;
   if (typeof text === 'number') return Number.isFinite(text) ? text : null;

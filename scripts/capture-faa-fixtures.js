@@ -33,6 +33,23 @@ const path = require('path');
 
 const OUT_DIR = path.join(__dirname, 'fixtures', 'faa');
 
+// Fixtures are DATE-STAMPED, and that is not tidiness.
+//
+// The first capture (2026-09-30) caught a quiet airspace: four standing
+// administrative NOTAMs and not one traffic-management event. The second
+// (2026-10-21) caught a real BOS ground delay programme. They prove
+// DIFFERENT things -- the first that a standing closure is a notice and
+// not a programme, the second that ALIASES' delay field names are right
+// -- and the second capture, written to the same filenames, destroyed
+// the first. The suite noticed, because its SNA assertion had nothing
+// left to assert on.
+//
+// Evidence from a feed that keeps no history cannot be re-taken. So each
+// run writes its own dated file and every one of them stays in the glob
+// the test suite reads.
+const STAMP = new Date().toISOString().slice(0, 10);
+const stamped = (name, ext) => path.join(OUT_DIR, `${name}-${STAMP}.${ext}`);
+
 // Candidates, most-likely first. The FAA has moved this feed around
 // (nasstatus, nasstatus-alpha, and the older soa.smext.faa.gov ASWS
 // service), and documentation disagrees about which is current -- so ask
@@ -106,15 +123,12 @@ async function probe(candidate) {
       // HTML, that is the single most useful thing this run can tell us,
       // and the parser has to be written differently.
       const ext = body.trimStart().startsWith('<') ? 'xml-or-html' : 'unknown';
-      fs.writeFileSync(path.join(OUT_DIR, `${candidate.name}.raw.txt`), body);
+      fs.writeFileSync(stamped(candidate.name, 'raw.txt'), body);
       return { ...candidate, ok: false, status: res.status, ms,
                note: `200 but not JSON (${ext}) -- saved as .raw.txt` };
     }
 
-    fs.writeFileSync(
-      path.join(OUT_DIR, `${candidate.name}.json`),
-      JSON.stringify(parsed, null, 2),
-    );
+    fs.writeFileSync(stamped(candidate.name, 'json'), JSON.stringify(parsed, null, 2));
     return { ...candidate, ok: true, status: res.status, ms,
              bytes: body.length, shape: shapeOf(parsed) };
   } catch (e) {

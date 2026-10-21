@@ -69,8 +69,27 @@ function stubFetch({ faa, writeOverrides = {} } = {}) {
 }
 
 // The real capture, parsed by the real parser.
-const RAW = JSON.parse(fs.readFileSync(
-  path.join(__dirname, 'fixtures', 'faa', 'nasstatus-airport-events.json'), 'utf8'));
+//
+// Chosen by WHAT IT CONTAINS rather than by filename. Fixtures are
+// date-stamped (capture-faa-fixtures.js), because a capture taken during
+// a ground delay programme destroyed the quiet one that held SNA's
+// standing closure, and a feed with no history cannot be re-asked. So
+// this asks for the capture with a NOTAM-lane event in it, and fails
+// loudly rather than silently testing a fixture that has none.
+const FIXTURES = path.join(__dirname, 'fixtures', 'faa');
+
+function captureWithANotice() {
+  const files = fs.readdirSync(FIXTURES).filter((f) => f.endsWith('.json')).sort();
+  for (const f of files) {
+    const data = JSON.parse(fs.readFileSync(path.join(FIXTURES, f), 'utf8'));
+    if (normalizeEvents(data).some((e) => e.lane === 'notam')) return data;
+  }
+  throw new Error(
+    `no fixture in ${FIXTURES} carries a NOTAM-lane event -- the standing-closure `
+    + 'assertion below would pass vacuously. Restore the quiet capture.');
+}
+
+const RAW = captureWithANotice();
 const REAL_EVENTS = normalizeEvents(RAW);
 
 (async () => {

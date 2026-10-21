@@ -257,6 +257,15 @@ const files = fs.existsSync(FIXTURES)
   ? fs.readdirSync(FIXTURES).filter((f) => f.endsWith('.json'))
   : [];
 
+// Every event across EVERY dated fixture. Fixtures accumulate rather than
+// replace (see capture-faa-fixtures.js), because a quiet capture and a
+// disrupted one prove different halves of this parser and neither can be
+// re-taken from a feed that keeps no history.
+function allFixtureEvents() {
+  return files.flatMap((f) =>
+    faa.normalizeEvents(JSON.parse(fs.readFileSync(path.join(FIXTURES, f), 'utf8'))));
+}
+
 if (!files.length) {
   console.error('  FAIL  scripts/fixtures/faa/ has no JSON fixtures');
   console.error('        Run `node scripts/capture-faa-fixtures.js` from a machine');
@@ -303,19 +312,78 @@ if (!files.length) {
       '-- add them to EVENT_FIELDS with a lane, or to KNOWN_NON_EVENT');
   });
 
-  test('the capture contained no TMI event, which is why the lane matters', () => {
-    // Recorded as an assertion rather than prose so it stops being true
-    // loudly, the day a busy-day capture lands. When this fails, the
-    // delay-field ALIASES can finally be checked against reality and
-    // the header's "STILL A GUESS" note should be revised.
-    let tmi = 0;
-    for (const f of files) {
-      const ev = faa.normalizeEvents(JSON.parse(fs.readFileSync(path.join(FIXTURES, f), 'utf8')));
-      tmi += ev.filter((e) => e.tradeable).length;
-    }
-    assert.strictEqual(tmi, 0,
-      `a fixture now contains ${tmi} TMI event(s) -- re-check ALIASES' delay field names ` +
-      'against the real inner shape and update the confidence note in faa.js');
+  // THE TRIPWIRE, FIRED AND FLIPPED.
+  //
+  // It used to assert the capture contained NO traffic-management event,
+  // as a deliberate tripwire on our own ignorance: every TMI field in the
+  // 2026-09-30 capture was null, so ALIASES' delay field names were
+  // documentation-derived guesses nothing had ever checked.
+  //
+  // On 2026-10-21 it fired, naming the exact thing to go and look at. BOS
+  // was running a ground delay programme for runway construction and the
+  // delay field names were right.
+  //
+  // So it now asserts the opposite, and still refuses to pass vacuously:
+  // the fixtures must contain a TMI event WITH real delay numbers, or
+  // every assertion below about delay parsing is checking nothing. A
+  // recapture on a quiet day that drops the only GDP must fail loudly
+  // rather than quietly turn this suite back into a shape test.
+  test('the fixtures contain a real TMI event with real delay numbers', () => {
+    const withDelays = allFixtureEvents()
+      .filter((e) => e.tradeable)
+      .filter((e) => Number.isFinite(e.avgDelayMinutes) || Number.isFinite(e.maxDelayMinutes));
+
+    assert.ok(withDelays.length > 0,
+      'no TMI event in any fixture carries delay numbers -- ALIASES is unverified again. '
+      + 'Keep the 2026-10-21 capture; fixtures are date-stamped so a quiet recapture adds rather than replaces.');
+  });
+
+  // The production case, pinned. avgDelay 55 and maxDelay 279 are the
+  // feed's own numbers for a GDP running 17:00Z-03:59Z, which is what
+  // settled the unit question: nobody files an eleven-hour advisory over
+  // a 55-SECOND average, so the feed means minutes.
+  test('the live BOS ground delay programme parses, both numbers kept', () => {
+    const bos = allFixtureEvents().find((e) => e.airport === 'BOS' && e.kind === faa.KINDS.GROUND_DELAY);
+    assert.ok(bos, 'the 2026-10-21 fixture must still contain the BOS ground delay');
+
+    assert.strictEqual(bos.lane, faa.LANES.TMI);
+    assert.strictEqual(bos.tradeable, true);
+    assert.strictEqual(bos.avgDelayMinutes, 55);
+    assert.strictEqual(bos.maxDelayMinutes, 279);
+
+    // Both survive onto the event, which is why nothing is lost by the
+    // observation row flattening them: the full event is stored as jsonb.
+    assert.ok(bos.raw && bos.raw.impactingCondition === 'runway construction',
+      'the raw FAA object is carried through, so impactingCondition and advisoryUrl are recoverable');
+  });
+
+  // worst_delay_minutes is the MAX, deliberately -- but the average must
+  // remain reachable. A market settled on 279 is a question about one
+  // flight's tail; one settled on 55 is about the typical flight. Those
+  // are different markets and the record has to support both.
+  test('the observation row flattens to the max without losing the average', () => {
+    const events = allFixtureEvents();
+    const row = faa.observationRow('BOS', events);
+    assert.strictEqual(row.worst_delay_minutes, 279);
+    assert.strictEqual(row.ground_delay, true);
+    assert.strictEqual(row.ground_stop, false, 'a ground DELAY is not a ground STOP');
+
+    const stored = row.events.find((e) => e.kind === faa.KINDS.GROUND_DELAY);
+    assert.strictEqual(stored.avgDelayMinutes, 55,
+      'the average must survive in the stored events blob, or the flattening really would lose it');
+  });
+
+  // A second TMI kind, with a genuinely different inner shape: deicing
+  // carries eventTime/expTime and NO delay fields at all. So a TMI event
+  // without delay numbers is a real state, not a parse failure.
+  test('a live deicing event is tradeable and carries no delay numbers', () => {
+    const elm = allFixtureEvents().find((e) => e.kind === faa.KINDS.DEICING);
+    assert.ok(elm, 'the 2026-10-21 fixture must still contain the ELM deicing event');
+    assert.strictEqual(elm.tradeable, true);
+    assert.strictEqual(elm.avgDelayMinutes, null);
+    assert.strictEqual(elm.maxDelayMinutes, null);
+    assert.strictEqual(faa.worstDelayMinutes([elm], elm.airport), null,
+      'no stated minutes must read as null, never 0');
   });
 
   test('the real SNA closure is a notice, not a programme', () => {
