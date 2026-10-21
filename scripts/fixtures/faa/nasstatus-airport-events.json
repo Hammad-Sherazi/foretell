@@ -5,16 +5,16 @@
     "groundDelay": null,
     "airportClosure": null,
     "freeForm": {
-      "id": "8b609718-fe98-4448-b717-2e47562657d5",
+      "id": "75c5eea0-e5e0-4368-afcf-cb84b6956f50",
       "airportId": "ASE",
       "createdAt": null,
-      "updatedAt": "2026-09-30T04:13:19Z",
-      "startTime": "2026-09-30T05:00:00Z",
-      "endTime": "2026-09-30T13:00:00Z",
-      "simpleText": "!ASE 09/185 ASE AD AP CLSD EXC LIFE FLT HEL AND SAR HEL 30MIN PPR 970-379-8406 2609290500-2609291300 2609300500-2609301300",
-      "text": "except LIFE FLT HEL AND SAR HEL 30MIN PPR 970-379-8406 2609290500-2609291300",
-      "notamNumber": 185,
-      "issuedDate": "2026-09-30T04:12:00Z"
+      "updatedAt": "2026-10-21T04:11:38Z",
+      "startTime": "2026-10-21T05:00:00Z",
+      "endTime": "2026-10-21T13:00:00Z",
+      "simpleText": "!ASE 10/117 ASE AD AP CLSD EXC LIFE FLT HEL AND SAR HEL 30MIN PPR 970-379-8406 2610210500-2610211300",
+      "text": "except LIFE FLT HEL AND SAR HEL 30MIN PPR 970-379-8406",
+      "notamNumber": 117,
+      "issuedDate": "2026-10-21T04:09:00Z"
     },
     "arrivalDelay": null,
     "departureDelay": null,
@@ -23,6 +23,288 @@
     "airportLongName": "Aspen-Pitkin Co/Sardy Field",
     "latitude": "39.2236",
     "longitude": "-106.8626"
+  },
+  {
+    "airportId": "BOS",
+    "groundStop": null,
+    "groundDelay": {
+      "id": "f308c058-8524-4a34-aef5-4fb5c9e83bd3",
+      "createdAt": "2026-10-21T11:35:55Z",
+      "airportId": "BOS",
+      "sourceTimeStamp": "2026-10-21T11:34:53Z",
+      "updatedAt": "2026-10-21T11:35:56Z",
+      "impactingCondition": "runway construction",
+      "avgDelay": 55,
+      "maxDelay": 279,
+      "startTime": "2026-10-21T17:00:00Z",
+      "endTime": "2026-10-22T03:59:00Z",
+      "center": "ZBW",
+      "advisoryUrl": "https://www.fly.faa.gov/adv/adv_otherdis.jsp?advn=21&adv_date=10212026&facId=BOS&title=ATCSCC ADVZY 021 BOS/ZBW 10/21/2026 CDM GROUND DELAY PROGRAM&titleDate=10/21/2026",
+      "departureScope": null,
+      "includedFacilities": [
+        "ZLA",
+        "ZAU",
+        "ZLC",
+        "ZTL",
+        "ZDC",
+        "ZNY",
+        "ZHU",
+        "ZJX",
+        "ZFW",
+        "ZOB",
+        "ZDV",
+        "ZOA",
+        "ZSE",
+        "ZBW",
+        "ZMA",
+        "ZKC",
+        "ZME",
+        "ZID",
+        "ZAB",
+        "ZMP",
+        "CYHZ",
+        "CYOW",
+        "CYUL",
+        "CYYZ",
+        "CYTZ",
+        "CYQB"
+      ],
+      "fuelFlowAdvisoryDelayTime": {
+        "id": "c3a8a484-63d6-4153-84ac-1f2433b054fa",
+        "controlElement": "BOS",
+        "delayProgramType": "GDP",
+        "startTime": "2026-10-21T17:00:00Z",
+        "endTime": "2026-10-22T03:59:00Z",
+        "dasDelays": {
+          "delayTimeAmount": "2026-10-21T17:00:00.000+00:00",
+          "dasDelay": [
+            {
+              "delay": 13,
+              "seq": 1
+            },
+            {
+              "delay": 16,
+              "seq": 2
+            },
+            {
+              "delay": 22,
+              "seq": 3
+            },
+            {
+              "delay": 27,
+              "seq": 4
+            },
+            {
+              "delay": 33,
+              "seq": 5
+            },
+            {
+              "delay": 38,
+              "seq": 6
+            },
+            {
+              "delay": 42,
+              "seq": 7
+            },
+            {
+              "delay": 47,
+              "seq": 8
+            },
+            {
+              "delay": 50,
+              "seq": 9
+            },
+            {
+              "delay": 51,
+              "seq": 10
+            },
+            {
+              "delay": 51,
+              "seq": 11
+            },
+            {
+              "delay": 54,
+              "seq": 12
+            },
+            {
+              "delay": 59,
+              "seq": 13
+            },
+            {
+              "delay": 64,
+              "seq": 14
+            },
+            {
+              "delay": 66,
+              "seq": 15
+            },
+            {
+              "delay": 70,
+              "seq": 16
+            },
+            {
+              "delay": 75,
+              "seq": 17
+            },
+            {
+              "delay": 75,
+              "seq": 18
+            },
+            {
+              "delay": 71,
+              "seq": 19
+            },
+            {
+              "delay": 70,
+              "seq": 20
+            },
+            {
+              "delay": 73,
+              "seq": 21
+            },
+            {
+              "delay": 72,
+              "seq": 22
+            },
+            {
+              "delay": 72,
+              "seq": 23
+            },
+            {
+              "delay": 75,
+              "seq": 24
+            },
+            {
+              "delay": 77,
+              "seq": 25
+            },
+            {
+              "delay": 77,
+              "seq": 26
+            },
+            {
+              "delay": 75,
+              "seq": 27
+            },
+            {
+              "delay": 76,
+              "seq": 28
+            },
+            {
+              "delay": 78,
+              "seq": 29
+            },
+            {
+              "delay": 77,
+              "seq": 30
+            },
+            {
+              "delay": 74,
+              "seq": 31
+            },
+            {
+              "delay": 71,
+              "seq": 32
+            },
+            {
+              "delay": 69,
+              "seq": 33
+            },
+            {
+              "delay": 64,
+              "seq": 34
+            },
+            {
+              "delay": 59,
+              "seq": 35
+            },
+            {
+              "delay": 58,
+              "seq": 36
+            },
+            {
+              "delay": 56,
+              "seq": 37
+            },
+            {
+              "delay": 51,
+              "seq": 38
+            },
+            {
+              "delay": 45,
+              "seq": 39
+            },
+            {
+              "delay": 42,
+              "seq": 40
+            },
+            {
+              "delay": 37,
+              "seq": 41
+            },
+            {
+              "delay": 31,
+              "seq": 42
+            },
+            {
+              "delay": 29,
+              "seq": 43
+            },
+            {
+              "delay": 27,
+              "seq": 44
+            }
+          ]
+        },
+        "sourceTimeStamp": "2026-10-21T11:34:53Z",
+        "createdAt": "2026-08-23T22:58:45Z",
+        "updatedAt": "2026-10-21T11:36:13Z"
+      },
+      "includedFlights": ": ALL CONTIGUOUS US DEP",
+      "fadtParamType": "GDP",
+      "gsCancelReceivedTs": null,
+      "gsCancelSourceTs": null,
+      "compression": false,
+      "blanket": false
+    },
+    "airportClosure": null,
+    "freeForm": null,
+    "arrivalDelay": null,
+    "departureDelay": null,
+    "airportConfig": {
+      "id": "f9ed1b72-1d73-4daf-9ca5-cf9f9bf440ac",
+      "createdAt": "2026-10-21T09:32:14Z",
+      "airportId": "BOS",
+      "arrivalRunwayConfig": "04L",
+      "departureRunwayConfig": "04R",
+      "arrivalRate": 34,
+      "sourceTimeStamp": "2026-10-21T09:32:13Z"
+    },
+    "deicing": null,
+    "airportLongName": "General Edward Lawrence Logan International",
+    "latitude": "42.3656",
+    "longitude": "-71.0096"
+  },
+  {
+    "airportId": "ELM",
+    "groundStop": null,
+    "groundDelay": null,
+    "airportClosure": null,
+    "freeForm": null,
+    "arrivalDelay": null,
+    "departureDelay": null,
+    "airportConfig": null,
+    "deicing": {
+      "id": "e2284c15-b459-4557-a01b-fac3f1e3aabf",
+      "createdAt": "2026-10-21T10:23:49Z",
+      "airportId": "ELM",
+      "updatedAt": "2026-10-21T10:23:49Z",
+      "eventTime": "2026-10-21T10:22:00Z",
+      "expTime": "2026-10-22T07:59:59Z"
+    },
+    "airportLongName": "Elmira/Corning Regional",
+    "latitude": "42.1604",
+    "longitude": "-76.8921"
   },
   {
     "airportId": "LAX",
@@ -55,16 +337,16 @@
     "groundDelay": null,
     "airportClosure": null,
     "freeForm": {
-      "id": "74462f0c-3f51-4443-ae3e-ccd6e4c9e723",
+      "id": "81a3aec5-2dd4-4a67-9678-fd14bcdabd2b",
       "airportId": "SAN",
       "createdAt": null,
-      "updatedAt": "2026-04-30T14:30:49Z",
-      "startTime": "2026-03-18T13:00:00Z",
-      "endTime": "2026-10-01T08:00:00Z",
-      "simpleText": "!SAN 03/071 SAN AD AP CLSD TO NON SKED TRANSIENT GA ACFT EXC PPR 619-298-7704 2603181300-2610010800",
+      "updatedAt": "2026-10-01T16:35:24Z",
+      "startTime": "2026-10-01T16:33:00Z",
+      "endTime": "2027-01-01T08:00:00Z",
+      "simpleText": "!SAN 10/004 SAN AD AP CLSD TO NON SKED TRANSIENT GA ACFT EXC PPR 619-298-7704 2610011633-2701010800",
       "text": "TO NON SKED TRANSIENT GA ACFT EXC PPR 619-298-7704",
-      "notamNumber": 71,
-      "issuedDate": "2026-03-18T13:49:00Z"
+      "notamNumber": 4,
+      "issuedDate": "2026-10-01T16:33:00Z"
     },
     "arrivalDelay": null,
     "departureDelay": null,
@@ -73,30 +355,5 @@
     "airportLongName": "San Diego-Lindbergh Field",
     "latitude": "32.7338",
     "longitude": "-117.1933"
-  },
-  {
-    "airportId": "SNA",
-    "groundStop": null,
-    "groundDelay": null,
-    "airportClosure": {
-      "id": "f2b7ba2d-1f44-4af3-be71-e3433144a7f8",
-      "airportId": "SNA",
-      "createdAt": "2026-09-29T02:28:39Z",
-      "updatedAt": "2026-09-29T02:28:39Z",
-      "startTime": "2026-09-30T06:30:00Z",
-      "endTime": "2026-10-02T13:15:00Z",
-      "simpleText": "!SNA 09/047 SNA AD AP CLSD DLY 0630-1315 2609300630-2610021315",
-      "text": "DLY 0630-1315",
-      "notamNumber": 47,
-      "issuedDate": "2026-09-29T02:25:00Z"
-    },
-    "freeForm": null,
-    "arrivalDelay": null,
-    "departureDelay": null,
-    "airportConfig": null,
-    "deicing": null,
-    "airportLongName": "John Wayne Airport-Orange County",
-    "latitude": "33.6763",
-    "longitude": "-117.8674"
   }
 ]
