@@ -340,12 +340,39 @@ const EVENT_FIELDS = Object.freeze({
 // inner shape has never been seen. Same two-layer tolerance
 // openmeteo.js's pickSeries() uses, for the same reason.
 const ALIASES = Object.freeze({
-  startsAt: ['startTime', 'StartTime', 'start', 'beginTime', 'effectiveStart'],
-  endsAt:   ['endTime', 'EndTime', 'end', 'expireTime', 'effectiveEnd'],
+  // `eventTime`/`expTime` are not alternates guessed from docs: they are
+  // what the real 2026-10-21 ELM deicing event actually carried, where
+  // startTime/endTime were absent entirely. Without them that event
+  // parsed with no times at all and no spanHours.
+  startsAt: ['startTime', 'StartTime', 'start', 'beginTime', 'effectiveStart', 'eventTime'],
+  endsAt:   ['endTime', 'EndTime', 'end', 'expireTime', 'effectiveEnd', 'expTime'],
   reason:   ['text', 'simpleText', 'reason', 'Reason', 'cause', 'message'],
   avgDelay: ['avgDelay', 'averageDelay', 'minDelay', 'avg', 'delay'],
   maxDelay: ['maxDelay', 'maximumDelay', 'max'],
   trend:    ['trend', 'Trend', 'direction'],
+  // Observed on the real 2026-10-21 BOS ground-delay programme, which is
+  // the only TMI event this parser has ever seen. `impactingCondition`
+  // carried "runway construction" where `text` was absent entirely, so it
+  // is its own field rather than another spelling of `reason`.
+  impactingCondition: ['impactingCondition', 'impacting_condition', 'condition'],
+  // The feed's own stable handle for a programme. This is what makes
+  // programme tracking possible at all (schema_v86): without it, two
+  // sightings an hour apart cannot be known to be the same programme, and
+  // the bracketing deduction that read depends on is unavailable.
+  programId: ['id', 'programId', 'advisoryId'],
+  // The FAA's own upstream publication time. IDENTICAL across both hosts
+  // for the same programme, unlike `id` -- see the note on programRows.
+  issuedAt: ['sourceTimeStamp', 'createdAt', 'issuedAt'],
+  // A real, public, citable URL for the advisory this programme came
+  // from. A market that settles on a programme can link the FAA's own
+  // notice rather than only our record of it.
+  advisoryUrl: ['advisoryUrl', 'advisory_url'],
+  programType: ['fadtParamType', 'delayProgramType', 'programType'],
+  center: ['center', 'controlCenter', 'facility'],
+  // A ground stop can be cancelled before its stated end, which is
+  // precisely why `endTime` must never be trusted as evidence on its own.
+  // Both spellings appeared, both null, on the real GDP.
+  cancelledAt: ['gsCancelReceivedTs', 'gsCancelSourceTs', 'cancelTime', 'canceledAt'],
 });
 
 function pick(obj, names) {
@@ -400,6 +427,16 @@ function eventsFromAirport(row) {
       avgDelayMinutes: parseDelayMinutes(pick(e, ALIASES.avgDelay)),
       maxDelayMinutes: parseDelayMinutes(pick(e, ALIASES.maxDelay)),
       trend: pick(e, ALIASES.trend),
+      impactingCondition: pick(e, ALIASES.impactingCondition),
+      issuedAtRaw: (() => { const v = pick(e, ALIASES.issuedAt); return v === null ? null : String(v); })(),
+      advisoryUrl: pick(e, ALIASES.advisoryUrl),
+      programType: pick(e, ALIASES.programType),
+      center: pick(e, ALIASES.center),
+      // Raw strings, for startsAtRaw's reason: the caller decides what to
+      // trust. programId is the feed's, not ours, and may be absent --
+      // schema_v86's writer falls back to a composed key and says so.
+      programId: (() => { const v = pick(e, ALIASES.programId); return v === null ? null : String(v); })(),
+      cancelledAtRaw: (() => { const v = pick(e, ALIASES.cancelledAt); return v === null ? null : String(v); })(),
       // Raw, never parsed into a Date. The feed's own time fields are
       // the least confident part of it, and an observer has its own
       // observed_at which is the timestamp settlement actually uses.
@@ -426,6 +463,35 @@ function spanHours(startRaw, endRaw) {
 
 function normalizeEvents(data) {
   return pickAirports(data).flatMap(eventsFromAirport);
+}
+
+// ---------------------------------------------------------------------
+// ANNOUNCED IS NOT IN EFFECT.
+//
+// The feed carries programmes that have been FILED but have not started.
+// Measured on the real BOS ground delay programme: createdAt 11:35:55Z,
+// startTime 17:00:00Z -- five and a half hours of advance notice, during
+// which `groundDelay` is a non-null object and the airport is running
+// normally.
+//
+// So presence in the feed means "this programme exists", not "this is
+// happening now", and an observation that reads presence as disruption
+// says BOS had a ground delay at noon when it did not. That is the same
+// mistake one level down from the NOTAM lane split: there, presence of a
+// standing curfew was read as a closure; here, presence of a filed
+// programme is read as a delay. A market asking "will BOS have a ground
+// delay between 12:00 and 14:00" would have resolved YES on it.
+//
+// Unknown start means in effect, and that is a judgement rather than a
+// guess: this is a CURRENT-STATE feed, so its default claim about
+// anything it lists is "now". Only an explicit future start overrides
+// that default.
+// ---------------------------------------------------------------------
+function isInEffect(event, at = new Date()) {
+  const t = at instanceof Date ? at.getTime() : Date.parse(String(at));
+  const start = event?.startsAtRaw ? Date.parse(String(event.startsAtRaw)) : NaN;
+  if (!Number.isFinite(start) || !Number.isFinite(t)) return true;
+  return start <= t;
 }
 
 // ---------------------------------------------------------------------
@@ -456,6 +522,14 @@ function noticesFor(events, airport) {
 // Null when nothing tradeable reported a delay, never 0. An airport
 // with a ground stop and no stated minutes is a real state and is not
 // the same fact as an airport running on time.
+// Null when nothing stated a number, never 0 -- parseDelayMinutes' rule,
+// applied to the aggregate so the three delay columns cannot disagree
+// about what "no stated delay" means.
+function maxOf(values) {
+  const n = (values || []).filter((m) => typeof m === 'number' && Number.isFinite(m));
+  return n.length ? Math.max(...n) : null;
+}
+
 function worstDelayMinutes(events, airport) {
   const mins = eventsFor(events, airport)
     .filter((e) => e.tradeable)
@@ -475,6 +549,66 @@ function airportsWithPrograms(events) {
 }
 
 // ---------------------------------------------------------------------
+// PROGRAMME ROWS -- the sophistication an hourly observer cannot have.
+//
+// An observation is a SAMPLE: "at 16:50 BOS had a ground delay". A
+// programme is an INTERVAL: "this specific ground delay, id f308c058,
+// was in effect". The distinction is what lets sparse polling prove
+// something about an unpolled moment.
+//
+// The deduction schema_v86 draws from these rows is PERSISTENCE, not the
+// feed's own timestamps: one programme seen in effect at 16:50 and still
+// in effect, same id, at 20:00 was in effect at 18:00, because these are
+// continuous intervals rather than instantaneous events. That argument
+// needs no trust in `endTime` at all -- which matters, because this
+// file's own confidence note names the time fields as its least reliable
+// part, and a ground stop can be cancelled before its stated end.
+//
+// The stated start/end still travel, for display and for audit, but
+// nothing settles on them.
+//
+// Only the TMI lane. A standing NOTAM is an interval too -- LAX's ran
+// 8,782 hours -- and tracking it as a programme would invite exactly the
+// trivially-YES market the lane split exists to refuse.
+// ---------------------------------------------------------------------
+function programRows(events, at = new Date()) {
+  return (events || [])
+    .filter((e) => e.tradeable)
+    .map((e) => ({
+      // Whether it was actually happening when we looked, not merely
+      // filed. schema_v86 brackets on the in-effect sightings only.
+      in_effect: isInEffect(e, at),
+      airport: e.airport,
+      kind: e.kind,
+      // RECORDED FOR AUDIT, AND DELIBERATELY NOT THE IDENTITY.
+      //
+      // `id` is a per-response surrogate, not a stable handle for a
+      // programme. Measured: the SAME BOS ground delay programme came
+      // back as f308c058-... from nasstatus and d7ba7245-... from the
+      // alpha host in the same minute, while `createdAt`,
+      // `sourceTimeStamp` and `updatedAt` were byte-identical on both.
+      // So it is a database key on the FAA's side, and keying on it
+      // would mint a fresh programme row on every poll, no two sightings
+      // would ever be known to be the same programme, and schema_v86's
+      // bracketing deduction would be a silent no-op -- working code
+      // that can never fire. Identity is composed in SQL from
+      // starts_at_raw/issued_at_raw instead, in one place.
+      program_id: e.programId,
+      issued_at_raw: e.issuedAtRaw,
+      advisory_url: e.advisoryUrl,
+      program_type: e.programType,
+      center: e.center,
+      starts_at_raw: e.startsAtRaw,
+      ends_at_raw: e.endsAtRaw,
+      cancelled_at_raw: e.cancelledAtRaw,
+      avg_delay_minutes: e.avgDelayMinutes,
+      max_delay_minutes: e.maxDelayMinutes,
+      impacting_condition: e.impactingCondition,
+      reason: e.reason,
+    }));
+}
+
+// ---------------------------------------------------------------------
 // The settlement record. `observed_at` is OURS, never the feed's: the
 // feed has no history, so our own observation timestamp is the only
 // thing a market can be settled against.
@@ -485,18 +619,36 @@ function airportsWithPrograms(events) {
 // for above/below/outcome/yes/direction.
 // ---------------------------------------------------------------------
 function observationRow(airport, events, observedAt = new Date()) {
+  const at = observedAt instanceof Date ? observedAt : new Date(observedAt);
   const mine = eventsFor(events, airport);
-  const programs = mine.filter((e) => e.tradeable);
+  const tradeable = mine.filter((e) => e.tradeable);
+  // IN EFFECT, not merely filed. See isInEffect above: the five-hour
+  // announcement lead on a real GDP is long enough to span an entire
+  // market window.
+  const programs = tradeable.filter((e) => isInEffect(e, at));
+  const announced = tradeable.filter((e) => !isInEffect(e, at));
   return {
     airport: String(airport || '').toUpperCase(),
-    observed_at: (observedAt instanceof Date ? observedAt : new Date(observedAt)).toISOString(),
+    observed_at: at.toISOString(),
     ground_stop: programs.some((e) => e.kind === KINDS.GROUND_STOP),
     ground_delay: programs.some((e) => e.kind === KINDS.GROUND_DELAY),
     arrival_delay: programs.some((e) => e.kind === KINDS.ARRIVAL_DELAY),
     departure_delay: programs.some((e) => e.kind === KINDS.DEPARTURE_DELAY),
     deicing: programs.some((e) => e.kind === KINDS.DEICING),
-    worst_delay_minutes: worstDelayMinutes(events, airport),
+    // Delay figures come from the IN-EFFECT programmes only, for the
+    // same reason the flags do. avg and max are kept apart rather than
+    // flattened: 279 is a question about one flight's tail and 55 is a
+    // question about the typical flight, and those are different markets.
+    worst_delay_minutes: maxOf(programs.flatMap((e) => [e.avgDelayMinutes, e.maxDelayMinutes])),
+    avg_delay_minutes: maxOf(programs.map((e) => e.avgDelayMinutes)),
+    max_delay_minutes: maxOf(programs.map((e) => e.maxDelayMinutes)),
+    impacting_condition: programs.map((e) => e.impactingCondition).find((c) => c) || null,
     program_count: programs.length,
+    // Filed, not yet started. Recorded because it is real information --
+    // an announced GDP is a genuine forecast signal about the hours
+    // ahead -- and kept out of every field above because it is not
+    // disruption yet.
+    announced_count: announced.length,
     // Recorded, and deliberately kept apart from every field above.
     notice_count: noticesFor(events, airport).length,
     events: mine,
@@ -536,6 +688,6 @@ module.exports = {
   normalizeEvents, eventsFromAirport, pickAirports,
   parseDelayMinutes, spanHours,
   eventsFor, hasProgram, noticesFor, worstDelayMinutes, airportsWithPrograms,
-  observationRow,
+  observationRow, programRows, isInEffect, maxOf,
   KINDS, LANES, EVENT_FIELDS, ALIASES, EVENT_PATHS, NAS_BASE, TIMING, RETRYABLE_STATUS,
 };

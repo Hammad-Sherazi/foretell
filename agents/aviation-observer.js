@@ -32,7 +32,7 @@
 //   max_gap_minutes  recorded for reference only; coverage is enforced
 //                    in SQL by aviation_window_coverage()
 
-const { airportEvents, observationRow } = require('./lib/faa');
+const { airportEvents, observationRow, programRows } = require('./lib/faa');
 
 // The US hubs where traffic management initiatives actually happen.
 // Deliberately a FIXED list rather than "whatever the feed mentioned":
@@ -49,7 +49,7 @@ module.exports = async function runAviationObserver({ supabaseUrl, headers, conf
   // handler declared `skipped: null`, inherited a per-item push from the
   // re-entry work, and took a whole hourly run red the first time the
   // two conditions coincided.
-  const result = { recorded: [], quiet: 0, programs: 0, errors: [] };
+  const result = { recorded: [], quiet: 0, programs: 0, announced: 0, programsTracked: 0, errors: [] };
 
   const airports = (Array.isArray(config.airports) && config.airports.length
     ? config.airports
@@ -94,7 +94,17 @@ module.exports = async function runAviationObserver({ supabaseUrl, headers, conf
           // time -- the Number(null) === 0 trap, which persona.js and
           // reentry.js each hit once.
           p_worst_delay_minutes: row.worst_delay_minutes,
+          // Kept apart rather than flattened: a market about the typical
+          // flight settles on the average and one about the tail settles
+          // on the max, and the v85 column conflated them.
+          p_avg_delay_minutes: row.avg_delay_minutes,
+          p_max_delay_minutes: row.max_delay_minutes,
+          p_impacting_condition: row.impacting_condition,
           p_program_count: row.program_count,
+          // Filed but not yet started. The real BOS programme was in the
+          // feed five and a half hours before it began, and reading that
+          // as a delay is what the observer did on its first live run.
+          p_announced_count: row.announced_count,
           // Recorded, never tradeable. All four events in the first real
           // capture were standing administrative NOTAMs: LAX and SAN
           // carrying an 8,782-hour general-aviation restriction, SNA's
@@ -113,12 +123,49 @@ module.exports = async function runAviationObserver({ supabaseUrl, headers, conf
       result.recorded.push(airport);
       if (row.program_count > 0) result.programs++;
       else result.quiet++;
+      if (row.announced_count > 0) result.announced++;
     } catch (e) {
       // Per-airport, never fatal. Fourteen good rows beat zero, and the
       // one that failed leaves a gap that aviation_window_coverage()
       // will refuse to resolve across rather than guess through.
       result.errors.push(`${airport}: ${e.message}`);
     }
+  }
+
+  // ------------------------------------------------------------------
+  // PROGRAMMES, which is what makes sparse polling usable.
+  //
+  // An observation is a sample; a programme is an interval. One ground
+  // delay seen in effect at 17:05 and still in effect, same programme,
+  // at 20:00 was in effect at 18:00 -- a deduction from two of our own
+  // sightings that needs no trust in the feed's own endTime, which can
+  // be cancelled early and which this parser's confidence note names as
+  // its least reliable field.
+  //
+  // NATIONAL, not per-airport: one call carries every tradeable event
+  // the feed reported, including airports outside the watch list. A
+  // programme row costs nothing and a watch list that changes later
+  // would otherwise have no history to read.
+  //
+  // Last, and never fatal. Fifteen observation rows are the thing that
+  // cannot be backfilled; programme tracking is an optimisation on top
+  // of them, so a failure here must not cost the run its observations.
+  try {
+    const programs = programRows(events);
+    if (programs.length) {
+      const res = await fetch(`${supabaseUrl}/rest/v1/rpc/record_aviation_programs`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ p_programs: programs }),
+      });
+      if (!res.ok) {
+        const body = (await res.text()).slice(0, 200).replace(/\s+/g, ' ');
+        throw new Error(`HTTP ${res.status} -- ${body}`);
+      }
+      result.programsTracked = programs.length;
+    }
+  } catch (e) {
+    result.errors.push(`record_aviation_programs: ${e.message}`);
   }
 
   return result;

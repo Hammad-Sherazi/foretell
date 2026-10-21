@@ -51,6 +51,7 @@ const realFetch = global.fetch;
 // the only path that writes data nothing can ever backfill.
 function stubFetch({ faa, writeOverrides = {} } = {}) {
   const writes = [];
+  writes.programs = [];
   global.fetch = async (url, opts) => {
     const u = String(url);
 
@@ -60,6 +61,20 @@ function stubFetch({ faa, writeOverrides = {} } = {}) {
     }
 
     const body = JSON.parse(opts.body);
+
+    // Programme writes are kept in their own list. Folding them into
+    // `writes` would have silently shifted every observation count
+    // assertion in this file by one the moment a fixture carried a
+    // tradeable event.
+    if (u.includes('record_aviation_programs')) {
+      writes.programs.push(body);
+      if (writeOverrides.__programs) {
+        return { ok: false, status: writeOverrides.__programs.status,
+                 text: async () => writeOverrides.__programs.body };
+      }
+      return { ok: true, status: 200, text: async () => '1' };
+    }
+
     writes.push(body);
     const o = writeOverrides[body.p_airport];
     if (o) return { ok: false, status: o.status, text: async () => o.body };
@@ -89,8 +104,27 @@ function captureWithANotice() {
     + 'assertion below would pass vacuously. Restore the quiet capture.');
 }
 
+// And the other half of the fixture set, picked the same way. A quiet
+// capture and a disrupted one prove different things: the standing
+// closure above, and a real traffic-management programme here. Neither
+// can be re-taken from a feed that keeps no history, so each is asked
+// for by content and each fails loudly when absent.
+function captureWithAProgram() {
+  const files = fs.readdirSync(FIXTURES).filter((f) => f.endsWith('.json')).sort();
+  for (const f of files) {
+    const data = JSON.parse(fs.readFileSync(path.join(FIXTURES, f), 'utf8'));
+    if (normalizeEvents(data).some((e) => e.tradeable)) return data;
+  }
+  throw new Error(
+    `no fixture in ${FIXTURES} carries a traffic-management event -- every `
+    + 'programme assertion below would pass vacuously. Re-capture during real '
+    + 'disruption (a US weather afternoon).');
+}
+
 const RAW = captureWithANotice();
 const REAL_EVENTS = normalizeEvents(RAW);
+const RAW_TMI = captureWithAProgram();
+const TMI_EVENTS = normalizeEvents(RAW_TMI);
 
 (async () => {
   log('\nthe all-clear row is the point');
@@ -215,6 +249,42 @@ const REAL_EVENTS = normalizeEvents(RAW);
     const r = await run({ supabaseUrl: 'http://db', headers: {}, config: { airports: ['X'] } });
     assert.strictEqual(writes.length, 0);
     assert.ok(r.errors.length, 'an empty watch list must report, not pass silently');
+  });
+
+  log('\nprogrammes, which is what makes sparse polling usable');
+
+  await test('every tradeable programme is tracked, nationally, in one call', async () => {
+    const writes = stubFetch({ faa: RAW_TMI });
+    // A watch list of ONE, while the feed carries programmes at other
+    // airports. Programme rows are national on purpose: a watch list
+    // that grows later would otherwise have no history to read.
+    const r = await run({ supabaseUrl: 'http://db', headers: {}, config: { airports: ['JFK'] } });
+    assert.strictEqual(writes.length, 1, 'one watched airport, one observation row');
+    assert.strictEqual(writes.programs.length, 1, 'programmes go in a single call, not one per airport');
+
+    const sent = writes.programs[0].p_programs;
+    const expected = TMI_EVENTS.filter((e) => e.tradeable).length;
+    assert.ok(expected > 0, 'the fixtures must carry a tradeable event or this proves nothing');
+    assert.strictEqual(sent.length, expected,
+      'every tradeable event in the feed must be tracked, including airports off the watch list');
+    assert.ok(sent.every((x) => typeof x.in_effect === 'boolean'),
+      'each programme must say whether it was in effect or merely filed -- the bracket depends on it');
+    assert.ok(!sent.some((x) => TMI_EVENTS.find((e) => e.lane === 'notam'
+      && e.airport === x.airport && e.kind === x.kind)),
+      'a standing NOTAM was tracked as a programme -- a daily curfew would then bracket every window');
+    assert.strictEqual(r.programsTracked, expected);
+  });
+
+  await test('a failed programme write costs the run its programmes, never its observations', async () => {
+    // The ordering rule. Observation rows are the thing nothing can ever
+    // backfill; programme tracking is an optimisation on top of them.
+    const writes = stubFetch({ faa: RAW_TMI, writeOverrides: { __programs: { status: 500, body: 'boom' } } });
+    const r = await run({ supabaseUrl: 'http://db', headers: {}, config: { airports: ['JFK', 'LGA'] } });
+    assert.strictEqual(writes.length, 2, 'both observations were still written');
+    assert.deepStrictEqual(r.recorded, ['JFK', 'LGA']);
+    assert.strictEqual(r.programsTracked, 0);
+    assert.ok(r.errors.some((e) => /record_aviation_programs/.test(e)),
+      'a failed programme write must be reported, not swallowed');
   });
 
   global.fetch = realFetch;

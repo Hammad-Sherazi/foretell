@@ -262,8 +262,16 @@ const files = fs.existsSync(FIXTURES)
 // disrupted one prove different halves of this parser and neither can be
 // re-taken from a feed that keeps no history.
 function allFixtureEvents() {
-  return files.flatMap((f) =>
-    faa.normalizeEvents(JSON.parse(fs.readFileSync(path.join(FIXTURES, f), 'utf8'))));
+  return fixtures().flatMap((f) => faa.normalizeEvents(f.data));
+}
+
+// Each capture kept separate, for the checks that compare one against
+// another rather than pooling them.
+function fixtures() {
+  return files.map((f) => ({
+    name: f,
+    data: JSON.parse(fs.readFileSync(path.join(FIXTURES, f), 'utf8')),
+  }));
 }
 
 if (!files.length) {
@@ -363,14 +371,75 @@ if (!files.length) {
   // are different markets and the record has to support both.
   test('the observation row flattens to the max without losing the average', () => {
     const events = allFixtureEvents();
-    const row = faa.observationRow('BOS', events);
+    // An EXPLICIT observation time, after the programme's 17:00Z start.
+    // Passing the default would make this test's answer depend on the
+    // wall clock of whoever runs it -- green all evening and red every
+    // morning -- because the same programme is merely ANNOUNCED before
+    // 17:00Z. See the announced/in-effect test below.
+    const row = faa.observationRow('BOS', events, new Date('2026-10-21T18:00:00Z'));
     assert.strictEqual(row.worst_delay_minutes, 279);
+    assert.strictEqual(row.avg_delay_minutes, 55,
+      'the average is its own column now -- a market about the typical flight settles on 55, not 279');
+    assert.strictEqual(row.max_delay_minutes, 279);
+    assert.strictEqual(row.impacting_condition, 'runway construction');
     assert.strictEqual(row.ground_delay, true);
     assert.strictEqual(row.ground_stop, false, 'a ground DELAY is not a ground STOP');
 
     const stored = row.events.find((e) => e.kind === faa.KINDS.GROUND_DELAY);
     assert.strictEqual(stored.avgDelayMinutes, 55,
       'the average must survive in the stored events blob, or the flattening really would lose it');
+  });
+
+  // THE PRODUCTION CASE for schema_v86. The live observer recorded BOS
+  // with a ground delay at ~12:00Z on 2026-10-21, five hours before the
+  // programme it had read was due to start.
+  test('a filed programme is not a delay until it starts', () => {
+    // ONE capture, not the pool. allFixtureEvents() merges every dated
+    // fixture, and the alpha host carries the same BOS programme -- so a
+    // per-airport COUNT over the pool double-counts it. The pool is right
+    // for "does this shape parse" and wrong for "how many programmes".
+    const prod = fixtures().find((f) => /nasstatus-airport-events-2026-10-21/.test(f.name));
+    assert.ok(prod, 'the 2026-10-21 production capture is required');
+    const events = faa.normalizeEvents(prod.data);
+    const gdp = events.find((e) => e.kind === faa.KINDS.GROUND_DELAY && e.airport === 'BOS');
+    assert.ok(gdp, 'the 2026-10-21 fixture must still contain the BOS ground delay programme');
+    assert.strictEqual(gdp.startsAtRaw, '2026-10-21T17:00:00Z');
+    assert.ok(Date.parse(gdp.issuedAtRaw) < Date.parse(gdp.startsAtRaw),
+      'this check is vacuous unless the programme really was filed before it started');
+
+    const before = faa.observationRow('BOS', events, new Date('2026-10-21T12:00:00Z'));
+    assert.strictEqual(before.ground_delay, false,
+      'a programme filed for 17:00Z is not a delay at 12:00Z');
+    assert.strictEqual(before.program_count, 0);
+    assert.strictEqual(before.announced_count, 1,
+      'and it is not discarded either -- an announced programme is real information');
+    assert.strictEqual(before.worst_delay_minutes, null,
+      'no delay is in effect, so no delay figure may be stated -- null, never 0');
+
+    const after = faa.observationRow('BOS', events, new Date('2026-10-21T17:00:01Z'));
+    assert.strictEqual(after.ground_delay, true);
+    assert.strictEqual(after.program_count, 1);
+    assert.strictEqual(after.announced_count, 0);
+  });
+
+  // The identity finding. Keying programmes on the feed's own `id` would
+  // mint a fresh row on every poll and no bracket could ever form.
+  test('the feed id is a per-response surrogate, not a programme handle', () => {
+    const fx = fixtures();
+    const prod = fx.find((f) => /nasstatus-airport-events-2026-10-21/.test(f.name));
+    const alpha = fx.find((f) => /alpha-airport-events-2026-10-21/.test(f.name));
+    assert.ok(prod && alpha, 'both 2026-10-21 captures are needed to compare the same programme');
+
+    const pick = (f) => faa.programRows(faa.normalizeEvents(f.data))
+      .find((r) => r.airport === 'BOS' && r.kind === faa.KINDS.GROUND_DELAY);
+    const a = pick(prod); const b = pick(alpha);
+    assert.ok(a && b, 'both captures carry the BOS ground delay programme');
+
+    assert.notStrictEqual(a.program_id, b.program_id,
+      'this check is vacuous unless the two captures really disagree about the id');
+    assert.strictEqual(a.issued_at_raw, b.issued_at_raw,
+      'the FAA publication time is the stable half -- identity is composed from this, not from id');
+    assert.strictEqual(a.starts_at_raw, b.starts_at_raw);
   });
 
   // A second TMI kind, with a genuinely different inner shape: deicing

@@ -29,6 +29,7 @@ declare
   v_id uuid;
   v_ok boolean;
   v_msg text;
+  v_n int;
 begin
   update public.users set is_admin = true where id = v_admin;
 
@@ -270,9 +271,24 @@ begin
   -- 10. Grants. schema_v58's rule: anon-executable means gated or
   --     non-mutating. The writer mutates, so anon must not hold it.
   -- ------------------------------------------------------------------
-  if has_function_privilege('anon',
-       'public.record_aviation_observation(text,boolean,boolean,boolean,boolean,boolean,numeric,int,int,jsonb)',
-       'execute') then
+  -- Resolved from pg_proc rather than written out, because the argument
+  -- list is allowed to change in a later migration and this test tracks
+  -- what is DEPLOYED, not what v85 shipped. schema_v86 adds four
+  -- parameters, which needs a DROP -- and a DROP is exactly what silently
+  -- discards the revoke below (v58's finding about v55), so hardcoding a
+  -- signature here would have turned the check that catches it into a
+  -- hard error that masks it.
+  select count(*) into v_n from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public' and p.proname = 'record_aviation_observation';
+  if v_n = 0 then
+    raise exception 'TEST FAILED: record_aviation_observation does not exist -- this check is vacuous';
+  end if;
+  if exists (
+    select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public' and p.proname = 'record_aviation_observation'
+       and has_function_privilege('anon', p.oid, 'execute'))
+  then
     raise exception 'TEST FAILED: anon can execute record_aviation_observation, which mutates';
   end if;
   if not has_function_privilege('authenticated',

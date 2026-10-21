@@ -1,0 +1,65 @@
+name: Run aviation observer
+
+# THE OBSERVER ALONE, FOUR TIMES AN HOUR.
+#
+# Why it needs its own schedule rather than riding the hourly "Run agents"
+# pass: the FAA feed keeps no history, so a market may only cover a window
+# the observer was ALREADY RUNNING FOR and there is no way to backfill.
+# aviation_window_coverage() (schema_v85) refuses to resolve across a hole
+# larger than 150 minutes -- and the hourly workflow does not deliver an
+# hourly run. Measured over eleven consecutive "Run agents" runs against a
+# `0 * * * *` cron:
+#
+#   gaps (h): 5.8 3.2 3.7 5.0 6.2 5.6 2.7 3.9 6.9 6.4 4.9
+#   mean 4.9h   min 2.7h   max 6.9h   -> ~5 runs/day, not 24
+#
+# The MINIMUM observed gap, 2.7h, already exceeds the 150-minute
+# tolerance. So every window read `covered = false`, and the resolver
+# correctly refused every aviation market. The fix is observation
+# frequency, not a looser tolerance -- loosening it is exactly the
+# "resolve NO on a gap" defect schema_v85 exists to prevent.
+#
+# GitHub's scheduler is best-effort and drops runs under load, which is
+# what produced those gaps. The answer is more scheduled CHANCES: at
+# */15 that is 96 a day, and even at the ~20% landing rate the measurement
+# implies that is ~19 runs, roughly every 75 minutes -- comfortably inside
+# the tolerance, with margin for a bad afternoon.
+#
+# Affordable because this handler is cheap in a way no other agent is: ONE
+# national HTTP call plus one RPC per watched airport, ~10s, no tailnet, no
+# model, no hour-gated external budget. The full hourly pass is 2-3 minutes
+# and spends Alpha Vantage's 25-a-day allowance, which is precisely why
+# planner.yml had to be scoped with ONLY_HANDLER rather than running the
+# whole orchestrator twice -- same mechanism here, same reason.
+#
+# aviation-observer deliberately STAYS in the hourly run as well. A
+# duplicate row costs nothing (coverage counts observations; two rows
+# seconds apart only make a window better covered) and the redundancy is
+# the point when the scheduler itself is the unreliable component.
+on:
+  schedule:
+    # Offset from :00 (the agents) and :30 (the extra planner pass) where
+    # it can be, so the two overlap as little as the 15-minute grid allows.
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch: {}
+
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # No tailnet step and no OLLAMA_URL: the observer records what the
+      # feed said and writes no prose, so the model is not merely optional
+      # here, it is unused. Keeping the job this thin is what makes a
+      # 15-minute cadence reasonable.
+      - name: Record the airspace
+        env:
+          ONLY_HANDLER: aviation-observer
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node agents/orchestrator.js

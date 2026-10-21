@@ -8712,3 +8712,191 @@ harness.
 Still ahead, unchanged: `aviation_base_rate()` needs roughly two weeks of
 covered history before the factory can price anything honestly, and a
 delay-minutes market needs avg/max promoted to columns first.
+
+## Announced is not in effect (schema_v86)
+
+Three corrections and one new capability, every one of them found by
+reading the FIRST REAL traffic-management event this feed has ever handed
+us — the BOS ground delay programme captured on 2026-10-21 — rather than
+by reading the code written for it.
+
+### The bug: the observer recorded a delay that had not started
+
+Its first live run wrote BOS with `ground_delay = true` and
+`worst_delay_minutes = 279` at ~12:00Z. The programme it had read:
+
+    createdAt   2026-10-21T11:35:55Z
+    startTime   2026-10-21T17:00:00Z      <- five and a half hours later
+    endTime     2026-10-22T03:59:00Z
+
+**The feed carries programmes that have been FILED and have not started.**
+So presence means "this programme exists", not "this is happening now",
+and a market asking "will BOS have a ground delay between 12:00 and
+14:00" would have resolved YES on an airport running normally.
+
+This is the NOTAM lane split one level deeper. There, the presence of a
+standing curfew was read as a closure. Here, the presence of a filed
+programme is read as a delay. Both are the same mistake: treating
+presence in a feed as the fact the market is about.
+
+An announced programme is not discarded — a filed GDP is a genuine
+signal about the hours ahead — it goes in its own `announced_count` and
+out of every field that says disruption. Unknown start still means in
+effect, and that is a judgement rather than a guess: this is a
+current-state feed, so its default claim about anything it lists is
+"now", and only an explicit future start overrides it.
+
+### The identity: `id` is a per-response surrogate
+
+Measured, not assumed. The **same** programme came back from the two
+hosts in the same minute as `f308c058-…` (nasstatus) and `d7ba7245-…`
+(alpha), while `createdAt`, `sourceTimeStamp` and `updatedAt` were
+byte-identical on both. So it is a row key on the FAA's side.
+
+Keying programmes on it would have minted a fresh row on every poll, no
+two sightings would ever have been known to be the same programme, and
+the whole of the next section would have been working code that could
+never fire — the silent no-op this codebase keeps finding. Identity is
+composed in SQL, in one place, from the stated start falling back to the
+FAA's publication time; a programme with neither is recorded and marked
+`anchored = false` and may never support a deduction about an unpolled
+moment.
+
+Both surrogate ids are stored in `feed_ids` anyway, because that array
+*is* the evidence for this decision.
+
+### The capability: observations are samples, programmes are intervals
+
+schema_v85 can only answer from the instants it happened to poll, and
+GitHub's scheduler does not deliver an hourly run. Measured over eleven
+consecutive passes against a `0 * * * *` cron: mean gap **4.9h**,
+minimum **2.7h** — already past `aviation_window_coverage()`'s
+150-minute tolerance, so every window read uncovered and the resolver
+correctly refused every aviation market.
+
+`.github/workflows/aviation.yml` raises the cadence. `public.aviation_programs`
+raises what a given cadence can *prove*, which is the more durable half:
+
+> one programme seen **in effect** at 17:05, and still in effect, same
+> programme, at 20:00, was in effect at 18:00
+
+because these are continuous intervals rather than instantaneous events.
+That deduction rests on two of our own sightings and needs no trust at
+all in the feed's `endTime` — which matters, because `agents/lib/faa.js`
+names the time fields as its least reliable part and a ground stop can be
+cancelled early. `gsCancelReceivedTs` is recorded for exactly that case,
+and a programme observed cancelled mid-window cannot vouch for the rest
+of it.
+
+**The asymmetry is the whole rule.** YES may be proved by a bracketing
+programme with no coverage requirement at all; NO still requires genuine
+polling coverage, exactly as in v85. Absence of evidence is not evidence
+of absence, and resolving NO on a hole is the threshold-polarity class of
+defect. So sparse polling makes YES provable and leaves NO conservative,
+which is the correct direction to be wrong in for a market about
+disruption.
+
+`aviation_base_rate()` reads through the same window function and
+inherits all of it — one definition, not two that can drift.
+
+### The columns: avg and max are different markets
+
+v85 stored one `worst_delay_minutes`, the max over both figures. The real
+programme stated `avgDelay 55` and `maxDelay 279`. A market settled on
+279 is a question about one flight's tail; one settled on 55 is about the
+typical flight. Both are promoted to columns, along with
+`impacting_condition` ("runway construction") — the feed's own stated
+cause, the single most useful thing a market description can cite — and
+`advisory_url`, a real citable FAA notice a resolution can link.
+`worst_delay_minutes` is kept unchanged because rows already written
+carry it; new markets should not use it.
+
+That is an argument-list change on `record_aviation_observation`, so it
+needs a **DROP** (v62: `create or replace` with extra parameters leaves
+the old signature live and PostgREST then refuses every call as
+ambiguous) — and a DROP discards grants and defaults the recreation to
+`EXECUTE TO PUBLIC` (v58's finding about v55). Both halves restated, both
+asserted.
+
+**And v85's own test had hardcoded that signature**, so it failed with
+`function … does not exist` the moment the DROP landed. Fixed by
+resolving the function from `pg_proc`: the test tracks what is deployed,
+not what v85 shipped. Hardcoding it had turned the check that catches a
+lost revoke into a hard error that masks it.
+
+### The parser also learned two things the fixtures already knew
+
+`eventTime`/`expTime` — what the real ELM deicing event actually carried,
+where `startTime`/`endTime` were absent entirely, so that event had
+parsed with no times and no `spanHours` at all. And
+`aviation_observer_health()`, so a factory can ask "have we been watching
+closely enough for a window of this length to be resolvable" *before* it
+mints a market rather than discovering it at resolution — schema_v38's
+rule that a meter with no error bar refuses to price.
+
+### Two falsifications that passed when broken
+
+Both found a weakness in the check rather than in the code, which is the
+only reason to run them.
+
+- **Keying on the feed `id` had no effect.** The writer assigned `v_id`
+  *after* composing the key, so the break was a no-op and the test
+  passed. Harmless in production and fatal to the test, which is the
+  worse of the two. The reads now all happen before the key is composed.
+- **Bracketing on plain sightings instead of in-effect ones passed too.**
+  The fixture was a single sighting taken now, which fails a bracket on
+  timing alone. The real BOS shape — a programme polled repeatedly across
+  the hours it sat filed — is now its own fixture, and bracketing on
+  sightings claims a ground stop across an afternoon the airport ran
+  normally.
+
+A third fired through a pre-existing guard rather than mine: dropping the
+DROP is caught by **v58's no-overload rule**, which aborts the harness
+before `test_v86` runs at all.
+
+The cadence check needed comments stripped before it worked — the
+workflow's own header explains that it carries no `OLLAMA_URL`, and the
+first version was satisfied by the sentence saying so. That is the
+vacuous pass `test-personas.js` already hit once.
+
+### aviation.yml, and the lockstep it is held to
+
+`ONLY_HANDLER=aviation-observer` at `7,22,37,52 * * * *`. Affordable
+because this handler is cheap in a way no other agent is: one national
+HTTP call plus one RPC per watched airport, ~10s, no tailnet, no model,
+no hour-gated external budget. Running the whole orchestrator four times
+an hour would spend Alpha Vantage's 25-a-day allowance four times over,
+which is exactly why `planner.yml` is scoped the same way.
+
+The schedule and the SQL tolerance live in two different files, so they
+are compared rather than each assumed correct: the worst scheduled gap,
+times five for the runs GitHub drops, must stay under the **tightest**
+`p_max_gap_minutes` default anywhere in the migration chain. Reading the
+*last* one instead let a tightened default pass unnoticed — found by the
+falsification failing to fire. The observer deliberately stays in the
+hourly run as well; a duplicate row costs nothing and the redundancy is
+the point when the scheduler itself is the unreliable component.
+
+### Verification
+
+14 new schema assertions (**456** in the harness across **86**
+migrations, exit 0), 2 new in the FAA suite (26), 2 in the observer suite
+(12), 1 new cadence test in the orchestrator suite (11). **33 node
+suites.**
+
+Falsifications run for real, each reported by name: the in-effect rule
+reverted (the production bug), the feed id used as a handle, the
+bracketing branch removed, bracketing on filed sightings, the `anchored`
+guard dropped, the cancellation guard dropped, the DROP removed, the
+revoke not restated, `ONLY_HANDLER` dropped, an hourly cron, a clustered
+four-run cron, a tightened tolerance, `OLLAMA_URL` added, the tolerance
+read from nowhere, the observer no longer tracking programmes, a
+programme-write failure made fatal, and NOTAMs tracked as programmes.
+
+**Not applied to the live project.** Apply
+`schema_v86_aviation_programs.sql`. Observations already written carry
+the pre-fix semantics — `program_count` and the boolean flags there may
+describe filed programmes rather than running ones — and are not
+rewritten: no aviation market exists, so nothing settled on them, and
+backdating a correction would mean re-deriving in-effect from times this
+migration's own argument says not to trust.

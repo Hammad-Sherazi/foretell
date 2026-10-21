@@ -180,6 +180,56 @@ const AGENT = {
   Module._resolveFilename = realResolve;
   console.log = realLog; console.warn = realWarn; console.error = realError;
 
+  // The aviation observer runs on its own schedule for a reason no other
+  // handler has: the FAA feed keeps no history, so an hour not observed is
+  // an hour no market can ever be written about. The cadence and the SQL
+  // tolerance it has to beat live in two different files, which is this
+  // codebase's signature defect waiting to happen -- so they are compared
+  // rather than each assumed correct.
+  test('the aviation cadence actually beats the coverage tolerance it is for', () => {
+    // Comments stripped first. The workflow's own header EXPLAINS that it
+    // carries no OLLAMA_URL, and a scan satisfied by the sentence saying
+    // so is the vacuous pass test-personas.js already hit once -- there,
+    // a boundary check fired on a comment that merely named the module.
+    const wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'aviation.yml'), 'utf8')
+      .split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+    assert.ok(/ONLY_HANDLER:\s*aviation-observer/.test(wf),
+      "aviation.yml runs the whole orchestrator, so a sub-hourly schedule would spend Alpha Vantage's daily budget several times an hour");
+    assert.ok(!/OLLAMA_URL/.test(wf),
+      'aviation.yml carries OLLAMA_URL -- the observer writes no prose, and an unused secret is an unused failure mode');
+
+    const crons = [...wf.matchAll(/cron:\s*'([^']+)'/g)].map((m) => m[1]);
+    assert.strictEqual(crons.length, 1, 'expected exactly one schedule');
+    const minutes = crons[0].split(' ')[0].split(',').map(Number).sort((a, b) => a - b);
+    assert.ok(minutes.length >= 4 && minutes.every(Number.isFinite),
+      `aviation.yml schedules ${minutes.length} runs an hour -- the measured hourly cron delivered a mean gap of 4.9h`);
+
+    // Worst case between two consecutive scheduled runs, wrapping the hour.
+    const worst = Math.max(...minutes.map((m, i) =>
+      i === 0 ? (60 - minutes[minutes.length - 1]) + m : m - minutes[i - 1]));
+
+    // The TIGHTEST tolerance anywhere in the migration chain, not the last
+    // one written. Several aviation functions each carry their own default
+    // and there is no single "the" tolerance -- the schedule has to clear
+    // whichever is strictest, because that is the one that binds. Reading
+    // the last match instead let a tightened default pass unnoticed, found
+    // by the falsification failing to fire.
+    const sqlDir = path.join(ROOT, 'supabase');
+    const tolerances = fs.readdirSync(sqlDir)
+      .filter((f) => f.endsWith('.sql'))
+      .flatMap((f) => [...fs.readFileSync(path.join(sqlDir, f), 'utf8')
+        .matchAll(/p_max_gap_minutes\s+int\s+default\s+(\d+)/g)].map((m) => Number(m[1])));
+    assert.ok(tolerances.length,
+      'no coverage tolerance found in the migrations -- this check is vacuous');
+    const tol = Math.min(...tolerances);
+
+    // GitHub's scheduler drops runs under load; the measurement that
+    // produced this workflow implies roughly one in five lands. So the
+    // schedule has to leave headroom, not merely clear the bar once.
+    assert.ok(worst * 5 < tol,
+      `the worst scheduled gap is ${worst}min and the tightest SQL tolerance is ${tol}min -- a few dropped runs put every window back out of coverage`);
+  });
+
   test('the extra planner pass cannot spend an hour-gated API budget twice', () => {
     // The trap this guards. finance-factory and finance-signal gate on
     // `active_hour_mod` against the UTC HOUR to split Alpha Vantage's 25
