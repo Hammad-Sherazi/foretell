@@ -133,6 +133,34 @@ module.exports = async function runAviationObserver({ supabaseUrl, headers, conf
   }
 
   // ------------------------------------------------------------------
+  // TOTAL FAILURE IS NOT A QUIET RUN.
+  //
+  // The per-airport catch above is deliberate (v85: "Fourteen good rows
+  // beat zero") and stays. What it could not tell apart was 14-of-15
+  // from 0-OF-15: the orchestrator only counts a handler that throws, so
+  // every airport failing exited 0 and the workflow badge stayed green.
+  //
+  // Observed for real. schema_v86 shipped on 21 October sending four new
+  // arguments; the migration was not applied until the 25th, so all 15
+  // airports answered PGRST202 on all 21 runs and every one reported
+  //
+  //     --- done: 1 agent(s), 0 failure(s) ---
+  //
+  // Four days of observations the FAA feed can never be asked for again,
+  // lost behind a green tick. That is the recompute_badges shape
+  // (schema_v57) for the third time in this repo: correct SQL, correct
+  // role, correct error handling, and a pairing that fails only in
+  // production where nobody reads the logs.
+  //
+  // Nothing recorded plus at least one error is not a quiet airspace --
+  // it is the write path being down, and it has to be loud.
+  if (!result.recorded.length && result.errors.length) {
+    throw new Error(
+      `every watched airport failed to record `
+      + `(${result.errors.length}/${airports.length}); first: ${result.errors[0]}`);
+  }
+
+  // ------------------------------------------------------------------
   // PROGRAMMES, which is what makes sparse polling usable.
   //
   // An observation is a sample; a programme is an interval. One ground

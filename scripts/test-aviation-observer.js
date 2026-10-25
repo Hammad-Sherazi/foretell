@@ -221,8 +221,15 @@ const TMI_EVENTS = normalizeEvents(RAW_TMI);
   await test('a non-2xx names the status, not a parse error', async () => {
     // The same bug that took run #715 red one layer up: res.json() on a
     // 500 reports "Unexpected token" and hides the status.
+    //
+    // TWO airports, not one, and that is load-bearing rather than
+    // incidental: with a single-airport watch list a lone failure is a
+    // TOTAL failure, which now throws. This test is about the error
+    // TEXT, so it needs the partial case -- the total case has its own
+    // test above.
     const writes = stubFetch({ faa: [], writeOverrides: { EWR: { status: 500, body: 'Internal Server Error' } } });
-    const r = await run({ supabaseUrl: 'http://db', headers: {}, config: { airports: ['EWR'] } });
+    const r = await run({ supabaseUrl: 'http://db', headers: {}, config: { airports: ['EWR', 'JFK'] } });
+    assert.deepStrictEqual(r.recorded, ['JFK'], 'the other airport must still record, or this is the total case');
     assert.ok(/HTTP 500/.test(r.errors[0]), `must name the status: ${r.errors[0]}`);
     assert.ok(!/Unexpected token/.test(r.errors[0]), r.errors[0]);
   });
@@ -249,6 +256,43 @@ const TMI_EVENTS = normalizeEvents(RAW_TMI);
     const r = await run({ supabaseUrl: 'http://db', headers: {}, config: { airports: ['X'] } });
     assert.strictEqual(writes.length, 0);
     assert.ok(r.errors.length, 'an empty watch list must report, not pass silently');
+  });
+
+  log('\na total failure is not a quiet run');
+
+  // THE PRODUCTION CASE. schema_v86 shipped sending four new arguments
+  // four days before the migration was applied, so every airport answered
+  // PGRST202 on every run -- and all 21 runs reported 0 failures.
+  await test('every airport failing throws, instead of exiting green', async () => {
+    const all404 = {};
+    for (const a of ['EWR', 'LGA', 'JFK']) {
+      all404[a] = { status: 404, body: '{"code":"PGRST202","details":"Searched for the function"}' };
+    }
+    stubFetch({ faa: [], writeOverrides: all404 });
+
+    let threw = null;
+    try {
+      await run({ supabaseUrl: 'http://db', headers: {},
+                  config: { airports: ['EWR', 'LGA', 'JFK'] } });
+    } catch (e) { threw = e; }
+
+    assert.ok(threw, 'a run that recorded nothing at all must throw -- the orchestrator '
+      + 'only counts throws, so returning normally reports 0 failures and the badge stays green');
+    assert.ok(/3\/3/.test(threw.message),
+      `the message must say how many failed, got: ${threw.message}`);
+    assert.ok(/PGRST202/.test(threw.message),
+      'the first real error must survive into the message, or the cause is invisible');
+  });
+
+  // And the rule v85 chose deliberately is unchanged: a partial failure
+  // is still a successful run, because fourteen good rows beat zero.
+  await test('a partial failure is still a run, not a throw', async () => {
+    const writes = stubFetch({ faa: [], writeOverrides: { LGA: { status: 500, body: 'boom' } } });
+    const r = await run({ supabaseUrl: 'http://db', headers: {},
+                          config: { airports: ['EWR', 'LGA', 'JFK'] } });
+    assert.deepStrictEqual(r.recorded, ['EWR', 'JFK'], 'the two good airports still recorded');
+    assert.strictEqual(r.errors.length, 1);
+    assert.strictEqual(writes.length, 3, 'all three were attempted');
   });
 
   log('\nprogrammes, which is what makes sparse polling usable');
