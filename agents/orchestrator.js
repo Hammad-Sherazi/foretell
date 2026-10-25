@@ -15,6 +15,7 @@
 const path = require('path');
 const { fetchWithRetry, jsonOrThrow } = require('./lib/http');
 const llm = require('./lib/llm');
+const { compareMigrations, migrationFilesOnDisk, describe } = require('../scripts/check-migrations');
 
 // schema_v66. Returns what it claimed rather than throwing, so a
 // cooldown refusal -- which is the ordinary outcome most hours -- reads
@@ -142,6 +143,41 @@ async function main() {
   agents.sort((a, b) => (a.handler === 'planner' ? -1 : 0) - (b.handler === 'planner' ? -1 : 0));
 
   let failures = 0;
+
+  // ------------------------------------------------------------------
+  // IS THE DATABASE RUNNING THE CODE WE SHIPPED?
+  //
+  // schema_v86 shipped on 21 October and was applied on the 25th. In
+  // between, every aviation observation answered PGRST202 and all 21
+  // runs reported "0 failures" -- four days of FAA observations that
+  // cannot be re-requested, lost behind a green tick. The same shape
+  // cost weeks on v27, on v24/v25 and on v79/v80.
+  //
+  // Checked HERE because this is the only thing that runs hourly and
+  // already holds the service-role key. It does not block the agents:
+  // eighteen of nineteen may be perfectly fine, and refusing to trade
+  // because a migration is late would be a bigger outage than the one
+  // being reported. It makes the run RED, which is the point -- the
+  // failure has to be visible without anyone going to look.
+  // ------------------------------------------------------------------
+  try {
+    const res = await fetchWithRetry(
+      `${SUPABASE_URL}/rest/v1/schema_migrations?select=filename`, { headers: serviceHeaders });
+    const rows = await jsonOrThrow(res, 'schema_migrations');
+    const drift = compareMigrations(migrationFilesOnDisk(), rows.map((r) => r.filename));
+    if (!drift.ok) {
+      console.error('\n!!! SCHEMA DRIFT -- the database is missing migrations this checkout has');
+      console.error(describe(drift));
+      console.error('');
+      failures++;
+    }
+  } catch (e) {
+    // A 404 here means schema_v87 itself has not been applied, which is
+    // the one drift this cannot report any other way. Still loud, still
+    // never fatal.
+    console.error(`!!! could not verify migrations: ${e.message}`);
+    failures++;
+  }
 
   for (let i = 0; i < agents.length; i++) {
     const agent = agents[i];

@@ -30,6 +30,7 @@ SUITES=(
   attestation-lockstep
   weather
   faa
+  migration-ledger
   aviation-observer
   starter-lockstep
   reentry

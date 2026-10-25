@@ -77,10 +77,20 @@ function installHandler(fn) {
 const { main } = require('../agents/orchestrator');
 
 // Records every PATCH the orchestrator sends to agent_registry.
-function stub({ agents, handler }) {
+function stub({ agents, handler, migrations }) {
   installHandler(handler);
   const patches = [];
   global.fetch = async (url, options = {}) => {
+    // The ledger read the orchestrator does at startup. Defaults to
+    // "everything on disk is applied", so existing tests are unaffected.
+    if (url.includes('/rest/v1/schema_migrations')) {
+      if (migrations === 'down') return jsonRes(500, { message: 'boom' });
+      const { migrationFilesOnDisk, versionOf, LEDGER_FROM } = require('./check-migrations');
+      const all = migrationFilesOnDisk()
+        .filter((f) => (versionOf(f) ?? 0) >= LEDGER_FROM)
+        .map((f) => ({ filename: f }));
+      return jsonRes(200, migrations === 'drift' ? [] : all);
+    }
     if (url.includes('/rest/v1/agent_registry') && options.method === 'PATCH') {
       patches.push({ url, body: JSON.parse(options.body) });
       return jsonRes(204, {});
@@ -174,6 +184,40 @@ const AGENT = {
     const patches = stub({ agents: [{ ...AGENT, users: null }], handler: async () => ({}) });
     await main();
     assert.strictEqual(patches.length, 0);
+  });
+
+  realLog('\nthe database has to be running the code we shipped');
+
+  // THE PRODUCTION CASE. schema_v86 shipped on 21 October and was applied
+  // on the 25th; in between, every aviation observation answered PGRST202
+  // and all 21 runs reported "0 failures".
+  await test('a migration on disk but not in the database makes the run red', async () => {
+    stub({ agents: [], handler: async () => ({}), migrations: 'drift' });
+    const failures = await main();
+    assert.ok(failures > 0,
+      'schema drift must make the run non-zero -- a green badge is exactly how four days were lost');
+  });
+
+  // But it must not refuse to run the agents. Eighteen of nineteen may be
+  // perfectly fine, and refusing to trade because a migration is late
+  // would be a bigger outage than the one being reported.
+  await test('drift is reported without stopping the agents', async () => {
+    let ran = 0;
+    stub({
+      agents: [{ ...AGENT }],
+      handler: async () => { ran++; return { ok: true }; },
+      migrations: 'drift',
+    });
+    await main();
+    assert.strictEqual(ran, 1, 'the agent still ran despite the drift report');
+  });
+
+  // An unreachable ledger is itself drift-shaped: it is the one case a
+  // missing schema_v87 produces, and it cannot be reported any other way.
+  await test('an unreadable ledger is loud, not ignored', async () => {
+    stub({ agents: [], handler: async () => ({}), migrations: 'down' });
+    const failures = await main();
+    assert.ok(failures > 0, 'a ledger that cannot be read must not pass silently');
   });
 
   global.fetch = realFetch;
