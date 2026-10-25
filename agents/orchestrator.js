@@ -176,6 +176,20 @@ async function main() {
     // the one drift this cannot report any other way. Still loud, still
     // never fatal.
     console.error(`!!! could not verify migrations: ${e.message}`);
+    if (/PGRST205|schema cache/i.test(e.message)) {
+      // Seen for real on 25 October, minutes after schema_v87 was applied:
+      // PostgREST had not yet reloaded its schema cache, so the brand new
+      // table 404'd. It cleared on its own well before the next run.
+      //
+      // Still red, deliberately. A 404 here is also exactly what a
+      // genuinely unapplied schema_v87 looks like, and that is the one
+      // drift this cannot report any other way -- so the run has to go
+      // red and the message has to say which it probably is, rather than
+      // the check quietly excusing itself.
+      console.error('    (expected for a few minutes right after applying a migration --');
+      console.error('     PostgREST reloads its schema cache on its own. If it persists,');
+      console.error('     schema_v87_migration_ledger.sql has not been applied.)');
+    }
     failures++;
   }
 

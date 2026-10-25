@@ -8900,3 +8900,139 @@ describe filed programmes rather than running ones — and are not
 rewritten: no aviation market exists, so nothing settled on them, and
 backdating a correction would mean re-deriving in-effect from times this
 migration's own argument says not to trust.
+
+## The database says which migrations it has run (schema_v87)
+
+The single most repeated failure in this project had no defence at all. A
+migration file existing in `supabase/` has never been proof that it ran,
+and that has cost weeks four times — `v27` unapplied while later
+migrations went in on top of it; `v24`/`v25` described in this very file
+as live-reconciled while the deployed `leaderboard()` was still pre-v24;
+`v79`/`v80` leaving the planner's review lane silently dead; and `v86`
+shipped on 21 October and applied on the 25th, during which **every**
+aviation observation answered `PGRST202` across 21 green runs and four
+days of FAA history that cannot be re-requested were lost.
+
+There is no test for this, because the local harness applies every file
+by construction. It answers *does this apply*, never *did this apply to
+the project we actually run on*.
+
+`public.schema_migrations` records filename and time, and every numbered
+file from here on ends with `select public.record_migration('<file>');`.
+
+**Two deliberate omissions.** No content hash: a migration that records
+its own hash changes its own hash by doing so, and the alternatives are
+hashing a file minus one line or typing a hash by hand. Every failure
+above was a *missing* migration, never an edited one, and the convention
+already forbids editing a shipped file. And **no backfill of v1..v86** —
+this migration cannot know whether they ran, and rows claiming they did
+would be precisely the false paper trail it exists to end. Anything below
+v87 reports as `pre-ledger`, which is honest, and a test asserts that the
+ledger refuses to vouch for migrations that predate it.
+
+`scripts/check-migrations.js` is a pure comparison over two lists, so it
+is tested with no database, no network and no credential — this repo's
+own rule that a test needing a credential is a test that does not run.
+The orchestrator performs the same check hourly at service-role trust,
+makes the run **red** on drift, and deliberately does **not** block the
+agents: eighteen of nineteen may be fine, and refusing to trade because a
+migration is late would be a bigger outage than the one being reported.
+
+### It fired on its first live run, correctly
+
+Twenty minutes after v87 was applied:
+
+    !!! could not verify migrations: schema_migrations: HTTP 404 --
+    {"code":"PGRST205","message":"Could not find the table
+     'public.schema_migrations' in the schema cache"}
+
+PostgREST had not yet reloaded its schema cache. All 19 agents ran clean;
+the one failure was the ledger refusing to pass silently when it could
+not verify. It cleared on its own before the next run.
+
+Left red on purpose. A 404 here is also exactly what a genuinely
+unapplied v87 looks like, and that is the one drift this cannot report
+any other way — so the message now names which it probably is instead of
+the check excusing itself. One red run per migration application is the
+price, and it is cheaper than four days.
+
+## A total observer failure must be loud, not green
+
+Found in the same investigation, and it is this codebase's signature
+defect for the third time: correct SQL, correct role, correct error
+handling, and a pairing that fails only in production where nobody reads
+the logs.
+
+`agents/aviation-observer.js` catches per-airport write errors on
+purpose — schema_v85's own reasoning, *"fourteen good rows beat zero"*.
+What nothing could tell apart was **14-of-15 from 0-of-15**. The
+orchestrator counts only a handler that *throws*, so every airport
+failing returned normally, exited 0, and the badge stayed green through
+21 consecutive runs that wrote nothing at all.
+
+Nothing recorded plus at least one error now throws, naming the count and
+the first real error. The per-airport catch is unchanged, and a test
+asserts both halves — a partial failure is still a run, a total failure
+is not.
+
+A fixture detail worth keeping: the existing *"a non-2xx names the
+status"* test used a one-airport watch list, where a single failure **is**
+a total failure, so it started throwing. Its intent was error legibility,
+so it now uses two airports and asserts the other one still records —
+otherwise it would silently have become a second test of the new guard.
+
+## Why the board has one side (docs/scope-heterogeneous-evidence.md)
+
+`board_liquidity()` reports **15 of 17 open markets one-sided**, and the
+cause is not the lean, the edge or the disposition mix:
+
+| agent | data client |
+|---|---|
+| `crypto-signal` | `coingecko` |
+| `generic-crypto-signal` | `coingecko` |
+| `finance-signal` | `alphavantage` |
+| `news-signal` | `gdelt` |
+| `policy-signal` | `congress` |
+| `sports-signal` | `sportsdb` |
+| `weather-signal` | `openmeteo` |
+
+**Every category has exactly one evidence source**, and the only category
+with two agents has both reading the same client. The four dispositions
+do not help because all four take the same argument — they differ in
+*threshold*, not in *evidence*. Four trigger points on one opinion is not
+four opinions.
+
+This is not a cosmetic problem. `score_forecast()`'s skill component is
+consensus loss minus own loss, so if every agent states the same
+probability then consensus is everyone's number and skill is ≈ 0 for all
+of them. **A homogeneous board makes Standing unable to measure
+anything**, and Standing is the product. The empty book and the
+meaningless score are one fault.
+
+The scope proposes an enforceable rule — two agents in one category whose
+`agents/lib/*` evidence clients are identical are not independent — as a
+static scan that **fails on the board as it stands today**.
+
+**A proposal withdrawn from that document by its own test**, recorded
+because the error is instructive: the first draft suggested a second
+weather agent weighting ECMWF/GFS/ICON differently. Both agents would
+make the same call and receive the same bytes; the only difference would
+be a weighting constant we invented, with no reason behind the choice.
+That is the four-dispositions error in a new costume, proposed inside the
+document written to name it. The test is not *different source URL* but
+**could these two agents ever receive different information** — and two
+agents on one endpoint cannot.
+
+So sports is first: a form reader and a de-vigged bookmaker line is the
+first case where two agents genuinely receive different bytes. `lib/devig.js`
+— three methods, 22 assertions, written in Phase 6a — **has never been
+called by anything**, and a bookmaker's line is the most independent
+estimate available anywhere on this platform.
+
+Aviation is the strongest category and deliberately not first: base rate,
+weather forecast and v86's `announced_count` are three real sources, two
+already built, and they are *causally upstream* of the outcome rather
+than correlated with it. It is gated behind cadence → base rate →
+factory. Crypto price thresholds are named as **structurally incapable**
+of a two-sided book — one public driver, one obvious method — so that is
+a decision recorded rather than a problem left open.
