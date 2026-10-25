@@ -244,6 +244,184 @@ test('nothing overwrites a list of reasons it has already collected', () => {
   assert.deepStrictEqual(bad, [], bad.join('\n      '));
 });
 
+// ---------------------------------------------------------------------
+// INDEPENDENCE: two agents in one category must not read the same source
+//
+// board_liquidity() reports 15 of 17 open markets one-sided, and the
+// cause is structural rather than a tuning problem. Every category has
+// exactly ONE evidence source, and the only category with two agents has
+// both reading the same client. The four dispositions do not help: all
+// four take the same argument, so they differ in THRESHOLD, not in
+// EVIDENCE. Four trigger points on one opinion is not four opinions.
+//
+// It is not only a liquidity problem. score_forecast()'s skill component
+// is consensus loss minus own loss, so when every agent states the same
+// probability, consensus IS everyone's number and skill is ~0 for all of
+// them -- a homogeneous board makes Standing unable to measure anything.
+//
+// See docs/scope-heterogeneous-evidence.md, which this scan enforces.
+// ---------------------------------------------------------------------
+
+// An EVIDENCE client is an external source of facts about the world. The
+// split is listed by name with a reason rather than pattern-matched,
+// because the interesting mistakes live exactly on the boundary:
+// probability.js and weather.js are MATHS over evidence someone else
+// fetched, coins.js is a list, and threshold.js is polarity -- none of
+// them is a source, and counting them would make every crypto agent look
+// independent of every other.
+const EVIDENCE_CLIENTS = new Set([
+  'coingecko',    // spot price + 24h change
+  'alphavantage', // equity quotes
+  'gdelt',        // article counts
+  'congress',     // bill action history
+  'sportsdb',     // fixtures and results
+  'openmeteo',    // multi-model forecasts
+  'faa',          // national airspace status
+  'fred',         // macro series
+  'moltbook',     // an external platform's posts
+]);
+
+// A category may be exempted ONLY with a reason, the way
+// test_v58_function_grants.sql names mark_verified() rather than
+// matching a pattern. An exemption is an argument someone had to write
+// down, not a silent pass.
+const KNOWN_NOT_INDEPENDENT = {
+  crypto:
+    'a price threshold has ONE public driver and one obvious method, so every '
+    + 'participant reads spot and applies the same log-normal. Named in '
+    + 'docs/scope-heterogeneous-evidence.md as structurally incapable of a '
+    + 'two-sided book. Do not add agents here expecting disagreement.',
+};
+
+// One level of transitivity, because it is load-bearing: discover.js
+// calls gdelt, so a handler that requires `discover` really is reading
+// GDELT even though it never names it. Without this the scan would call
+// two GDELT readers independent.
+function evidenceOfLib(lib) {
+  const file = path.join(ROOT, 'agents', 'lib', `${lib}.js`);
+  if (!fs.existsSync(file)) return [];
+  const src = fs.readFileSync(file, 'utf8')
+    .split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n');
+  return [...src.matchAll(/require\('\.\/([a-z]+)'\)/g)]
+    .map((m) => m[1]).filter((n) => EVIDENCE_CLIENTS.has(n));
+}
+
+// Only an agent that can take a SIDE counts. weatherbot reads the same
+// Open-Meteo endpoint as weather-signal, and the scan flagged the pair on
+// its first run -- correctly by the letter of the rule and wrongly in
+// substance, because weatherbot is an `is_bot` account that submits
+// signals and is refused by place_order at the database level. It was
+// never in the book, so it cannot make the book one-sided.
+//
+// That distinction was found by the scan rather than by me, which is the
+// only reason to run a check against the real repository before trusting
+// its rule.
+const ORDER_CALLS = [/\bplaceOrder\s*\(/, /rpc\/place_order/, /'place_order'/, /"place_order"/];
+const tradesOrders = (handler) => ORDER_CALLS.some((re) => re.test(code(handler)));
+
+// Split so the transitive hop can be exercised on a synthetic source. No
+// real handler pair needs it today -- news-factory requires `discover`
+// but is not category-scoped -- so asserting evidenceOfLib() alone would
+// prove the mechanism exists while nothing proved it was WIRED IN. The
+// first falsification of this check removed the hop from the comparison
+// and the suite stayed green, which is how that gap was found.
+function evidenceInSource(src) {
+  const direct = [...src.matchAll(/require\('\.\/lib\/([a-z]+)'\)/g)].map((m) => m[1]);
+  const found = new Set(direct.filter((n) => EVIDENCE_CLIENTS.has(n)));
+  for (const lib of direct) for (const e of evidenceOfLib(lib)) found.add(e);
+  return [...found].sort();
+}
+
+function evidenceUsedBy(handler) {
+  return evidenceInSource(code(handler));
+}
+
+console.log('\nagents in one category must not read the same evidence');
+
+test('no two agents in a category share an identical evidence set', () => {
+  const byCategory = {};
+  for (const h of handlers()) {
+    if (!tradesOrders(h)) continue;
+    const cats = categoriesQueriedBy(h);
+    const evidence = evidenceUsedBy(h);
+    if (!cats.length || !evidence.length) continue;
+    for (const c of cats) (byCategory[c] ||= []).push({ handler: h, evidence });
+  }
+
+  assert.ok(Object.keys(byCategory).length,
+    'no category-scoped handler reads any evidence client -- this scan is checking nothing');
+
+  const violations = [];
+  for (const [cat, agents] of Object.entries(byCategory)) {
+    if (agents.length < 2) continue;
+    const seen = new Map();
+    for (const a of agents) {
+      const key = a.evidence.join('+');
+      if (seen.has(key)) {
+        violations.push(`${cat}: ${seen.get(key)} and ${a.handler} both read only [${key}]`);
+      } else seen.set(key, a.handler);
+    }
+  }
+
+  const unexplained = violations.filter((v) => !KNOWN_NOT_INDEPENDENT[v.split(':')[0]]);
+  assert.deepStrictEqual(unexplained, [],
+    'two agents reading the same source are one opinion with two trigger points, '
+    + 'not two participants. Give one of them a different source, or add the '
+    + 'category to KNOWN_NOT_INDEPENDENT with the argument for why it cannot have one');
+
+  // An exemption that no longer describes anything is an argument nobody
+  // has to make again -- it should be deleted, not left to rot.
+  for (const cat of Object.keys(KNOWN_NOT_INDEPENDENT)) {
+    assert.ok(violations.some((v) => v.startsWith(`${cat}:`)),
+      `"${cat}" is exempted but no longer violates the rule -- remove it from KNOWN_NOT_INDEPENDENT`);
+  }
+});
+
+// The transitive hop, asserted directly. No current handler pair
+// exercises it -- news-factory requires `discover` but is not
+// category-scoped -- so without this the branch would be dead code that
+// looks like coverage. discover.js calls gdelt, and a handler that
+// requires it really is reading GDELT while never naming it.
+test('evidence is traced one hop through a helper', () => {
+  assert.deepStrictEqual(evidenceOfLib('discover'), ['gdelt'],
+    'discover.js calls gdelt -- a handler requiring it reads GDELT without naming it');
+  assert.deepStrictEqual(evidenceOfLib('threshold'), [],
+    'threshold.js is polarity, not a source -- counting it would make every crypto agent look independent');
+
+  // And the hop is actually used by the comparison, not merely available.
+  assert.deepStrictEqual(
+    evidenceInSource("const { discoverTopic } = require('./lib/discover');"),
+    ['gdelt'],
+    'a handler requiring only discover must still count as reading GDELT');
+  assert.deepStrictEqual(
+    evidenceInSource("const x = require('./lib/foretell'); const y = require('./lib/voice');"),
+    [],
+    'infrastructure is not evidence');
+});
+
+// Not a failure, because a new category legitimately starts with one
+// agent. But it is the number that says how far the board is from being
+// able to produce a two-sided market at all, so it gets printed.
+test('the board reports how many categories can disagree at all', () => {
+  const byCategory = {};
+  for (const h of handlers()) {
+    if (!tradesOrders(h)) continue;
+    for (const c of categoriesQueriedBy(h)) {
+      const evidence = evidenceUsedBy(h);
+      if (evidence.length) (byCategory[c] ||= []).push(`${h}[${evidence.join('+')}]`);
+    }
+  }
+  const lines = Object.entries(byCategory)
+    .map(([c, a]) => `      ${c.padEnd(9)} ${a.length} agent(s): ${a.join(', ')}`);
+  console.log(lines.join('\n'));
+
+  const canDisagree = Object.entries(byCategory).filter(([c, a]) => {
+    const sets = new Set(a.map((x) => x.replace(/^.*\[/, '')));
+    return a.length >= 2 && sets.size >= 2 && !KNOWN_NOT_INDEPENDENT[c];
+  });
+  console.log(`      -> ${canDisagree.length} of ${Object.keys(byCategory).length} categories can currently produce a two-sided book`);
+});
+
 console.log('\nthe category each signal handler is judged over is the one it queries');
 
 // schema_v70 measures a category signal agent's chances over its own

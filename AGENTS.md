@@ -9036,3 +9036,109 @@ than correlated with it. It is gated behind cadence → base rate →
 factory. Crypto price thresholds are named as **structurally incapable**
 of a two-sided book — one public driver, one obvious method — so that is
 a decision recorded rather than a problem left open.
+
+## The observer moved to a real scheduler (scripts/droplet/)
+
+GitHub Actions does not deliver the cadence aviation needs, and that is
+measured rather than argued. Over 21 runs scheduled at `7,22,37,52` past
+every hour — **96 a day**:
+
+| | |
+|---|---|
+| delivered | **6.6 runs/day** (a 7% landing rate) |
+| mean gap | 3.8h |
+| gaps over the 150-minute tolerance | **17 of 20 (85%)** |
+
+Quadrupling the schedule from 24/day to 96/day bought **35% more runs**,
+which says GitHub throttles per *repository* rather than per schedule. So
+"schedule it more often" is a strategy that had already hit its ceiling
+when `aviation.yml` was written, and the prediction in schema_v86's own
+header — "~19 runs, roughly every 75 minutes" — was wrong by a factor of
+three.
+
+**Why it matters more for aviation than anywhere else.** The FAA feed
+keeps no history, so an hour not observed can never be recovered. And
+ground stops are rare, so most aviation markets will want to resolve
+**NO** — which is precisely the answer `aviation_ground_stop_in_window()`
+refuses without real coverage. v86's bracketing makes YES provable across
+a gap and deliberately cannot make NO provable, so the common case is the
+one that fails.
+
+The fix is the box we already pay for. The droplet runs 24/7 for Ollama
+and is idle most of it; one national HTTP call plus fifteen RPCs is ~10s
+of mostly waiting. `scripts/droplet/install.sh` prompts for the three
+Supabase values with terminal echo off and writes them to a 0600 file —
+never as arguments, so they reach neither shell history nor the process
+list — and installs a `*/15` crontab entry.
+
+`observer-cron.sh` holds a `flock` so a hung fetch cannot let runs pile
+up on a 1GB box, **refuses to load the env file unless it is mode 600**,
+and treats a failed `git pull` as a warning rather than a reason not to
+observe — freshness is recoverable and the observation is not.
+
+**The GitHub workflow stays on as a fallback, deliberately.** A duplicate
+observation costs nothing: coverage counts observations, so two rows
+seconds apart only make a window better covered.
+
+**The real cost, stated rather than buried:** the service-role key now
+lives on a box that previously held a model and no secrets. It is behind
+Tailscale with zero inbound, which is a reasonable place for it, and the
+installer says so and offers the chance to stop.
+
+Two checks in `scripts/test-orchestrator.js` guard it — that both scripts
+parse (the wrapper is what cron executes, so a syntax error there is an
+outage nothing else notices until coverage lapses), and that the schedule
+clears the **tightest** `p_max_gap_minutes` in the migration chain with
+2× headroom. That is the same two-file lockstep `aviation.yml` is held to,
+now in a third file.
+
+## Agents in one category must not read the same source
+
+`docs/scope-heterogeneous-evidence.md` argued the rule; this is the scan
+that enforces it, in `scripts/test-handler-lanes.js`.
+
+An **evidence client** is an external source of facts about the world,
+listed by name with a reason rather than pattern-matched, because the
+interesting mistakes live exactly on the boundary: `probability.js` and
+`weather.js` are *maths over evidence someone else fetched*, `coins.js`
+is a list, `threshold.js` is polarity. Counting any of them would make
+every crypto agent look independent of every other.
+
+What it reports today:
+
+    crypto    2 agent(s): crypto-signal[coingecko], generic-crypto-signal[coingecko]
+    finance   1 agent(s): finance-signal[alphavantage+fred]
+    news      1 agent(s): news-signal[gdelt]
+    policy    1 agent(s): policy-signal[congress]
+    sports    1 agent(s): sports-signal[sportsdb]
+    weather   1 agent(s): weather-signal[openmeteo]
+    -> 0 of 6 categories can currently produce a two-sided book
+
+**Crypto is exempted with its argument recorded**, the way
+`test_v58_function_grants.sql` names `mark_verified()` rather than
+matching a pattern — a price threshold has one public driver and one
+obvious method, so it is structurally incapable of a two-sided book. An
+exemption that stops describing anything also fails, so it cannot rot.
+
+A single-agent category is **reported, not failed**: a new category
+legitimately starts with one, and a scan that is permanently red is a
+scan people learn to ignore.
+
+### Three things the scan found that I had not
+
+- **It flagged `weather`**, because `weatherbot` reads the same Open-Meteo
+  endpoint as `weather-signal`. Correct by the letter and wrong in
+  substance: `weatherbot` is an `is_bot` account that submits signals and
+  is refused by `place_order` at the database level, so it was never in
+  the book and cannot make the book one-sided. Only agents that can take
+  a **side** count now.
+- **Transitivity is load-bearing.** `discover.js` calls GDELT, so a
+  handler requiring only `discover` really is reading GDELT while never
+  naming it. Without that hop the scan would call two GDELT readers
+  independent.
+- **And the first falsification of that hop did not fire.** It was
+  asserted on `evidenceOfLib()` directly, so removing the hop from the
+  *comparison* left the suite green — the mechanism proven to exist while
+  nothing proved it was wired in. Split into `evidenceInSource()` so a
+  synthetic source exercises the real path, and the falsification now
+  reports by name.

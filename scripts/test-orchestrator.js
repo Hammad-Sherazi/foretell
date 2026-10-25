@@ -274,6 +274,62 @@ const AGENT = {
       `the worst scheduled gap is ${worst}min and the tightest SQL tolerance is ${tol}min -- a few dropped runs put every window back out of coverage`);
   });
 
+  // The droplet cron exists because GitHub Actions delivers a measured
+  // 7% landing rate, so the schedule it installs has to clear the same
+  // SQL tolerance aviation.yml is held to -- and it lives in a third
+  // file, which is this codebase's signature defect waiting for a third
+  // instance.
+  test('the droplet schedule also beats the coverage tolerance', () => {
+    const sh = fs.readFileSync(
+      path.join(ROOT, 'scripts', 'droplet', 'install.sh'), 'utf8');
+
+    const m = /FORETELL_CRON:-([^}]+)\}/.exec(sh);
+    assert.ok(m, 'install.sh no longer sets a default schedule');
+    const minutes = m[1].trim().split(' ')[0];
+
+    // A real cron on a box we own lands every time, so the worst gap is
+    // simply the interval -- unlike GitHub, where the schedule is a
+    // request rather than a promise.
+    let worst;
+    if (/^\*\/(\d+)$/.test(minutes)) worst = Number(RegExp.$1);
+    else if (minutes === '*') worst = 1;
+    else {
+      const at = minutes.split(',').map(Number).sort((a, b) => a - b);
+      assert.ok(at.length && at.every(Number.isFinite), `unreadable schedule: ${minutes}`);
+      worst = Math.max(...at.map((x, i) =>
+        i === 0 ? (60 - at[at.length - 1]) + x : x - at[i - 1]));
+    }
+
+    const sqlDir = path.join(ROOT, 'supabase');
+    const tolerances = fs.readdirSync(sqlDir)
+      .filter((f) => f.endsWith('.sql'))
+      .flatMap((f) => [...fs.readFileSync(path.join(sqlDir, f), 'utf8')
+        .matchAll(/p_max_gap_minutes\s+int\s+default\s+(\d+)/g)].map((x) => Number(x[1])));
+    assert.ok(tolerances.length, 'no coverage tolerance found -- this check is vacuous');
+    const tol = Math.min(...tolerances);
+
+    assert.ok(worst * 2 < tol,
+      `the droplet runs every ${worst}min against a ${tol}min tolerance -- too little headroom `
+      + 'for the box being down for an hour');
+  });
+
+  // The wrapper is what cron actually executes, so a syntax error in it
+  // is an outage that nothing else would notice until coverage lapsed.
+  test('both droplet scripts parse', () => {
+    const { execFileSync } = require('child_process');
+    for (const f of ['observer-cron.sh', 'install.sh']) {
+      execFileSync('bash', ['-n', path.join(ROOT, 'scripts', 'droplet', f)]);
+    }
+    const wrapper = fs.readFileSync(
+      path.join(ROOT, 'scripts', 'droplet', 'observer-cron.sh'), 'utf8');
+    assert.ok(/ONLY_HANDLER=aviation-observer/.test(wrapper),
+      'the wrapper must scope the run, or the droplet spends Alpha Vantage four times an hour');
+    assert.ok(/flock/.test(wrapper),
+      'without flock a hung fetch lets runs pile up on a 1GB box');
+    assert.ok(/!= "600"/.test(wrapper),
+      'the wrapper must refuse a world-readable env file -- it holds the service-role key');
+  });
+
   test('the extra planner pass cannot spend an hour-gated API budget twice', () => {
     // The trap this guards. finance-factory and finance-signal gate on
     // `active_hour_mod` against the UTC HOUR to split Alpha Vantage's 25
