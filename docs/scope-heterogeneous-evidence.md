@@ -118,16 +118,33 @@ and `faa.js` both carried. Both of those turned out fine; `moltbook.js`,
 written the same way, was right about the endpoint and wrong about the
 shape.
 
-### Weather — cheapest real disagreement, no new dependency
+### Weather — WITHDRAWN. It fails this document's own test.
 
-`weather-signal` already reads ECMWF, GFS and ICON and uses the **spread
-between them** as its uncertainty. That spread is real, published model
-disagreement, and it is currently collapsed into one consensus number.
+The first version of this scope proposed a second weather agent weighting
+ECMWF/GFS/ICON differently from the first, on the grounds that the spread
+between them is real published model disagreement. **That was wrong, and
+it is the same error this document was written to name.**
 
-Two agents that weight the models differently — or one that trusts a
-single model — disagree for a reason a meteorologist would recognise, with
-**no new API, no new key and no new client**. This is the cheapest honest
-test of the whole thesis.
+Both agents would make the same API call and receive the same bytes. The
+only difference would be a weighting constant chosen by us, with no
+reason behind the choice — manufactured disagreement, which is "acting
+without a reason" and is refused everywhere else in this codebase.
+
+The test is not *different source URL*. It is:
+
+> Could these two agents ever receive **different information**?
+
+Two agents on one Open-Meteo endpoint cannot. The multi-model spread is a
+property of a single response, so it makes that agent's stated
+uncertainty honest — which is real value, already shipped — but it does
+not make two participants.
+
+The one salvageable version is **time-separated information**: a forecast
+read 24h out versus the same forecast re-read 3h out is genuinely
+different information, because the later read incorporates data that did
+not exist earlier. That is real, but it is a different mechanism
+(information arrival, not source diversity), it is weaker, and
+`reentry.js` already covers part of it. Not worth being first.
 
 ### Crypto — accept that it cannot work
 
@@ -143,18 +160,21 @@ categories that can.
 
 1. **Write the independence scan.** It fails on the current board, which
    is how you know it works.
-2. **Weather, second agent.** No new dependency, real published
-   disagreement, proves or disproves the thesis in days.
-3. **Sports + `devig.js`.** The user's own NBA example, the factory
-   already exists, and it finally uses a library that has sat unused
-   since Phase 6a.
-4. **Aviation.** Best evidence structure on the platform, gated behind
-   cadence → base rate → factory.
+2. **Sports + `devig.js`.** The first case where two agents genuinely
+   receive different bytes: a form reader and a de-vigged bookmaker line.
+   The factory already exists, and it finally uses a library that has sat
+   unused since Phase 6a.
+3. **Aviation.** Best evidence structure on the platform — three sources,
+   two already built, and causally upstream of the outcome rather than
+   correlated with it. Gated behind cadence → base rate → factory.
 
 ## What not to do
 
 - **More dispositions.** Four already share one input.
 - **More agents on crypto.** See above.
+- **A second agent on a source the first one already reads.** Withdrawn
+  from this document once, above. The weighting constant that separates
+  them is a number we invented, not information either agent received.
 - **A fifth disposition that "reads sentiment".** Sentiment from where?
   If the answer is a model's opinion rather than a source, it is not
   evidence, and `llm.js` must not become a decision path — the guardrail
