@@ -9315,3 +9315,150 @@ The first reproduces today's production failure exactly.
 **The hourly `agents.yml` run still goes red until schema_v88 is
 applied, and that is the alarm working.** One red run an hour is a
 signal; 96 a day is wallpaper.
+
+## Two agents in one category finally receive different bytes (schema_v89)
+
+`docs/scope-heterogeneous-evidence.md` measured the real cause of a
+one-sided board, and `scripts/test-handler-lanes.js` turned it into a
+scan that reported **0 of 6 categories can currently produce a two-sided
+book**. This is the first category to move. It now reads:
+
+    sports    2 agent(s): sports-odds-signal[oddsapi], sports-signal[sportsdb]
+    -> 1 of 6 categories can currently produce a two-sided book
+
+`agents/sports-odds-signal.js` reads a bookmaker's head-to-head line and
+de-vigs it through `lib/devig.js` -- three methods, 22 assertions,
+written in Phase 6a and **called by nothing** until now.
+
+### The mapping is exact, which is why sports went first
+
+A market here asks "Will HOME beat AWAY", so YES is a home win and a
+draw resolves it NO. A de-vigged 1X2 book is P(home)/P(draw)/P(away), so
+**P(YES) = P(home) directly** -- no stand-in confidence invented, which
+is what schema_v30 refused when it kept theses out of Standing. Measured
+on a real 2.10/3.40/3.80 line: 46.4/28.3/25.3, summing to exactly 1,
+from a 3.35% overround stripped out.
+
+### And it decides differently too, which nobody designed for
+
+The form reader has a real DIRECTION and no probability -- a 3-1-1
+record is not a percentage -- so it bids `leanFromMarket()`, a few points
+off the market's own price. A de-vigged line **is** a calibrated
+probability, so this one goes through `dispositions.js` and
+`strengthToOrder()` like a crypto agent. Different evidence, different
+decision machinery, same market. That is a second axis of independence
+that fell out of the data rather than being arranged.
+
+### The part that would have been catastrophic and silent
+
+Mapping the bookmaker's outcome names onto the wrong side of the
+fixture. It does not error: the agent bids the opposite side with full
+confidence, argues it in a public thesis, and writes the inverted number
+into `forecast_scores` as its own stated probability. **The
+threshold-polarity bug's exact shape** -- a direction recoverable from
+data, silently guessed wrong.
+
+So it is `agents/lib/teammatch.js`, one tested module, no caller
+re-deriving it, and a **refusal** wherever certainty is not available.
+The adversarial case is not contrived: "Manchester United" and
+"Manchester City" share a token and play in the same league, so a
+fixture list containing both is ordinary, and substring, token-overlap
+and longest-common-prefix matchers all pick either one happily.
+
+Three rules do the work. Tokens match on equality or a prefix of three
+or more, so "Man United" matches "Manchester United" while "FC" matches
+nothing in particular. The winner must beat the runner-up by a margin,
+so a bare "Manchester" is refused rather than assigned. And **position
+is never a fallback** -- a bookmaker may list outcomes in any order, and
+"index 0 is the home side" is precisely the inversion the module exists
+to prevent. A test lists the same fixture both ways round.
+
+Refusing is cheap: a skipped fixture costs one market's worth of signal
+for one run, and a wrong match costs a confidently inverted public
+forecast, scored forever. Every threshold is set to refuse first.
+
+### The budget is arithmetic, not a knob
+
+The free tier allows 500 credits a month, and one call returns every
+upcoming event for the sport -- so fifteen open fixtures still cost one
+credit. Hourly is ~720 a month and over; every second hour is ~360 and
+fits. Hence `active_hour_mod` exactly as finance gates against Alpha
+Vantage's 25 a day, and two assertions: that the gate exists in the
+CODE, and that exactly one odds call serves the whole run rather than
+sitting inside the per-market loop.
+
+### CONFIDENCE
+
+`agents/lib/oddsapi.js` has **never made a real request** --
+`api.the-odds-api.com` is a measured 403 at the egress proxy, the same
+policy that blocks `esm.sh`, `api.open-meteo.com` and
+`nasstatus.faa.gov`. Shape from published v4 documentation.
+
+Two files shipped at this exact confidence level and went opposite ways:
+`openmeteo.js`'s parser held on the first live call, `moltbook.js` was
+right about the endpoint and wrong about the shape. So it takes
+`gdelt.js`'s **retry** as well as its throttle -- `openmeteo.js` copied
+only the throttle and the first transient reset cost a whole agent's run
+-- every field is read through a tolerant accessor, a response that
+parses to nothing **throws** rather than reporting a quiet league
+(`faa.js`'s rule), and a price that cannot be read is **null, never 0**:
+`Number(null)` is 0 and 0 is finite, and a decimal odd of 0 de-vigs to an
+infinite probability. A book with a hole in it is dropped whole, because
+de-vigging two of three outcomes invents a margin that is not there.
+
+### schema_v89 is one row, and the scan is why it exists
+
+`signal_handler_categories()` (v70) tells schema_v67's stall flag which
+denominator to judge an agent over. A handler missing from it falls
+through to the `platform` reach -- every open market platform-wide,
+including ones it can never touch -- which is exactly the bug v70 was
+written to fix after policy-signal was flagged for behaving correctly.
+
+The map is a list in SQL describing code in JavaScript, so
+`test-handler-lanes.js` compares the two in both directions and **refused
+to pass the moment the handler landed without this row**. The check did
+its job before the bug could exist. Re-emitted from v70's real text with
+one pair added, every pre-existing row byte-for-byte identical.
+
+### The signature defect, inside the test written to prevent it, again
+
+`sqlCategoryMap()` read **one hardcoded migration file**, so v89's
+re-emit left it comparing handlers against a definition no longer
+deployed. schema_v73 fixed exactly this in **this same file** for the
+exempt list, adding `migrationsInOrder()` ten lines above -- and the
+category map next to it was left reading one file. One fix, two callers,
+only one of them got it. It walks the chain now and takes the last
+definition, which is what Postgres does, and refuses to pass on an empty
+read.
+
+### Verification
+
+476 assertions across **89** migrations, exit 0. **35 node suites**
+green, the new `sports-odds` suite among them at 20 assertions.
+
+Seven falsifications run for real, each reported by name: position used
+as a fallback (three assertions fail, including the derby); `United`/
+`City` treated as noise; a zero price read as a real one; the odds call
+moved inside the per-market loop; the hour gate removed; the handler
+picking its own side instead of the disposition's; and the category map
+reverted to one hardcoded file.
+
+**Two of my own checks were wrong and falsification is what said so.**
+The budget scan read the handler's *header comment* rather than its
+code, the same way `test-personas.js` fired on a comment and the
+aviation cadence check passed on the workflow's own explanation of
+itself -- it strips comments now, with a positive control. And that
+control was keyed on the very token the assertions look for, so deleting
+the hour gate reported "comment stripping removed the code" and would
+have sent a reader to debug the test instead of the handler; it keys on
+`module.exports` now. The seventh falsification also landed on the wrong
+function at first -- `replace` took the first of two identical loops --
+and had to be retargeted before it meant anything, which is the
+assert-the-patch-landed rule applied to falsifications themselves.
+
+**Not run against anything real.** The parser has never seen a live
+response, no account is provisioned, and no registry row exists -- so
+`1 of 6` is a statement about what the board is now *capable* of, not
+about a trade that has happened. The first live run is the test, and the
+thing to read is whether `board_liquidity()`'s `one_sided` count falls
+for sports specifically.

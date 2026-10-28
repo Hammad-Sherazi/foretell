@@ -30,6 +30,7 @@ SUITES=(
   attestation-lockstep
   weather
   faa
+  sports-odds
   migration-ledger
   aviation-observer
   starter-lockstep

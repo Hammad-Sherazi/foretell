@@ -279,6 +279,7 @@ const EVIDENCE_CLIENTS = new Set([
   'faa',          // national airspace status
   'fred',         // macro series
   'moltbook',     // an external platform's posts
+  'oddsapi',      // a bookmaker's head-to-head line, de-vigged
 ]);
 
 // A category may be exempted ONLY with a reason, the way
@@ -431,18 +432,38 @@ console.log('\nthe category each signal handler is judged over is the one it que
 // this one is more mechanical than v69's, because the string is in the
 // source rather than inferred from it.
 
+// Walks the chain and takes the LAST definition, which is what Postgres
+// does -- `create or replace` means a later migration supersedes an
+// earlier one.
+//
+// This read ONE HARDCODED FILE (schema_v70) until schema_v89 re-emitted
+// the function and this check went on comparing the handlers against a
+// definition that was no longer deployed. That is this codebase's
+// signature defect occurring inside the test written to prevent it, for
+// the SECOND time in this same file: schema_v73 fixed exactly this for
+// the exempt list, using migrationsInOrder() ten lines above, and the
+// category map next to it was left reading one file. One fix, two
+// callers, and only one of them got it.
 function sqlCategoryMap() {
-  const sql = fs.readFileSync(
-    path.join(ROOT, 'supabase', 'schema_v70_opportunity_reach.sql'), 'utf8');
-  const block = sql.match(/signal_handler_categories\(\)[\s\S]*?\$\$([\s\S]*?)\$\$/);
-  assert.ok(block, 'could not find signal_handler_categories()');
+  let block = null;
+  let from = null;
+  for (const file of migrationsInOrder()) {
+    const m = fs.readFileSync(file, 'utf8')
+      .match(/signal_handler_categories\(\)[\s\S]*?\$\$([\s\S]*?)\$\$/);
+    if (m) { block = m; from = path.basename(file); }
+  }
+  assert.ok(block, 'no migration defines signal_handler_categories()');
   const out = {};
   for (const m of block[1].matchAll(/\('([^']+)',\s*'([^']+)'\)/g)) out[m[1]] = m[2];
+  // Refuse to pass on an empty read, the rule every scan here follows.
+  assert.ok(Object.keys(out).length, `read ${from} but parsed no handler/category pairs`);
+  out.__source = from;
   return out;
 }
 
 test('every mapped handler queries the category it is mapped to', () => {
   const map = sqlCategoryMap();
+  delete map.__source;
   assert.ok(Object.keys(map).length >= 6, `only ${Object.keys(map).length} handlers mapped`);
   const bad = [];
   for (const [handler, category] of Object.entries(map)) {
