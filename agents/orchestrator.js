@@ -153,14 +153,36 @@ async function main() {
   // cannot be re-requested, lost behind a green tick. The same shape
   // cost weeks on v27, on v24/v25 and on v79/v80.
   //
-  // Checked HERE because this is the only thing that runs hourly and
-  // already holds the service-role key. It does not block the agents:
-  // eighteen of nineteen may be perfectly fine, and refusing to trade
-  // because a migration is late would be a bigger outage than the one
-  // being reported. It makes the run RED, which is the point -- the
-  // failure has to be visible without anyone going to look.
+  // Checked in the FULL hourly run, and deliberately not in a filtered
+  // one. That sentence used to read "this is the only thing that runs
+  // hourly", which was true when it was written and was falsified by a
+  // workflow added after it: aviation.yml passes ONLY_HANDLER and fires
+  // every 15 minutes, 96 times a day.
+  //
+  // So a migration that is CORRECTLY unapplied -- schema_v88 depends on
+  // a season that does not exist and should not be applied in a hurry --
+  // turned every one of those 96 runs red. That is this codebase's own
+  // named failure: a flag that fires on correct behaviour trains
+  // everyone to ignore it (schema_v68), and the cost here is specific.
+  // Once aviation is permanently red, a genuinely failing aviation run
+  // is invisible, which is the exact four-day outage v87 exists to stop.
+  //
+  // A filtered run is a narrow operational pass. The hourly full run is
+  // the one whose badge anyone reads, so the alarm lives there, once per
+  // hour instead of five times. Aviation has its own real detector for
+  // the v86 case anyway: recording nothing while erroring now throws
+  // from the handler, independent of this check.
+  //
+  // It still does not block the agents: eighteen of nineteen may be
+  // perfectly fine, and refusing to trade because a migration is late
+  // would be a bigger outage than the one being reported.
   // ------------------------------------------------------------------
-  try {
+  if (onlyHandler) {
+    // Said out loud rather than skipped silently -- a reader of an
+    // aviation log has to be able to tell "checked elsewhere" from
+    // "nobody checks this any more".
+    console.log(`(migration ledger is checked in the full hourly run, not in an ONLY_HANDLER=${onlyHandler} pass)`);
+  } else try {
     const res = await fetchWithRetry(
       `${SUPABASE_URL}/rest/v1/schema_migrations?select=filename`, { headers: serviceHeaders });
     const rows = await jsonOrThrow(res, 'schema_migrations');

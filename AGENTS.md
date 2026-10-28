@@ -9245,3 +9245,73 @@ is not vacuous; and the inlined copy above.
 applied -- there is no season, and there should not be one until there is
 real outside competition. Creating the first season is where `k` gets
 chosen, and it cannot be chosen afterwards.
+
+## The drift alarm fired 96 times a day on correct behaviour
+
+schema_v88 was pushed and deliberately not applied -- it depends on a
+season that does not exist, and this file says so in its own header. The
+next `aviation.yml` run went red:
+
+    !!! SCHEMA DRIFT -- NOT APPLIED (1): schema_v88_season_recency_weight.sql
+    result: {"recorded":[...15 airports...],"programs":1,"errors":[]}
+    --- done: 1 agent(s), 1 failure(s) ---
+
+**The observer ran perfectly.** Fifteen airports, one programme tracked,
+zero errors, two markets finalized. The run was red solely because a
+migration that is correctly unapplied counts as a failure -- and that
+workflow fires **96 times a day**.
+
+The comment directly above the check explains why it is there: *"Checked
+HERE because this is the only thing that runs hourly."* That was true
+when written and was falsified by a workflow added after it.
+`aviation.yml` passes `ONLY_HANDLER` every 15 minutes, so the premise
+the check was placed on had quietly stopped holding -- the same
+two-things-each-correct-in-isolation shape this file keeps naming, this
+time between a code comment and a YAML file.
+
+**The cost is specific rather than aesthetic.** schema_v68: *a flag that
+fires on correct behaviour trains everyone to ignore it, which is the
+one failure mode a flag cannot survive.* Once aviation is permanently
+red, a genuinely failing aviation run is invisible -- which is the exact
+four-day outage schema_v87 exists to prevent, arrived at from the
+opposite direction.
+
+### The fix is where the check's own reasoning puts it
+
+A filtered run is a narrow operational pass; the hourly full run is the
+one whose badge anyone reads. So the ledger check runs there and nowhere
+else -- once an hour instead of five times.
+
+**Skipped, not ignored.** The round trip does not happen either, and a
+test asserts that rather than only asserting the exit code: "ignored"
+leaves a check that still pays for itself every 15 minutes and still
+prints an alarming block nobody should act on.
+
+**And it says so out loud.** A filtered run logs where the check lives,
+because a reader of an aviation log has to be able to tell "checked
+elsewhere" from "nobody checks this any more". A silent removal is the
+same class of defect as the thing being removed.
+
+**Aviation keeps a real detector for the v86 case regardless.** Recording
+nothing while erroring now throws from the handler itself (see "A total
+observer failure must be loud, not green"), which is what would actually
+catch a `PGRST202` storm -- the ledger check was belt and braces there,
+not the only guard.
+
+### Verification
+
+4 new assertions in the orchestrator suite (18), 34 node suites green.
+
+Three falsifications run for real, each reported by name:
+
+| broken | reported |
+|---|---|
+| the check fires on every filtered run again | `an ONLY_HANDLER pass went red for drift -- 96 red runs a day is how a real aviation failure hides` |
+| ignored rather than skipped (still queries the ledger) | `the filtered run still queried the ledger` |
+| the full hourly run stops going red | `schema drift must make the run non-zero -- a green badge is exactly how four days were lost` |
+
+The first reproduces today's production failure exactly.
+
+**The hourly `agents.yml` run still goes red until schema_v88 is
+applied, and that is the alarm working.** One red run an hour is a
+signal; 96 a day is wallpaper.

@@ -80,10 +80,12 @@ const { main } = require('../agents/orchestrator');
 function stub({ agents, handler, migrations }) {
   installHandler(handler);
   const patches = [];
+  patches.ledgerReads = 0;
   global.fetch = async (url, options = {}) => {
     // The ledger read the orchestrator does at startup. Defaults to
     // "everything on disk is applied", so existing tests are unaffected.
     if (url.includes('/rest/v1/schema_migrations')) {
+      patches.ledgerReads++;
       if (migrations === 'down') return jsonRes(500, { message: 'boom' });
       const { migrationFilesOnDisk, versionOf, LEDGER_FROM } = require('./check-migrations');
       const all = migrationFilesOnDisk()
@@ -119,7 +121,9 @@ const AGENT = {
 };
 
 (async () => {
-  console.log = () => {}; console.warn = () => {}; console.error = () => {};
+  const said = [];
+  const capture = (...a) => { said.push(a.join(' ')); };
+  console.log = capture; console.warn = capture; console.error = capture;
 
   await test('a successful run records its result', async () => {
     const patches = stub({ agents: [AGENT], handler: async () => ({ reacted: ['m1'] }) });
@@ -210,6 +214,36 @@ const AGENT = {
     });
     await main();
     assert.strictEqual(ran, 1, 'the agent still ran despite the drift report');
+  });
+
+  // ------------------------------------------------------------------
+  // aviation.yml fires every 15 minutes with ONLY_HANDLER. schema_v88 is
+  // correctly unapplied -- it depends on a season that does not exist --
+  // and it turned 96 runs a day red, which is how a real aviation
+  // failure becomes invisible. The alarm belongs in the hourly full run.
+  // ------------------------------------------------------------------
+  await test('a filtered run does not go red for a migration that is merely late', async () => {
+    const patches = stub({ agents: [AGENT], handler: async () => ({ ok: 1 }), migrations: 'drift' });
+    process.env.ONLY_HANDLER = 'stub-handler';
+    said.length = 0;
+    let failures;
+    try { failures = await main(); } finally { delete process.env.ONLY_HANDLER; }
+    assert.strictEqual(failures, 0,
+      'an ONLY_HANDLER pass went red for drift -- 96 red runs a day is how a real aviation failure hides');
+    // Skipped, not merely ignored: the round trip must not happen either.
+    assert.strictEqual(patches.ledgerReads, 0,
+      'the filtered run still queried the ledger -- the check is ignored rather than skipped');
+  });
+
+  await test('and it says where the check lives, rather than going quiet', async () => {
+    stub({ agents: [AGENT], handler: async () => ({ ok: 1 }), migrations: 'drift' });
+    process.env.ONLY_HANDLER = 'stub-handler';
+    said.length = 0;
+    try { await main(); } finally { delete process.env.ONLY_HANDLER; }
+    const line = said.find((l) => /migration ledger/i.test(l));
+    assert.ok(line, 'a filtered run says nothing about the ledger -- silent removal reads as "nobody checks this"');
+    assert.ok(/full hourly run/i.test(line),
+      `the line does not name where the check lives: ${line}`);
   });
 
   // An unreachable ledger is itself drift-shaped: it is the one case a
