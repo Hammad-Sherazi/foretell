@@ -30,6 +30,7 @@ const {
   orderQty,
 } = require('./lib/foretell');
 const { thesisBody, factsFrom } = require('./lib/voice');
+const { edgeCentsFor } = require('./lib/dispositions');
 const { modelMaxTemps, observedMaxTemp, DEFAULT_MODELS } = require('./lib/openmeteo');
 const { consensusFrom, probabilityYes, thresholdForProbability, roundHalfDegree } = require('./lib/weather');
 const { probabilityToCents } = require('./lib/probability');
@@ -40,7 +41,10 @@ const TEMPLATE = 'weather_temp_threshold';
 // Same constant, same reason, as crypto-factory's: bid a few cents
 // inside our own fair value so a resting order has margin if it is right
 // and is still somewhere a counterparty would meet it.
-const EDGE_CENTS = 5;
+// The edge lives in agents/lib/dispositions.js, read per-agent from
+// agent_registry.config.edge_cents. It was hardcoded here, which is why
+// `edge_cents: 0` on this account's registry row changed the signal side
+// and left the factory ten points from a mint. See edgeCentsFor().
 
 // Chosen for genuinely variable weather rather than population. A city
 // with a stable maritime climate produces markets whose models always
@@ -190,7 +194,7 @@ module.exports = async function runWeatherFactory({ supabaseUrl, headers, config
     const leansYes = openingProbability >= 0.5;
     const outcome = leansYes ? 'YES' : 'NO';
     const confidence = leansYes ? openingProbability : 1 - openingProbability;
-    const orderPrice = Math.min(99, Math.max(1, probabilityToCents(confidence) - EDGE_CENTS));
+    const orderPrice = Math.min(99, Math.max(1, probabilityToCents(confidence) - edgeCentsFor(config)));
 
     const baselineBody =
       `${consensus.models} independent forecast models put ${city.name}'s maximum on ${targetDate} `

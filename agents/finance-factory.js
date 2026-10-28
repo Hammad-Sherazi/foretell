@@ -26,6 +26,7 @@ const {
   orderQty,
 } = require('./lib/foretell');
 const { thesisBody, factsFrom } = require('./lib/voice');
+const { edgeCentsFor } = require('./lib/dispositions');
 const { thresholdDirection, thresholdOutcome } = require('./lib/threshold');
 const {
   dailyVolatilityFrom24hChange, thresholdForProbability, probabilityYes,
@@ -35,7 +36,10 @@ const {
 // How far inside its own fair value the factory bids -- enough to have an
 // edge if it is right, close enough that the resting order is still a
 // price someone would trade against.
-const EDGE_CENTS = 5;
+// The edge lives in agents/lib/dispositions.js, read per-agent from
+// agent_registry.config.edge_cents. It was hardcoded here, which is why
+// `edge_cents: 0` on this account's registry row changed the signal side
+// and left the factory ten points from a mint. See edgeCentsFor().
 
 const TEMPLATE = 'finance_price_threshold';
 const DEFAULT_TICKERS = [{ symbol: 'AAPL' }, { symbol: 'MSFT' }, { symbol: 'SPY' }];
@@ -152,7 +156,7 @@ module.exports = async function runFinanceFactory({ supabaseUrl, headers, config
     const leansYes = openingProbability >= 0.5;
     const outcome = leansYes ? 'YES' : 'NO';
     const confidence = leansYes ? openingProbability : 1 - openingProbability;
-    const orderPrice = Math.min(99, Math.max(1, probabilityToCents(confidence) - EDGE_CENTS));
+    const orderPrice = Math.min(99, Math.max(1, probabilityToCents(confidence) - edgeCentsFor(config)));
 
     const macro = await macroContextLine(config);
     const baselineBody = `Alpha Vantage quoted ${ticker.symbol} at $${price} when this opened`

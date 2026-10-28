@@ -35,6 +35,7 @@ SUITES=(
   aviation-observer
   starter-lockstep
   reentry
+  order-pricing
   canonicalize
   opening-prices
   http-retry

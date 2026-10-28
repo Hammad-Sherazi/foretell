@@ -41,12 +41,16 @@ const {
   orderQty,
 } = require('./lib/foretell');
 const { thesisBody, factsFrom } = require('./lib/voice');
+const { edgeCentsFor } = require('./lib/dispositions');
 const { projectionAt, probabilityYes, thresholdForProbability } = require('./lib/meter');
 const { probabilityToCents } = require('./lib/probability');
 const { thresholdOutcome } = require('./lib/threshold');
 
 const TEMPLATE = 'meter_threshold';
-const EDGE_CENTS = 5;
+// The edge lives in agents/lib/dispositions.js, read per-agent from
+// agent_registry.config.edge_cents. It was hardcoded here, which is why
+// `edge_cents: 0` on this account's registry row changed the signal side
+// and left the factory ten points from a mint. See edgeCentsFor().
 
 // How each market-capable meter gets a fresh real reading.
 //
@@ -206,7 +210,7 @@ module.exports = async function runMeterFactory({ supabaseUrl, headers, config, 
     const leansYes = openingProbability >= 0.5;
     const outcome = leansYes ? 'YES' : 'NO';
     const confidence = leansYes ? openingProbability : 1 - openingProbability;
-    const orderPrice = Math.min(99, Math.max(1, probabilityToCents(confidence) - EDGE_CENTS));
+    const orderPrice = Math.min(99, Math.max(1, probabilityToCents(confidence) - edgeCentsFor(config)));
 
     const baselineBody = `The ${row.name} meter reads ${formatValue(spot, precision)} ${row.unit} now and projects `
       + `${formatValue(projection.value, precision)} in ${windowHours}h, with a 95% band `

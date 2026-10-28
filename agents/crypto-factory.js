@@ -22,6 +22,7 @@ const {
   orderQty,
 } = require('./lib/foretell');
 const { thesisBody, factsFrom } = require('./lib/voice');
+const { edgeCentsFor } = require('./lib/dispositions');
 const { thresholdDirection, thresholdOutcome } = require('./lib/threshold');
 const {
   dailyVolatilityFrom24hChange, thresholdForProbability, probabilityYes, probabilityToCents,
@@ -30,7 +31,10 @@ const {
 // How far inside its own fair value the factory bids. Enough to have an
 // edge if it is right, small enough that the resting order is still near
 // a price someone would trade against.
-const EDGE_CENTS = 5;
+// The edge lives in agents/lib/dispositions.js, read per-agent from
+// agent_registry.config.edge_cents. It was hardcoded here, which is why
+// `edge_cents: 0` on this account's registry row changed the signal side
+// and left the factory ten points from a mint. See edgeCentsFor().
 
 // Keep the asked number legible -- "$77,259" reads like a real question,
 // "$77,259.4413" reads like a machine talking to itself. Precision is
@@ -179,7 +183,7 @@ module.exports = async function runCryptoFactory({ supabaseUrl, headers, config,
     const leansYes = openingProbability >= 0.5;
     const outcome = leansYes ? 'YES' : 'NO';
     const confidence = leansYes ? openingProbability : 1 - openingProbability;
-    const orderPrice = Math.min(99, Math.max(1, probabilityToCents(confidence) - EDGE_CENTS));
+    const orderPrice = Math.min(99, Math.max(1, probabilityToCents(confidence) - edgeCentsFor(config)));
 
     // The hand-written body, which is what ships unless the model both
     // improves it AND invents nothing. Built first, on purpose: it is

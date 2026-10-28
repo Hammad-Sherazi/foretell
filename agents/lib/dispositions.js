@@ -156,18 +156,33 @@ const DEFAULT_MAX_QTY = 20;
 // history warns about -- "paying 55 for something your own evidence puts at
 // 35" -- and it would write that overpayment into forecast_scores as the
 // forecast.
+//
+// ONE definition, five callers. The first version of this knob lived only
+// inside strengthToOrder, which is the signal side -- so an agent whose
+// registry row said `edge_cents: 0` still had its own FACTORY bidding the
+// hardcoded 5, and minting needs yes_bid + no_bid >= 100 with nothing left
+// over. The board stayed one-sided and the knob looked applied.
+//
+// That is the flat `price: 55` story exactly: a pricing fix reported as
+// done after covering strengthToOrder alone, when it was one of six paths.
+// Second occurrence, same function, so the shared reader exists and a scan
+// forbids a hardcoded edge in any handler that places an order.
+function edgeCentsFor(config, fallback = EDGE_CENTS) {
+  // Reject the empty cases BEFORE converting: Number(null) is 0 and 0 is
+  // finite, so a caller that simply did not set an edge would silently
+  // get zero rather than the default. Same trap persona.js ("has this at
+  // 0c") and reentry.js (an invented 30-point move) both hit.
+  const raw = config === null || config === undefined ? undefined : config.edge_cents;
+  const asked = (raw === null || raw === undefined || raw === '') ? NaN : Number(raw);
+  return Number.isFinite(asked) ? Math.max(0, asked) : fallback;
+}
+
 function strengthToOrder(strength, outcome, evidenceYesProbability, opts = {}) {
   const maxQty = opts.maxQty ?? DEFAULT_MAX_QTY;
   const qty = Math.max(1, Math.min(maxQty,
     Math.round(clampPct(strength) / FULL_CONVICTION_PTS * maxQty)));
 
-  // Reject the empty cases BEFORE converting: Number(null) is 0 and 0 is
-  // finite, so a caller that simply did not set an edge would silently
-  // get zero rather than the default. Same trap persona.js ("has this at
-  // 0c") and reentry.js (an invented 30-point move) both hit.
-  const raw = opts.edgeCents;
-  const asked = (raw === null || raw === undefined || raw === '') ? NaN : Number(raw);
-  const edge = Number.isFinite(asked) ? Math.max(0, asked) : EDGE_CENTS;
+  const edge = edgeCentsFor({ edge_cents: opts.edgeCents });
 
   // Absent an evidence figure, fall back to the old midpoint rather than
   // inventing a belief. A caller that cannot say what it thinks the
@@ -181,4 +196,4 @@ function strengthToOrder(strength, outcome, evidenceYesProbability, opts = {}) {
   return { price, qty };
 }
 
-module.exports = { DISPOSITIONS, strengthToOrder, EDGE_CENTS, FULL_CONVICTION_PTS };
+module.exports = { DISPOSITIONS, strengthToOrder, edgeCentsFor, EDGE_CENTS, FULL_CONVICTION_PTS };
