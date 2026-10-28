@@ -9521,3 +9521,49 @@ growing a second copy of it.
 
 4 new assertions in the orchestrator suite (20), 35 node suites green.
 Three falsifications run for real, each reported by name.
+
+## The edge fix reached one of five paths
+
+`edge_cents: 0` was set on `crypto-factory-agent`'s and
+`crypto-signal-agent`'s registry rows with the arithmetic recorded for
+why it has to be exactly zero on **both** sides: two agents reading the
+same CoinGecko price have `eYES == eNO`, so
+
+    sum = 100 + (eYES - eNO) - (edgeYES + edgeNO)
+
+clears `match_mint`'s `>= 100` bar only when the combined edge is zero.
+
+**Only the signal side read it.** All four probability-pricing factories
+(`crypto`, `finance`, `weather`, `meter`) had `const EDGE_CENTS = 5`
+hardcoded, so every mint attempt stayed 5 points short while the knob
+looked applied. The one near miss `board_liquidity()` reported sat at
+**1.0 points**, which is exactly what a 4-point difference in evidence
+reads against a 5-point residual edge.
+
+That is the flat `price: 55` story a second time -- *"the Phase 7 pricing
+fix was reported as done after covering `strengthToOrder` alone. It was
+one of six paths."* Same function, second occurrence. So the reader is
+shared: `edgeCentsFor(config)` in `agents/lib/dispositions.js`, one
+definition, five callers, and `scripts/test-order-pricing.js` forbids a
+handler from owning an edge of its own.
+
+**Four handlers were already right and are untouched.**
+`news`/`policy`/`sports`/`moltbook` bid **at** their own fair value,
+which is the honest shape and needs no knob. The five `leanFromMarket`
+signal handlers **add** toward their evidence side and sum to 108 --
+pinned, so a later consistency pass cannot quietly turn the lean into a
+discount.
+
+12 assertions opening on the production case, 36 node suites green. Five
+falsifications run, the first of which restores the hardcoded 5 and is
+reported by file and line.
+
+**What to read next, and when.** The factories pick this up on the next
+hourly run with no migration and no config change; `crypto-factory` and
+`crypto-signal` already carry `edge_cents: 0`, so their combined edge is
+now genuinely zero. So `board_liquidity()` should show `crossed` or
+`with_trades` rising and the 1.0-point near miss clearing. If it does
+not, the two are bidding the **same side** and no edge setting can help
+-- `scripts/setup-momentum-agent.js` is then the whole fix, since
+`momentum` is the only disposition that does not derive its side from
+the same comparison everyone else makes.
