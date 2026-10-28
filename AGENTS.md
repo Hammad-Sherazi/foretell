@@ -9462,3 +9462,62 @@ response, no account is provisioned, and no registry row exists -- so
 about a trade that has happened. The first live run is the test, and the
 thing to read is whether `board_liquidity()`'s `one_sided` count falls
 for sports specifically.
+
+## The droplet setup was abandoned as too complicated, which was fair
+
+Six steps: `ssh-keygen`, a deploy key pasted into a GitHub settings page,
+an `ssh config` block, a clone, an installer, a verification run. It was
+handed over as if that were a reasonable ask and it was not.
+
+**First, what it blocks: nothing.** Checked rather than assumed --
+`agents/aviation-observer.js` is the only aviation handler, there is no
+factory, and **nothing anywhere calls `aviation_base_rate()` or
+`aviation_ground_stop_in_window()`**. schema_v85's own note already said
+the factory needs roughly two weeks of covered history first. And
+schema_v86's asymmetry was built precisely for sparse polling: YES is
+provable across a gap by one programme seen in effect at two sightings,
+with no coverage requirement at all, and only NO needs real coverage.
+
+So the cost of skipping it is thinner NO-side history for a factory that
+does not exist. It is worth doing eventually and worth nobody's evening
+now.
+
+### One paste instead of six steps
+
+`scripts/droplet/bootstrap.sh` installs node/git/flock if missing, asks
+for four values with the terminal echo off, clones, installs the `*/15`
+crontab entry, **runs once**, and prints the result -- so a failure
+surfaces while someone is watching rather than at 03:00.
+
+The clone was the only genuinely hard part, and only because the repo is
+private. A read-scoped GitHub token replaces the deploy key and the ssh
+config, which removes four of the six steps.
+
+**The token is handled rather than mentioned.** A token-bearing clone URL
+persists in `.git/config`, which is mode 644 -- readable by anything on
+the box, and strictly worse than the deploy key it replaced. So the
+remote is rewritten without it immediately after cloning, the token goes
+into the same 0600 env file the service-role key already uses, and
+`observer-cron.sh` supplies it per-pull via `insteadOf`. The env file is
+written under `umask 077` rather than created and then chmodded, so there
+is no instant at which it exists world-readable.
+
+That is a behaviour claim, so it is asserted rather than commented:
+
+| broken | reported |
+|---|---|
+| the remote left as cloned | `the token-bearing clone URL is never rewritten out of .git/config, which is mode 644` |
+| a secret read with echo on | `GH_TOKEN is not read with the terminal echo off` |
+| the wrapper loses its `insteadOf` | `the remote carries no credential but the wrapper supplies none either -- every pull fails` |
+
+The third is the one worth having. Rewriting the remote without also
+teaching the wrapper to pull would not leak anything -- it would silently
+stop the droplet updating, and the observer would run last week's code
+indefinitely with a warning in a log nobody reads.
+
+`install.sh` stays. It is still the right thing for a box that already
+has the repo, and bootstrap delegates the same crontab line rather than
+growing a second copy of it.
+
+4 new assertions in the orchestrator suite (20), 35 node suites green.
+Three falsifications run for real, each reported by name.

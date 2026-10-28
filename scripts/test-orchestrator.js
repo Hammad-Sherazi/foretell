@@ -351,7 +351,7 @@ const AGENT = {
   // is an outage that nothing else would notice until coverage lapsed.
   test('both droplet scripts parse', () => {
     const { execFileSync } = require('child_process');
-    for (const f of ['observer-cron.sh', 'install.sh']) {
+    for (const f of ['observer-cron.sh', 'install.sh', 'bootstrap.sh']) {
       execFileSync('bash', ['-n', path.join(ROOT, 'scripts', 'droplet', f)]);
     }
     const wrapper = fs.readFileSync(
@@ -362,6 +362,45 @@ const AGENT = {
       'without flock a hung fetch lets runs pile up on a 1GB box');
     assert.ok(/!= "600"/.test(wrapper),
       'the wrapper must refuse a world-readable env file -- it holds the service-role key');
+  });
+
+  // The one-paste bootstrap trades a deploy key for a GitHub token, which
+  // is only an acceptable trade if the token does not then sit in
+  // .git/config at mode 644 forever. That is a claim about behaviour, so
+  // it is asserted rather than left in a comment.
+  test('the bootstrap does not leave a credential in .git/config', () => {
+    const boot = fs.readFileSync(
+      path.join(ROOT, 'scripts', 'droplet', 'bootstrap.sh'), 'utf8');
+
+    const cloneAt = boot.indexOf('git clone');
+    const rewriteAt = boot.indexOf('remote set-url');
+    assert.ok(cloneAt > 0, 'the bootstrap does not clone');
+    assert.ok(rewriteAt > cloneAt,
+      'the token-bearing clone URL is never rewritten out of .git/config, '
+      + 'which is mode 644 -- a credential readable by anything on the box');
+
+    // And the wrapper has to be able to pull without it, or the rewrite
+    // above just breaks updates instead of leaking.
+    const wrapper = fs.readFileSync(
+      path.join(ROOT, 'scripts', 'droplet', 'observer-cron.sh'), 'utf8');
+    assert.ok(/insteadOf/.test(wrapper),
+      'the remote carries no credential but the wrapper supplies none either -- every pull fails');
+    assert.ok(/GH_TOKEN/.test(wrapper),
+      'the wrapper does not read the token from the 0600 env file');
+  });
+
+  test('the bootstrap never puts a secret on a command line', () => {
+    const boot = fs.readFileSync(
+      path.join(ROOT, 'scripts', 'droplet', 'bootstrap.sh'), 'utf8');
+    // An argument reaches the process list, where anything on the box can
+    // read it, and the shell history. Every secret is prompted with echo
+    // off instead -- the same rule install.sh already follows.
+    for (const v of ['GH_TOKEN', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY']) {
+      assert.ok(new RegExp(`read -rsp[^\\n]*${v}`).test(boot),
+        `${v} is not read with the terminal echo off`);
+    }
+    assert.ok(/umask 077/.test(boot),
+      'the env file is created before it is chmodded, so it exists world-readable for an instant');
   });
 
   test('the extra planner pass cannot spend an hour-gated API budget twice', () => {

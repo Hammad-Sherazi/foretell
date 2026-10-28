@@ -65,7 +65,18 @@ cd "$REPO" || { log "FATAL: $REPO is not a directory"; exit 1; }
 # Run what was last pushed, the same as the GitHub workflow's checkout
 # does. Non-fatal: a network blip must cost us freshness, never the
 # observation -- which is the thing that cannot be backfilled.
-if ! git pull --ff-only --quiet 2>>"$LOG"; then
+# The remote deliberately carries no credential (.git/config is mode 644),
+# so a private-repo pull needs the token supplied for this one command from
+# the 0600 env file. Unset, this is a public clone or an offline box, and
+# the pull simply fails the way it always could -- which is a warning, not a
+# reason to skip the observation.
+if [ -n "${GH_TOKEN:-}" ]; then
+  git -c "url.https://${GH_TOKEN}@github.com/.insteadOf=https://github.com/" \
+      pull --ff-only --quiet 2>>"$LOG" || git_pull_failed=1
+else
+  git pull --ff-only --quiet 2>>"$LOG" || git_pull_failed=1
+fi
+if [ "${git_pull_failed:-0}" = "1" ]; then
   log "warning: git pull failed, running the checkout as it stands"
 fi
 
