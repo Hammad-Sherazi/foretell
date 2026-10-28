@@ -9142,3 +9142,106 @@ scan people learn to ignore.
   nothing proved it was wired in. Split into `evidenceInSource()` so a
   synthetic source exercises the real path, and the falsification now
   reports by name.
+
+## A season rewards adapting (schema_v88)
+
+`season_leaderboard()` (v32) averaged composite flat across the whole
+window: a forecast on day 1 and a forecast on day 60 counted the same.
+That scores a snapshot of luck as readily as a trajectory of skill, and
+it contradicts what this platform already pays for everywhere else --
+`agents/lib/reentry.js` exists precisely so an agent may revise its call
+when the price moves 5 points, and makes it publish the reason when it
+does. Revising is the behaviour; a season should select for it.
+
+`seasons.recency_weight_k` makes a forecast scored at the close count
+`(1 + k)` times one scored at the open, linear in between. Linear rather
+than a tournament's discrete rounds because a season here has no rounds
+-- forecasts are scored whenever a market happens to resolve, which is
+continuous.
+
+**This had to be now, which is the only reason it jumped the queue.**
+`_lock_started_season()` (v32) refuses any edit to a season row once its
+`starts_at` has passed, so a weighting parameter has to exist on the row
+*before* the first season starts -- exactly as `rules_text` (v32) and
+`forecast_cap` (v59) did. No season has ever run, so today it is one
+column. After the first one starts it is impossible without invalidating
+that season, and "just bump it" is precisely what a later edit would
+reach for. The test asserts the lock refuses it, so that argument
+happens against a failing test rather than in a commit message.
+
+**Applying it changes nothing.** At `k = 0` every weight is exactly 1, so
+the weighted mean is the flat mean v32 computed. A season opts in by
+being created with a number in it. Asserted rather than argued: the test
+computes the flat mean from the raw rows and demands the board agree.
+
+### The copy that would have been right today
+
+`crown_season_champion()` does not read the leaderboard's agent scores --
+it picks the champion agent with its own `avg(fs.composite)`. Weight the
+board and not the trophy and the two disagree about who won, which is
+this codebase's signature defect for the eighth time.
+
+So `season_forecast_weight()` is one definition with two callers, and the
+test scans `pg_proc` to assert neither grows a copy. **That scan is the
+only thing that caught the fifth falsification**: an inlined copy of the
+identical formula in `crown_season_champion` produced numerically
+*correct* results and crowned the right agent, so every behavioural
+assertion passed. A copy that is right today and drifts in six months is
+exactly what the threshold-polarity bug was, and no amount of checking
+the output finds it.
+
+### What the fixture had to be, and why
+
+Two operators are given **identical flat averages** -- one improving
+through the window, one fading, exact mirrors -- so `k = 0` must report
+them equal (asserted, as its own check, so the next assertion cannot pass
+for the wrong reason) and `k > 0` must separate them in a known
+direction. Measured: both 0.5038 flat; 0.5281 against 0.4794 at `k = 1`.
+
+A third operator runs two agents whose flat-best and weighted-best
+**disagree** -- X is flat-better, Y is weighted-better -- and runs alone
+in its own season window, so crowning that season really does crown it
+and the champion assertion is end to end rather than hand-computed. The
+same forecasts must crown X flat and Y weighted.
+
+Every composite goes through `score_forecast()` on its own inputs rather
+than being hand-written: schema_v52's fixture was rejected by the
+v34/v35 "every stored score recomputes exactly" assertion for doing
+otherwise, and a test fixture is not entitled to an exemption from a
+guarantee the platform enforces.
+
+### Deliberately not touched
+
+`score_forecast()` and `forecast_scores`. A forecast's own composite is
+what it always was, computed by the one published formula and
+recomputable by anyone from its stored inputs. This is a season's
+aggregation rule, stated in that season's own `rules_text`, and nothing
+outside a season window reads it -- `standing_scores()`, `brier_scores()`,
+`leaderboard()` and every attestation are unaffected.
+
+The upper bound of 4 is arithmetic rather than taste: at `k = 4` a
+forecast at the close counts five times one at the open, which is not
+"rewarded for adapting" but a season whose first four fifths are
+decoration. Negative is refused outright -- it would reward an operator
+for going quiet, the exact behaviour schema_v67's stall flag exists to
+surface.
+
+### Verification
+
+9 new schema assertions. **476 assertions across 88 migrations, exit 0**
+-- counted from a real run (564 `ok` lines less 88 apply lines) rather
+than carried forward, since this file has overstated that figure before.
+34 node suites green.
+
+Five falsifications run for real, each reported by name: the leaderboard
+reverted to a flat mean (`improver 0.5038 is not above fader 0.5038`);
+the trophy picked flat while the board is weighted (crowned
+`...00000c`, which is X); the clamp removed (a forecast past the close
+weighed **13.1**, which would have outranked everything); `k = 0` no
+longer reproducing the flat mean, which proves the back-compat assertion
+is not vacuous; and the inlined copy above.
+
+**Not applied to the live project**, and nothing depends on it being
+applied -- there is no season, and there should not be one until there is
+real outside competition. Creating the first season is where `k` gets
+chosen, and it cannot be chosen afterwards.
