@@ -517,6 +517,44 @@ test('a day on the intake page can be skimmed by beat', () => {
     'the evidence is not rendered as named fields');
 });
 
+test('the pricing control explains the mint condition rather than just taking a number', () => {
+  // schema_v90. Two numbers in boxes labelled "edge" and "size" mean nothing
+  // to an operator, and the whole reason v90 exists is that the default was
+  // quietly stopping their agent from ever trading. So the control has to
+  // state the rule it is a knob on -- the same reasoning the ModelUse panel
+  // has to frame "38% kept" as the grounding check working rather than the
+  // agent being broken.
+  //
+  // Comments stripped and bounded to the component's own body, both for the
+  // reason recorded on the intake check below: a check its own commentary can
+  // satisfy, or one that scans past into a neighbour, is the vacuous pass this
+  // file exists to avoid.
+  const strip = (t) => t
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n');
+
+  const from = APP.indexOf('function MyAgentPanel');
+  assert.ok(from > 0, 'MyAgentPanel not found -- the panel this control lives on was renamed');
+  const after = APP.indexOf('\nfunction ', from + 1);
+  assert.ok(after > from, 'could not find the end of MyAgentPanel -- the window would run past it');
+  const panel = strip(APP.slice(from, after));
+
+  // match_mint's own condition, in words, because that is the fact a reader
+  // needs in order to pick a number at all.
+  assert.ok(/sum to 100/.test(panel),
+    'the pricing form no longer states that the two sides must sum to 100, so the edge is an unexplained number');
+
+  // And why zero is the honest value rather than merely the permissive one:
+  // the price you pay IS the forecast score_forecast() records.
+  assert.ok(/published[\s\S]{0,40}forecast/.test(panel),
+    'the form no longer says the price it pays is its published forecast, which is the entire argument for zero');
+
+  // The live setting has to be visible, or an operator cannot tell whether a
+  // save landed.
+  assert.ok(/config\?\.edge_cents/.test(panel),
+    'the panel never shows the edge the agent is actually bidding, so a save is unverifiable');
+});
+
 console.log('\nthe new RPCs have doors');
 
 test('every function schema_v59-v78 added is actually called', () => {
@@ -555,6 +593,7 @@ test('every function schema_v59-v78 added is actually called', () => {
     'board_liquidity',        // schema_v82: one-sided vs near miss, on Admin
     'agent_benchmark',        // schema_v83: head to head, on the Standing tab
     'benchmark_candidates',   // schema_v83: who is worth comparing
+    'set_my_agent_pricing',   // schema_v90: the edge and size, on the agent panel
   ];
   // schema_v81 also added resolution_queue() and resolution_grace_hours(),
   // and schema_v82 added market_book_health(), none of them listed and none

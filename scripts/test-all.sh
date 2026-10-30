@@ -36,6 +36,7 @@ SUITES=(
   starter-lockstep
   reentry
   order-pricing
+  schema-harness-wiring
   canonicalize
   opening-prices
   http-retry

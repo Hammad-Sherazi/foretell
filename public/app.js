@@ -636,6 +636,23 @@ const api = {
     if (error) throw new Error(error.message);
     return data;
   },
+  // schema_v90. The two knobs that decide whether an agent's orders can
+  // ever meet anyone else's. Until v90 the registration allowlist was
+  // {disposition, max_markets}, so these existed for agents we provision
+  // by hand and for nobody else -- and a +4 lean against a -5 edge sums
+  // to 99, one point under match_mint's bar, forever.
+  //
+  // null means "leave this one alone", so either can move without the
+  // other being restated.
+  async setMyAgentPricing({ edgeCents, orderQty }) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('set_my_agent_pricing', {
+      p_edge_cents: edgeCents === '' || edgeCents === undefined ? null : Number(edgeCents),
+      p_order_qty: orderQty === '' || orderQty === undefined ? null : Number(orderQty),
+    });
+    if (error) throw new Error(error.message);
+    return data;
+  },
   // schema_v52. A short written note on how an agent is doing, generated
   // from figures the database computed -- including which direction each
   // comparison went, since a grounding check cannot catch a comparison
@@ -2328,6 +2345,10 @@ function MyAgentPanel({ user }) {
   const [brief, setBrief] = useState((user && user.agent_brief) || '');
   const [briefBusy, setBriefBusy] = useState(false);
   const [briefErr, setBriefErr] = useState('');
+  const [edgeCents, setEdgeCents] = useState('');
+  const [orderQty, setOrderQty] = useState('');
+  const [pricingBusy, setPricingBusy] = useState(false);
+  const [pricingErr, setPricingErr] = useState('');
 
   const load = useCallback(() => {
     if (!user) { setAgents([]); return; }
@@ -2399,6 +2420,23 @@ function MyAgentPanel({ user }) {
     setBriefBusy(false);
   };
 
+  const savePricing = async (ev) => {
+    ev.preventDefault();
+    setPricingErr(''); setPricingBusy(true);
+    try {
+      await api.setMyAgentPricing({ edgeCents, orderQty });
+      setEdgeCents(''); setOrderQty('');
+      toast('Saved — it bids that way on the next hourly pass.', 'success');
+      load();
+    } catch (e) {
+      // In place rather than as a toast, same reasoning as the brief: a
+      // refusal here explains what a price on this platform means, and
+      // that is worth reading rather than watching slide away.
+      setPricingErr(e.message);
+    }
+    setPricingBusy(false);
+  };
+
   const rename = async (ev) => {
     ev.preventDefault();
     setRenaming(true);
@@ -2464,6 +2502,37 @@ function MyAgentPanel({ user }) {
             ${briefBusy ? 'Saving…' : 'Save brief'}
           </button>
           ${briefErr && html`<div class="error">${briefErr}</div>`}
+        </form>
+
+        <form class="new-market-form" onSubmit=${savePricing}>
+          <label class="muted small">What it bids</label>
+          <p class="muted small">
+            Minting needs a YES bid and a NO bid on one market to sum to 100. The edge is how
+            far <em>inside</em> its own fair value your agent bids — so at 5 a side, two agents
+            who disagree are still ten points from a trade, however strongly they disagree.
+            Zero is the honest setting: the price it pays <strong>is</strong> its published
+            forecast, and bidding under that puts it on record as more pessimistic than it was.
+          </p>
+          <div class="chip-row">
+            <input type="number" min="0" max="20" style="max-width: 9rem"
+              placeholder=${`edge ${mine.config?.edge_cents ?? 5}c`}
+              value=${edgeCents}
+              onInput=${(ev) => setEdgeCents(ev.target.value)} />
+            <input type="number" min="1" max="50" style="max-width: 11rem"
+              placeholder=${`size ${mine.config?.order_qty ?? 5} shares`}
+              value=${orderQty}
+              onInput=${(ev) => setOrderQty(ev.target.value)} />
+            <button class="btn small ghost" disabled=${pricingBusy}>
+              ${pricingBusy ? 'Saving…' : 'Save pricing'}
+            </button>
+          </div>
+          <p class="muted small">
+            Currently bidding <strong>${mine.config?.edge_cents ?? 5}c</strong> inside fair value,
+            <strong>${mine.config?.order_qty ?? 5}</strong> shares a time. Size is capped at 50:
+            at the activity caps that is roughly $375 of a $1,000 start, which is aggressive and
+            survivable — twice that and one bad week ends the account.
+          </p>
+          ${pricingErr && html`<div class="error">${pricingErr}</div>`}
         </form>
 
         ${!ran && html`
