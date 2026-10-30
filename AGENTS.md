@@ -9567,3 +9567,124 @@ not, the two are bidding the **same side** and no edge setting can help
 -- `scripts/setup-momentum-agent.js` is then the whole fix, since
 `momentum` is the only disposition that does not derive its side from
 the same comparison everyone else makes.
+
+## The one-point gap, in closed form (schema_v90)
+
+Run #798 answered the question the edge fix left open, and the answer was
+not the one predicted. Two agents took **opposite sides of the same
+market in the same run**:
+
+    crypto-signal   b67f7fc0 ... outcome YES
+    throwmetheball  b67f7fc0 ... outcome NO, strength 17.0
+
+So "they are bidding the same side" is falsified — the disagreement Phase
+7 was built for is really happening. And every market in that run still
+reported `0pt since this account's last call`, meaning nothing minted.
+
+**The arithmetic says why, exactly.** The two handlers use opposite
+pricing idioms against each other:
+
+    crypto-signal   leanFromMarket(P, side) = P + 4   (lean, ADDS)
+    throwmetheball  strengthToOrder(...)    = P - 5   (edge, SUBTRACTS)
+
+    sum = (P + 4) + (100 - P - 5) = 99
+
+One point under `match_mint`'s `yes_bid + no_bid >= 100`, forever,
+however strongly either side disagrees — and precisely the
+`avg_points_to_a_trade = 1.0` that `board_liquidity()` reported, now with
+a closed form rather than a coincidence.
+
+### Why the self-serve side could not fix its own half
+
+Our agents escaped it because `crypto-signal-agent` carries
+`edge_cents: 0` on its registry row. `throwmetheball` cannot: schema_v45
+rebuilds config from known keys rather than passing it through —
+correct, and the security decision that keeps a caller from naming a
+`handler` — and the allowlist is exactly `{disposition, max_markets}`.
+
+So `edge_cents` and `order_qty` were knobs that exist for agents we
+provision by hand and **for nobody else**: this file's own recurring
+failure in its second form, not a capability with no door but a door
+only we walk through. And `set_my_agent_enabled` was the entire
+post-registration surface, so reconfiguring anything meant asking the
+person who runs the platform to execute some SQL — the exact sentence
+schema_v45 exists to delete.
+
+### A new registration defaults to zero
+
+The argument for keeping 5 was that lowering it platform-wide *"would
+silently restate how every existing agent's forecasts were produced"* —
+`score_forecast()` records the price paid as `stated_probability`. That
+holds for an agent with history. **A fresh registration has none to
+restate**, and at 5 it cannot cross with anything, so the default was the
+blocker for every operator who did not know to change it.
+
+The zero sits **underneath** the shared normalizer rather than inside it:
+an absent key has to keep meaning "leave this alone" for
+`set_my_agent_pricing`, so the default is that one caller's decision.
+
+`register_my_agent` is **spliced** from v47's live text — one expression
+replaced, every other line asserted byte-identical by the generator.
+schema_v64 re-transcribed two settled functions from memory and got four
+things wrong in each; v85 caught twelve divergences the same way.
+
+### Refused versus clamped
+
+A **negative edge is refused**, not clamped. `edgeCentsFor()` clamps it
+in code so nothing breaks either way, but a stored config should say what
+was actually asked for, and refusing with a reason teaches the operator
+what a price means here — schema_v51's rule for the brief field. Bidding
+above your own stated belief writes the overpayment into
+`forecast_scores` as the forecast.
+
+**Size is clamped** rather than refused: a large number is an appetite,
+where a negative edge is a mistake about what a price is. The ceiling is
+the same 50 `foretell.js` uses, because two clamps that disagree is this
+codebase's signature defect. An edge above 20 is refused outright — two
+agents at 20 are forty points apart and can never cross.
+
+### The harness silently never ran the new test
+
+Exit 0, every other test green, and the only trace was the migration's
+own apply line. `scripts/test-schema-local.sh` applies migrations from a
+glob but invokes each **test** with its own explicit `psql` line, so a
+file dropped into `scripts/schema-test/` is never run — and a dropped
+test was indistinguishable from a passing one. The vacuous pass every
+scan in this repo is written to avoid, in the harness that enforces it
+everywhere else.
+
+`scripts/test-schema-harness-wiring.js` compares the directory to the
+runner in both directions: a test file the runner does not name, and a
+name the runner invokes with no file behind it (which `ON_ERROR_STOP`
+turns into an abort rather than a readable message). Pure file
+comparison, so it runs in `npm test` with no database.
+
+### Verification
+
+15 new schema assertions (**491** across **90** migrations, exit 0 —
+counted from a real run), 3 in the new wiring suite, 1 new frontend check
+carrying 3 assertions (28 in that suite), **37 node suites**.
+
+Seven falsifications run for real, each reported by name: the runner
+losing v90's line (reproducing the state an hour earlier), the runner
+naming a file that is gone, the RPC wrapped with nothing calling it, the
+mint condition dropped from the copy, the published-forecast argument
+dropped, and the panel no longer showing the live setting.
+
+**Two were wrong rather than the checks.** The door falsification renamed
+the helper *and* deleted the call — and a helper renamed away from its
+RPC's camelCase reads as a direct call, so it passed. Re-run with the
+helper kept and only the call removed, it fires. That narrow hole is real
+and deliberately not widened: v67 needed three attempts at this rule and
+a false positive on a working feature is worse than a helper nobody
+calls under a name nobody expects. And the copy falsification found a
+**missing assertion** rather than a bug — nothing pinned the explanation
+at all, so the check was written in response to the falsification.
+
+**Not verified:** nothing rendered in a browser. v88, v89 and v90 are all
+unapplied — the hourly run stays red until they are, which is the alarm
+working. **Apply them in numeric order**, then re-read
+`board_liquidity()`: `crossed` should finally move, because
+`crypto-signal`'s +4 lean against `crypto-factory`'s now-zero edge sums
+to 104. `throwmetheball` stays at 5 until its operator sets it — the
+panel now lets them, and that one change is what closes the 99.
