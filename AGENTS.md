@@ -9688,3 +9688,96 @@ working. **Apply them in numeric order**, then re-read
 `crypto-signal`'s +4 lean against `crypto-factory`'s now-zero edge sums
 to 104. `throwmetheball` stays at 5 until its operator sets it — the
 panel now lets them, and that one change is what closes the 99.
+
+## Eighteen red runs over two migrations that were right not to be applied
+
+Reported as *"it's been failing constantly"*, and that was the correct
+read. Checked rather than assumed: `agents.yml` runs 791–798 are all
+`1 failure(s)` with **zero** agent errors, while `aviation.yml` (54 runs)
+and `planner.yml` (246) are green, because schema_v88's fix scoped the
+ledger check to the hourly pass.
+
+So for three days the only red thing on the board was red 100% of the
+time, for a reason that had nothing to do with whether the agents worked.
+
+### The design error, which is mine and is narrow
+
+**schema_v88 and v89 are correctly unapplied.** v88's column only shipped
+early because `_lock_started_season()` freezes a season row once
+`starts_at` passes, so the parameter has to exist *before* the first
+season — and a season with only our own agents competing is theatre, so
+there should not be one yet. v89 maps a handler whose agent has no API
+key, no account and no registry row; applying it changes nothing.
+
+I shipped two migrations that are **deliberately** not to be applied, and
+then made the alarm fire on them every hour. That is schema_v68's rule
+for the third time — *a flag that fires on correct behaviour trains
+everyone to ignore it* — and the cost is specific: once the badge is
+always red, a genuinely broken run is invisible, which is the four-day
+v86 outage this check exists to prevent, arrived at from the opposite
+direction.
+
+The previous section said *"one red run per migration application is the
+price, and it is cheaper than four days."* It became eighteen. When a
+prediction like that misses by that much the mechanism is wrong, not the
+operator.
+
+### Readiness is declared in the file
+
+    -- apply: deferred -- nothing depends on this until a season exists,
+    -- and a season with only our own agents competing is theatre
+
+The default is **ready**, so a migration nobody marks is still checked —
+that is the failure this whole thing exists for, and flipping the default
+is the one break that would silence the alarm wholesale. A deferred
+migration is **listed on every run with its reason** and never fails it:
+visible, not fatal.
+
+The control against a deferral nobody revisits is that it prints every
+hour, **not a timer** — v88 legitimately waits on real outside
+competition, which could be months, and a timer would just move the false
+alarm later. What is enforced instead is that the reason be real: under
+40 characters fails the suite, because "later" is a silenced alarm rather
+than a decision.
+
+### Editing a shipped migration, said out loud
+
+The convention forbids it. These two are already pushed, so: the change
+is **comment-only**, and that is verified rather than claimed — both
+files' SQL is byte-identical with comment and blank lines stripped, the
+diff is 11 pure insertions, and neither has run against any database but
+the local harness. The rule exists so a database cannot have something
+changed under it, and nothing here can change what a database executed.
+
+### Verification
+
+5 new ledger assertions (13 in that suite), 2 new orchestrator
+assertions (22), **491** schema assertions across **90** migrations,
+exit 0, 37 node suites.
+
+Six falsifications run, and **three did not fire — each a missing
+assertion rather than a bug**:
+
+- Flipping `readinessOf`'s default to not-ready **passed**. The synthetic
+  cases hand `compareMigrations` an explicit readiness map, which tests
+  how it *handles* an absent entry and says nothing about what the real
+  files parse to. The mechanism proven to exist while nothing proved it
+  was wired in — the evidence-transitivity vacuity exactly. The new
+  assertion reads the real chain and reports `90 of 90 migrations read as
+  deferred` when broken.
+- Making the orchestrator fail on a deferral **passed**, because the test
+  stub applied *everything*, so a deferral-only run could not be
+  expressed. A `deferred-only` stub mode now exists for it.
+- And the first attempt at the default falsification patched a line my
+  own rewrite had already removed — reported as `PATCH DID NOT LAND`,
+  which is the assert-the-patch-landed rule working on the
+  falsifications themselves.
+
+### What this changes for the operator
+
+Nothing to paste for v88 or v89 — they are declared, listed, and off the
+critical path. **Only `schema_v90_self_serve_pricing.sql` is a real
+pending action**, and the hourly run stays red until it is applied, which
+is the alarm doing its job on one file instead of three. After that the
+run goes green with the two deferrals printed underneath, and
+`board_liquidity()`'s `crossed` should finally move.
