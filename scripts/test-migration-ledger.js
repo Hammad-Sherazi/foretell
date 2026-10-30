@@ -108,4 +108,93 @@ test('every migration on disk is either applied or pre-ledger, never missing', (
   assert.strictEqual(r.applied.length, atOrAfter.length);
 });
 
+console.log('\na migration may declare that it is not ready to apply');
+
+// The alarm's first three days were spent firing on schema_v88 and v89,
+// both CORRECTLY unapplied -- eighteen consecutive red runs with zero
+// agent errors. schema_v68's rule for the third time: a flag that fires
+// on correct behaviour trains everyone to ignore it, and once the badge
+// is always red a genuinely broken run is invisible. So these assertions
+// open on that production state.
+const DISK = ['schema_v87_migration_ledger.sql', 'schema_v88_x.sql', 'schema_v89_y.sql', 'schema_v90_z.sql'];
+const APPLIED = ['schema_v87_migration_ledger.sql'];
+const DEFERRED_88_89 = {
+  'schema_v88_x.sql': { ready: false, reason: 'no season exists yet' },
+  'schema_v89_y.sql': { ready: false, reason: 'the agent is not provisioned' },
+};
+
+test('the production state: two declared deferrals and one real pending migration', () => {
+  const r = compareMigrations(DISK, APPLIED, LEDGER_FROM, DEFERRED_88_89);
+  assert.deepStrictEqual(r.missing, ['schema_v90_z.sql'],
+    'only the migration that declares itself ready may count as missing');
+  assert.strictEqual(r.deferred.length, 2, 'both deferrals must be recognised');
+  assert.strictEqual(r.ok, false, 'a ready, unapplied migration must still fail the run');
+});
+
+test('once the ready one is applied the run goes green, deferrals and all', () => {
+  const r = compareMigrations(DISK, [...APPLIED, 'schema_v90_z.sql'], LEDGER_FROM, DEFERRED_88_89);
+  assert.strictEqual(r.ok, true,
+    'a declared deferral must not fail the run -- that is the whole change');
+  assert.strictEqual(r.deferred.length, 2, 'and it must still be reported');
+});
+
+test('a deferral is never silent -- it is printed on the green run too', () => {
+  const r = compareMigrations(DISK, [...APPLIED, 'schema_v90_z.sql'], LEDGER_FROM, DEFERRED_88_89);
+  assert.strictEqual(r.notable, true,
+    'a passing run with deferrals must still have something to print, or the deferral is invisible');
+  const out = describe(r);
+  assert.ok(/DEFERRED \(2\)/.test(out), 'the deferred block is missing from the report');
+  assert.ok(/no season exists yet/.test(out) && /not provisioned/.test(out),
+    'the reasons are not printed -- a deferral without its reason is just a silenced alarm');
+});
+
+test('an UNMARKED file on disk reads as ready -- the default, from the real files', () => {
+  // The synthetic cases below hand compareMigrations an explicit readiness
+  // map, which tests how it HANDLES an absent entry and says nothing about
+  // what readinessOf() returns for a real unmarked file. Falsifying found
+  // that: flipping readinessOf's default to `ready: false` -- which would
+  // silence the alarm wholesale -- passed every assertion here.
+  //
+  // Same vacuous falsification as the evidence-transitivity hop: the
+  // mechanism proven to exist while nothing proved it was wired in.
+  const { migrationFilesOnDisk, readinessOf } = require('./check-migrations');
+  const disk = migrationFilesOnDisk();
+  const map = Object.fromEntries(disk.map((f) => [f, readinessOf(f)]));
+  const ready = disk.filter((f) => map[f].ready);
+  const deferred = disk.filter((f) => !map[f].ready);
+
+  assert.ok(ready.length > disk.length - 10,
+    `${deferred.length} of ${disk.length} migrations read as deferred -- the default has flipped, `
+    + 'and a deferred-by-default chain is an alarm that can never fire');
+  assert.ok(deferred.length >= 1,
+    'nothing reads as deferred, so this assertion cannot tell a working parser from a broken one');
+});
+
+test('nothing is deferred by default', () => {
+  // An absent marker means ready. Otherwise a migration nobody marked
+  // would quietly stop being checked, which is the failure this whole
+  // file exists for.
+  const r = compareMigrations(DISK, APPLIED, LEDGER_FROM, {});
+  assert.deepStrictEqual(r.missing, ['schema_v88_x.sql', 'schema_v89_y.sql', 'schema_v90_z.sql'],
+    'with no readiness declared, every unapplied ledger-era migration must count as missing');
+  assert.strictEqual(r.deferred.length, 0);
+});
+
+test('the real repository: exactly the two deferrals we declared, with real reasons', () => {
+  const { migrationFilesOnDisk, readinessMap } = require('./check-migrations');
+  const disk = migrationFilesOnDisk();
+  const map = readinessMap(disk);
+  const deferred = Object.entries(map).filter(([, v]) => !v.ready);
+
+  assert.ok(deferred.length > 0,
+    'no migration reads as deferred -- the marker is not being parsed, so this check is vacuous');
+
+  for (const [file, v] of deferred) {
+    // A deferral with no reason, or a one-word one, is a way to silence
+    // the alarm permanently. The reason is the only control there is.
+    assert.ok(v.reason && v.reason.length >= 40,
+      `${file} defers with no real reason ("${v.reason}") -- that is a silenced alarm, not a decision`);
+  }
+});
+
 console.log(`\n${passed} passed, ${process.exitCode ? 'SOME FAILED' : 'all green'}\n`);

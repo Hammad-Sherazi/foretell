@@ -15,7 +15,9 @@
 const path = require('path');
 const { fetchWithRetry, jsonOrThrow } = require('./lib/http');
 const llm = require('./lib/llm');
-const { compareMigrations, migrationFilesOnDisk, describe } = require('../scripts/check-migrations');
+const {
+  compareMigrations, migrationFilesOnDisk, describe, readinessMap, LEDGER_FROM,
+} = require('../scripts/check-migrations');
 
 // schema_v66. Returns what it claimed rather than throwing, so a
 // cooldown refusal -- which is the ordinary outcome most hours -- reads
@@ -186,13 +188,24 @@ async function main() {
     const res = await fetchWithRetry(
       `${SUPABASE_URL}/rest/v1/schema_migrations?select=filename`, { headers: serviceHeaders });
     const rows = await jsonOrThrow(res, 'schema_migrations');
-    const drift = compareMigrations(migrationFilesOnDisk(), rows.map((r) => r.filename));
-    if (!drift.ok) {
-      console.error('\n!!! SCHEMA DRIFT -- the database is missing migrations this checkout has');
-      console.error(describe(drift));
-      console.error('');
-      failures++;
+    const disk = migrationFilesOnDisk();
+    const drift = compareMigrations(disk, rows.map((r) => r.filename),
+                                    LEDGER_FROM, readinessMap(disk));
+    // Printed whenever there is anything to say, failed only when a
+    // migration that DECLARES ITSELF READY is missing. A migration can
+    // say it is not meant to be applied yet (see check-migrations.js);
+    // those are listed every run and never red, because three days of
+    // red runs over two correctly-unapplied files is how the badge
+    // stopped meaning anything.
+    if (drift.notable) {
+      const log = drift.ok ? console.log : console.error;
+      log(drift.ok
+        ? '\n--- migration ledger: in sync, with declared deferrals'
+        : '\n!!! SCHEMA DRIFT -- the database is missing migrations this checkout has');
+      log(describe(drift));
+      log('');
     }
+    if (!drift.ok) failures++;
   } catch (e) {
     // A 404 here means schema_v87 itself has not been applied, which is
     // the one drift this cannot report any other way. Still loud, still

@@ -87,11 +87,20 @@ function stub({ agents, handler, migrations }) {
     if (url.includes('/rest/v1/schema_migrations')) {
       patches.ledgerReads++;
       if (migrations === 'down') return jsonRes(500, { message: 'boom' });
-      const { migrationFilesOnDisk, versionOf, LEDGER_FROM } = require('./check-migrations');
-      const all = migrationFilesOnDisk()
-        .filter((f) => (versionOf(f) ?? 0) >= LEDGER_FROM)
-        .map((f) => ({ filename: f }));
-      return jsonRes(200, migrations === 'drift' ? [] : all);
+      const { migrationFilesOnDisk, versionOf, LEDGER_FROM, readinessOf } =
+        require('./check-migrations');
+      const ledgerEra = migrationFilesOnDisk().filter((f) => (versionOf(f) ?? 0) >= LEDGER_FROM);
+      if (migrations === 'drift') return jsonRes(200, []);
+      // 'deferred-only': every READY migration is applied and the declared
+      // deferrals are not, which is the state the run must go green on.
+      // Without this mode the default stub applies everything, so nothing
+      // is deferred and the distinction cannot be exercised at all.
+      if (migrations === 'deferred-only') {
+        return jsonRes(200, ledgerEra
+          .filter((f) => readinessOf(f).ready)
+          .map((f) => ({ filename: f })));
+      }
+      return jsonRes(200, ledgerEra.map((f) => ({ filename: f })));
     }
     if (url.includes('/rest/v1/agent_registry') && options.method === 'PATCH') {
       patches.push({ url, body: JSON.parse(options.body) });
@@ -244,6 +253,30 @@ const AGENT = {
     assert.ok(line, 'a filtered run says nothing about the ledger -- silent removal reads as "nobody checks this"');
     assert.ok(/full hourly run/i.test(line),
       `the line does not name where the check lives: ${line}`);
+  });
+
+  // The three days this check spent red over two CORRECTLY unapplied
+  // migrations. Eighteen consecutive failures, zero agent errors, which
+  // made a genuinely broken run invisible -- the four-day v86 outage from
+  // the opposite direction, and schema_v68's rule for the third time.
+  await test('a run whose only drift is a declared deferral goes green', async () => {
+    stub({ agents: [AGENT], handler: async () => ({ ok: 1 }), migrations: 'deferred-only' });
+    const failures = await require('../agents/orchestrator').main();
+    assert.strictEqual(failures, 0,
+      'a declared deferral made the run red -- that is how the badge stopped meaning anything');
+  });
+
+  await test('and the deferral is still printed on that green run', async () => {
+    // `said` is the outer capture buffer, so measure from here rather than
+    // searching all of it -- an earlier test's output would satisfy this.
+    const from = said.length;
+    stub({ agents: [AGENT], handler: async () => ({ ok: 1 }), migrations: 'deferred-only' });
+    await require('../agents/orchestrator').main();
+    const out = said.slice(from).join('\n');
+    assert.ok(/DEFERRED \(\d+\)/.test(out),
+      'a deferral that is neither red nor printed is just a silenced alarm');
+    assert.ok(/no season exists|season/i.test(out),
+      'the deferred block is printed without the reason that justifies it');
   });
 
   // An unreachable ledger is itself drift-shaped: it is the one case a

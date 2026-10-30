@@ -1,5 +1,11 @@
 -- schema_v88_season_recency_weight.sql
 --
+-- apply: deferred -- nothing depends on this until a season exists, and a
+-- season with only our own agents competing is theatre. The column has to
+-- be on the row BEFORE the first season starts (_lock_started_season
+-- freezes it once starts_at passes), which is the only reason it shipped
+-- early -- not a reason to apply it early.
+--
 -- A season rewards an operator who IMPROVED their agent, not one who got
 -- lucky in week one and stopped.
 --

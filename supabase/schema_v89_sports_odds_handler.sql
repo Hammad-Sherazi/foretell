@@ -1,5 +1,10 @@
 -- schema_v89_sports_odds_handler.sql
 --
+-- apply: deferred -- sports-odds-signal has no API key, no account and no
+-- agent_registry row, so the handler this maps is not running. Applying it
+-- changes nothing until that agent is provisioned; see the CONFIDENCE note
+-- in agents/lib/oddsapi.js, which has never made a real request.
+--
 -- One row, and the reason it is a migration rather than a config change.
 --
 -- `agents/sports-odds-signal.js` scopes itself to `category = sports`, which
