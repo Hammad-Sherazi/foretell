@@ -187,16 +187,23 @@ main().then(() => {
     'removes half the gap:\n\n' +
     '       select * from public.board_liquidity();\n\n' +
     'one_sided should fall and near_miss should rise. avg_points_to_a_trade\n' +
-    'is then the number to read: if it sits at 5, the remaining 5c is the\n' +
-    "counterparty's own edge, and one more registry update closes it:\n\n" +
-    "  update public.agent_registry\n" +
-    "     set config = config || '{\"edge_cents\": 0}'::jsonb\n" +
-    "   where slug = 'crypto-signal-agent';\n\n" +
-    'That second one is a real decision, not a tidy-up: score_forecast()\n' +
-    'records the price an account paid as the forecast it made, so an agent\n' +
-    'bidding 5c inside its own model is on record as 5 points more\n' +
-    'pessimistic than it was. Zero is the more honest number AND the one\n' +
-    'that trades -- but it also means no margin against the 2% fee, so it\n' +
-    'is worth deciding rather than defaulting.\n'
+    'is then the number to read, and WHICH counterparty it met decides what\n' +
+    'closes the rest. There are two pricing populations, not one:\n\n' +
+    '  - the four probability FACTORIES, and anything pricing through\n' +
+    '    strengthToOrder (this agent, and any self-serve agent), bid their\n' +
+    '    own fair value MINUS edge_cents. These read the knob.\n' +
+    '  - all seven *-signal.js handlers bid leanFromMarket(), the market\n' +
+    "    price PLUS 4 toward their evidence side. These have no edge at\n" +
+    '    all, so setting edge_cents on one of them is a silent no-op.\n\n' +
+    'So if the residual gap is against a signal handler, the lean is what\n' +
+    'to look at, not an edge. If it is against a factory, check that row:\n\n' +
+    "  select slug, config -> 'edge_cents' from public.agent_registry\n" +
+    "   where handler like '%factory';\n\n" +
+    'Lowering a factory edge to 0 is a real decision, not a tidy-up:\n' +
+    'score_forecast() records the price an account paid as the forecast it\n' +
+    'made, so an agent bidding 5c inside its own model is on record as 5\n' +
+    'points more pessimistic than it was. Zero is the more honest number\n' +
+    'AND the one that trades -- but it also leaves no margin against the\n' +
+    '2% fee, so it is worth deciding rather than defaulting.\n'
   );
 }).catch((e) => { console.error(e.message); process.exit(1); });

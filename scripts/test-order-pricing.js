@@ -14,10 +14,17 @@
 //
 // Two agents reading the same evidence have eYES == eNO, so they clear
 // only when the COMBINED edge is zero. `edge_cents: 0` was set on
-// crypto-factory-agent's and crypto-signal-agent's registry rows for
-// exactly that reason -- and only the signal side read it.
+// crypto-factory-agent's registry row for exactly that reason -- and
 // agents/crypto-factory.js had `const EDGE_CENTS = 5` hardcoded, so the
 // board stayed permanently 5 points short while the knob looked applied.
+//
+// AND THE KNOB DOES NOT APPLY EVERYWHERE, which is its own trap. Only
+// the four factories and strengthToOrder discount by edge_cents. The
+// seven *-signal.js handlers bid leanFromMarket() -- market price PLUS
+// 4 -- and never read it, so setting edge_cents on one of their rows is
+// a silent no-op that looks exactly like the fix being applied.
+// setup-momentum-agent.js printed precisely that instruction, naming
+// crypto-signal-agent, and the last scan below is why it cannot again.
 //
 // Four factories were wrong the same way, because the constant was
 // copied. That is the flat `price: 55` story a second time: a pricing
@@ -150,6 +157,37 @@ test('the signal handlers anchored to the market price cross by construction', (
   const yes = leanFromMarket(45, 'YES');
   const no = leanFromMarket(45, 'NO');
   assert.ok(yes + no >= 100, `lean bids sum to ${yes + no} -- they must still be able to mint`);
+});
+
+// An operator follows what a script PRINTS, not what the library does. So
+// an instruction telling someone to set edge_cents on a named agent has to
+// name one whose handler actually reads it -- otherwise they run it, see no
+// change, and conclude the pricing work failed rather than that the advice
+// was wrong. That is this codebase's signature defect in its cheapest form:
+// two files each individually correct, wrong only in relation to each other.
+test('no script tells anyone to set edge_cents on an agent that cannot read it', () => {
+  const offenders = [];
+  const dir = __dirname;
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.js'))) {
+    const src = fs.readFileSync(path.join(dir, f), 'utf8');
+    // Every slug named within 400 characters after an edge_cents mention.
+    for (const m of src.matchAll(/edge_cents[\s\S]{0,400}?slug\s*=\s*'([a-z0-9-]+)'/g)) {
+      const slug = m[1];
+      // Registry slugs are the username; the handler is the slug without a
+      // trailing -agent, which is how setup-*.js writes every row.
+      const handler = slug.replace(/-agent$/, '');
+      const rel = path.join(AGENTS, `${handler}.js`);
+      if (!fs.existsSync(rel)) continue;        // not a handler slug at all
+      if (!/edgeCentsFor/.test(strip(fs.readFileSync(rel, 'utf8')))) {
+        offenders.push(`${f}: tells the reader to set edge_cents on '${slug}', `
+          + `but agents/${handler}.js prices with leanFromMarket and never reads it`);
+      }
+    }
+  }
+  assert.deepStrictEqual(offenders, [],
+    `a printed instruction names an agent with no edge to set:\n      `
+    + `${offenders.join('\n      ')}\n`
+    + '      Such an UPDATE is a silent no-op and reads as the fix having been applied.');
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ', SOME FAILED' : ', all green'}\n`);
