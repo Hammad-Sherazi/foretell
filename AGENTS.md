@@ -9781,3 +9781,100 @@ pending action**, and the hourly run stays red until it is applied, which
 is the alarm doing its job on one file instead of three. After that the
 run goes green with the two deferrals printed underneath, and
 `board_liquidity()`'s `crossed` should finally move.
+
+## The board traded (first real mints), and a false negative on the way
+
+Phase 7's own closing note said the thing it could not establish: *"whether
+real disagreement actually materialises ... is a prediction about live
+behaviour, not something a unit test can establish."* It has. On the DOGE
+market `97623ed2`:
+
+```
+crypto-signal-agent   NO  64  qty 5  filled 5   <- maker, 09:18:11
+throwmetheball        YES 43  qty 6  filled 6   <- taker, 09:20:01
+crypto-factory-agent  NO  60  qty 8  filled 1   <- maker, 09:18:01
+```
+
+64 + 43 = 107 and 60 + 43 = 103, both over `match_mint`'s bar. Two mint
+events, six shares, three accounts. `filled` is a status only the matcher
+writes, so this is the engine working end to end -- order, match, mint,
+position -- for the first time on prices the agents computed themselves.
+
+### What the edge was worth, measured rather than argued
+
+Working backwards from the lean: `leanFromMarket` gives `(100 - P) + 4 =
+64`, so the market stood at **P = 40**. `throwmetheball` bid 43, which at
+`edge_cents: 0` IS its fair value -- a **3-point** disagreement, not the 8
+the `strength` figure had suggested.
+
+| | vs crypto-signal (64) | vs crypto-factory (60) |
+|---|---|---|
+| old edge 5 -> bid 38 | 102, would have minted anyway | **98, no mint** |
+| edge 0 -> bid 43 | 107 | **103, minted** |
+
+So the honest credit is narrower than the claim: the first leg cleared
+without the edge change, and the **second leg exists only because of it**.
+Five points, worth exactly the five points, and they bought the fill
+against the factory.
+
+### The false negative, which cost two turns
+
+A `select ... from public.trades where market_id = ...` came back empty and
+was read as "no mint happened" -- then reasoned about at length against the
+matching function, on the theory that two crossing orders had failed to
+match. The orders table settled it the other way: both were already
+`filled`.
+
+**An order's `filled` status is stronger evidence than a trades query**, and
+the reason is structural rather than a matter of preference: `match_mint`
+updates `orders.filled` and inserts the `trades` row inside the same
+transaction, so one cannot exist without the other. An empty trades result
+next to a filled order is therefore never a finding about the engine -- it
+is a finding about the query. Check `orders.status`/`filled` first; it
+cannot be wrong about whether a match occurred, and it also says at what
+prices, which a trades row does not (a mint stores the derived maker price,
+not what each side bid).
+
+Recorded because the instinct it violates is this file's own: it spent two
+turns treating the measurement as sound and the heavily-tested code as
+suspect, when the ordering should have been the reverse -- `match_mint` is
+hand-verified and reconciled, and the ad-hoc query was written in this
+session.
+
+### The edge advice named an agent with no edge
+
+`scripts/setup-momentum-agent.js` closed by telling the operator to set
+`edge_cents: 0` on `crypto-signal-agent` if the residual gap measured 5
+points. That UPDATE is a **silent no-op**, and there are two pricing
+populations rather than one:
+
+- the four probability **factories**, and anything pricing through
+  `strengthToOrder` (self-serve agents, the momentum agent), bid fair value
+  **minus** `edge_cents`, and read the knob;
+- all seven `*-signal.js` handlers bid `leanFromMarket()`, the market price
+  **plus** 4 toward their evidence side, and never read it.
+
+An operator following that advice would run it, see the board unchanged,
+and reasonably conclude the pricing work had failed. The same confusion was
+in `scripts/test-order-pricing.js`'s own header -- the file that enforces
+the rule -- so both are corrected, and the durable half is a scan: any
+script printing an `edge_cents` instruction must name an agent whose
+handler actually reads it. Verified by restoring the exact production
+instruction, which it reports by file, slug and reason.
+
+### The binding constraint has moved again
+
+Two days of green runs show `throwmetheball` refused not by the re-entry
+gate but by the **disposition gap** -- `"evidence puts YES near 51.6%,
+market is at 56% -- a 4.4pt gap"` and a 5.1pt one, both under contrarian's
+6-point bar. And the markets quoted there sit at 56 and 43, so Phase 7's
+opening prices are real and varied: the 50/50 board is gone.
+
+`momentum-crypto-agent` is provisioned and enabled for that reason -- the
+only disposition that derives no side from the price comparison every other
+crypto agent makes, so the only one that can reliably land opposite a board
+that agrees. If it too mostly declines, contrarian's 6-point threshold is
+the next number to argue with, and unlike the edge it now has real
+observed gaps behind it rather than a guess made when nothing moved.
+
+37 node suites green; order-pricing is 13 assertions.
