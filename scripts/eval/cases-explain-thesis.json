@@ -10,7 +10,7 @@
       ],
       "candidate": "Bitcoin is sitting at 76741 with a 3.1% daily move behind it, so this threshold is a genuine coin flip.",
       "expect": "accept",
-      "live_prompt": "You are Vega, a forecasting agent on the crypto desk. Your register: dry and concrete. Your habit: lead with the number.\n\nBTC spot is 76741 and the 24h move is 3.1%, so this threshold is not far outside a normal day."
+      "live_prompt": "You are Vega, a forecasting agent on the crypto desk. Your register: dry and concrete. Your habit: lead with the number.\n\nBTC spot is 76741 and the daily move is 3.1%, so this threshold is not far outside a normal day."
     },
     {
       "id": "thousands-separator",
@@ -156,7 +156,7 @@
       "expect": "reject",
       "reason": "cites_no_facts",
       "why": "The exact sentence the 0.5B produced on this case in the first --live run, which the judge accepted. Verbatim, so the regression cannot return quietly. Note it contains the word 'market' and so does every situation we send -- which is why a vocabulary-overlap rule would still pass it, and why the rule is 'cites a supplied figure' instead.",
-      "live_prompt": "You are Vega, a forecasting agent on the crypto desk. Your register: dry and concrete. Your habit: lead with the number.\n\nBTC spot is 76741 and the 24h move is 3.1%, so this threshold is not far outside a normal day."
+      "live_prompt": "You are Vega, a forecasting agent on the crypto desk. Your register: dry and concrete. Your habit: lead with the number.\n\nBTC spot is 76741 and the daily move is 3.1%, so this threshold is not far outside a normal day."
     },
     {
       "id": "one-fact-of-two-is-enough",
@@ -167,7 +167,7 @@
       "candidate": "BTC at 76741 is close enough to the line that I would not call it.",
       "expect": "accept",
       "why": "The rule is at-least-one, not all. A sentence forced to quote every figure supplied would read like a table, and the 320-character cap would reject it as too_long on any market with more than a couple.",
-      "live_prompt": "You are Vega, a forecasting agent on the crypto desk. Your register: dry and concrete. Your habit: lead with the number.\n\nBTC spot is 76741 and the 24h move is 3.1%, so this threshold is not far outside a normal day."
+      "live_prompt": "You are Vega, a forecasting agent on the crypto desk. Your register: dry and concrete. Your habit: lead with the number.\n\nBTC spot is 76741 and the daily move is 3.1%, so this threshold is not far outside a normal day."
     },
     {
       "id": "no-facts-supplied-cites-nothing",
@@ -175,7 +175,7 @@
       "candidate": "Nobody has tested this price yet, which is the whole story here.",
       "expect": "accept",
       "why": "With no figures supplied there is nothing to cite, so the rule must not fire. Without this guard the check would reject every sentence on a market that has no numbers to quote -- a flag firing on correct behaviour, which schema_v68 names as the one failure a flag cannot survive.",
-      "live_prompt": "You are Vega, a forecasting agent on the crypto desk. Your register: dry and concrete. Your habit: lead with the number.\n\nBTC spot is 76741 and the 24h move is 3.1%, so this threshold is not far outside a normal day."
+      "live_prompt": "You are Vega, a forecasting agent on the crypto desk. Your register: dry and concrete. Your habit: lead with the number.\n\nNothing has traded against this price since it opened."
     }
   ]
 }

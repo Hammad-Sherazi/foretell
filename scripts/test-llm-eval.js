@@ -195,6 +195,40 @@ async function compareVariants(suite) {
 
   let failed = 0;
 
+  // FIXTURE COHERENCE, and the run that earned it.
+  //
+  // The first repaired --live run scored 13/17 with four ungrounded_number
+  // failures, and all four were this file's fault rather than the model's.
+  // Three situations said "the 24h move is 3.1%" while facts listed only
+  // 76741 and 3.1 -- so the 24 in "24h" was a number the model was shown,
+  // dutifully echoed, and then punished for. A fourth tested the no-facts
+  // branch while handing the model three figures, which could never pass.
+  //
+  // A case whose situation names a figure its facts omit is not measuring
+  // the model, it is measuring the fixture. So it is an error rather than a
+  // case that merely fails: a harness allowed to be incoherent reports a
+  // model problem that is not there, which is how this run nearly became an
+  // argument for spending money on a bigger model.
+  //
+  // This is also production's rule, not just the harness's -- see
+  // test-llm-guardrails.js, which enforces the same pairing over every
+  // handler that builds a `situation`.
+  for (const suite of suites) {
+    for (const c of suite.cases) {
+      if (!c.live_prompt) continue;
+      const canon = (n) => String(n).replace(/[^0-9.]/g, '').replace(/\.0+$/, '').replace(/^\./, '0.');
+      const allowed = new Set((c.facts || []).map(canon));
+      const orphans = [...new Set((c.live_prompt.match(/\d[\d,]*(?:\.\d+)?/g) || [])
+        .map(canon).filter((n) => n && !allowed.has(n)))];
+      if (orphans.length) {
+        console.error(`FIXTURE  ${c.id}: live_prompt names ${JSON.stringify(orphans)} `
+          + `but facts is ${JSON.stringify(c.facts || [])} -- the model would be shown a `
+          + `figure it is forbidden to repeat, so this case cannot measure the model`);
+        failed++;
+      }
+    }
+  }
+
   for (const suite of suites) {
     console.log(`\n=== ${suite.task} -- ${suite.cases.length} cases (${suite.file}) ===\n`);
 

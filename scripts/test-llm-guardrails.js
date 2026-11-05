@@ -443,6 +443,65 @@ function stubDown(status = 503) {
     }
   });
 
+  // EVERY LITERAL FIGURE IN A `situation` MUST BE IN THAT CALL'S `facts`.
+  //
+  // voice.js hands the model the situation prose AND the allow-list, and
+  // judgeThesisSentence throws the sentence away if it repeats a number the
+  // allow-list omits. So a handler that writes a figure into its prose and
+  // forgets to list it has built a path where the model is shown a number,
+  // quotes it because it was shown it, and has its prose silently discarded
+  // every single time -- no error anywhere, because a discarded sentence is
+  // a fallback rather than a failure.
+  //
+  // agents/sports-signal.js gets this right today: its situation says
+  // "last-5 home form" and its facts call ends with a literal 5. Nothing
+  // enforced that -- it was remembered. The eval harness proved what
+  // forgetting costs by doing it to itself: three of its own cases said
+  // "the 24h move is 3.1%" without listing 24, and the resulting
+  // ungrounded_number failures read as a model problem and nearly became an
+  // argument for spending money on a bigger model.
+  //
+  // THIS CHECK TOOK THREE ATTEMPTS and each failure is recorded in it:
+  //   1. \b-anchored digits, which cannot see the 24 in "24h" -- the exact
+  //      mistake it exists for. numbersAreGrounded has no word boundaries,
+  //      so the scan and the judge disagreed about what a number is. Fixed
+  //      by calling the judge's own numbersIn/numbersAreGrounded rather
+  //      than keeping a second copy.
+  //   2. Only the first template chunk after `situation:`, so it saw
+  //      sports-signal's chunk-one `last-5` and was blind to chunk three.
+  //      Fixed by reading the whole expression up to the sibling `facts:`.
+  // Both passed their falsification before being fixed.
+  await test('no handler shows the model a figure its facts omit', () => {
+    const offenders = [];
+    let scanned = 0;
+    const agentsDir = path.join(__dirname, '..', 'agents');
+    for (const f of fs.readdirSync(agentsDir).filter((n) => n.endsWith('.js'))) {
+      const src = fs.readFileSync(path.join(agentsDir, f), 'utf8');
+      const re = /situation:\s*([\s\S]*?)facts:\s*([\s\S]{0,300})/g;
+      let m;
+      while ((m = re.exec(src)) !== null) {
+        scanned++;
+        // Every backtick-quoted segment of the situation expression, with
+        // interpolations dropped: a `${...}` is a variable whose value
+        // reaches facts through the same expression, so its source text
+        // says nothing about what the model will be shown.
+        const prose = (m[1].match(/`[^`]*`/g) || []).join(' ').replace(/\$\{[^}]*\}/g, ' ');
+        const factsCall = m[2];
+        if (!llm.numbersAreGrounded(prose, llm.numbersIn(factsCall))) {
+          const allowed = new Set(llm.numbersIn(factsCall));
+          const missing = [...new Set(llm.numbersIn(prose))].filter((n) => !allowed.has(n));
+          offenders.push(`${f}: situation prose names ${JSON.stringify(missing)}, but the `
+            + `facts call beside it does not list them -- every sentence quoting one `
+            + `is discarded`);
+        }
+      }
+    }
+    assert.ok(scanned > 0, 'the scan matched no situation at all -- it is testing nothing');
+    assert.deepStrictEqual(offenders, [],
+      `a figure shown to the model is missing from its allow-list:\n      `
+      + `${offenders.join('\n      ')}\n`);
+  });
+
   await test('every reject_reason the code emits is allowed by the constraint', () => {
     const allowed = listFromCheck('reject_reason');
     // Two shapes, because the five sentence rules were extracted out of

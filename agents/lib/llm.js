@@ -426,10 +426,20 @@ function extractJson(text) {
 // numbers the code supplied. Anything else, and the text is discarded for
 // the hand-written version. Comparison is on the digits alone, so "76,741"
 // and "76741" match, and "$1.2M" does not sneak past as "1.2".
+// Every number judgeThesisSentence would see in a string. Exported because
+// a second copy of this regex is a second definition of what a number is,
+// and the two drift: the first version of the handler scan in
+// test-llm-guardrails.js used \\b-anchored digits and therefore could not
+// see the 24 in "24h" -- which is the exact mistake it was written to catch,
+// since THIS regex has no word boundaries and rejects a sentence for it.
+function numbersIn(text) {
+  return String(text).match(/\d[\d,]*(?:\.\d+)?/g) || [];
+}
+
 function numbersAreGrounded(text, allowed) {
   const canon = (n) => String(n).replace(/[^0-9.]/g, '').replace(/\.0+$/, '').replace(/^\./, '0.');
   const ok = new Set(allowed.map(canon).filter(Boolean));
-  const found = String(text).match(/\d[\d,]*(?:\.\d+)?/g) || [];
+  const found = numbersIn(text);
   return found.every((raw) => ok.has(canon(raw)));
 }
 
@@ -698,7 +708,7 @@ module.exports = {
   available, ask, askDetailed, report, drain,
   explainThesis, classify, extractField, selectFrom,
   beginAgent, spendCeiling,
-  extractJson, numbersAreGrounded, citesAFact, judgeThesisSentence,
+  extractJson, numbersIn, numbersAreGrounded, citesAFact, judgeThesisSentence,
   CONFIG, TASK_TOKENS, RETRYABLE_STATUS,
   EXPLAIN_MAX_CHARS, CHARS_PER_TOKEN_PESSIMISTIC,
 };
