@@ -144,8 +144,16 @@ async function compareVariants(suite) {
 
     for (const c of suite.cases) {
       const facts = c.facts || [];
-      // The variant's own instruction, with the same facts the code supplies.
-      const full = `Explain this market in the voice of a forecasting desk.\n\n`
+      // The case's OWN situation, so a variant is scored on production's
+      // question rather than on a generic one. This line used to read
+      // `Explain this market in the voice of a forecasting desk.` with no
+      // market in it, which is why the first --live run compared four
+      // phrasings over a question that had no content: every number it
+      // printed was noise, and `current` scoring 6/14 against the live
+      // pass's 14/14 on the same cases was the symptom nobody read.
+      const asked = c.live_prompt
+        || `Write one sentence a forecasting agent would publish about this market.`;
+      const full = `${asked}\n\n`
         + v.instruction.replace('{facts}', facts.join(', '));
       const r = await llm.askDetailed(full, {
         maxTokens: llm.TASK_TOKENS.explain_thesis,

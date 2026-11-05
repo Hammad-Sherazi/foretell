@@ -455,6 +455,49 @@ const CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 // is something to fix. Every string here must also be in
 // model_calls.reject_reason's CHECK constraint, which
 // scripts/test-llm-guardrails.js compares in both directions.
+// THE RULE THAT numbersAreGrounded CANNOT ENFORCE, and the production
+// failure that found it.
+//
+// `[].every(...)` is `true`, so a sentence containing NO DIGITS is
+// vacuously grounded. The first --live eval run scored 14/14 (100%) on
+// fourteen crypto-threshold cases while the model wrote, on every one of
+// them, generic filler of the shape:
+//
+//   "The global market for renewable energy sources is expected to grow
+//    significantly in the coming years"
+//
+// Not one figure, not one word about the market, and all five rules
+// satisfied -- so it would have shipped in front of the real derivation
+// under the agent's own byline. The instrument built to decide whether to
+// spend money on a bigger model was reporting a perfect score on text that
+// explained nothing. That is this codebase's vacuous pass, in the one file
+// whose whole job is not to be fooled.
+//
+// WHY "CITES A FACT" RATHER THAN A RELEVANCE HEURISTIC. The obvious fix is
+// vocabulary overlap with the situation -- and it fails on this exact
+// output, because the filler contains the word "market" and so does every
+// situation we send. Any overlap rule then needs a maintained stoplist of
+// the domain-generic words the persona prompt always carries, and a list
+// like that rots quietly. Requiring a supplied figure needs no list and
+// cannot be fooled by framing vocabulary.
+//
+// It is also the task's own terms rather than an extra bar: explainThesis
+// instructs "use only these figures", so a sentence using none of them has
+// not done the job. `facts` is passed explicitly so that FORGETTING one
+// fails closed (the grounding check throws the sentence away); this is the
+// same discipline from the other side -- listing figures and using none of
+// them fails closed too.
+//
+// Skipped when no facts were supplied: there is then nothing to cite, and a
+// rule that fires on an empty list would reject every sentence on a market
+// with no figures to quote.
+function citesAFact(text, facts = []) {
+  if (!facts.length) return true;
+  const canon = (n) => String(n).replace(/[^0-9.]/g, '').replace(/\.0+$/, '').replace(/^\./, '0.');
+  const found = new Set((String(text).match(/\d[\d,]*(?:\.\d+)?/g) || []).map(canon));
+  return facts.map(canon).filter(Boolean).some((f) => found.has(f));
+}
+
 function judgeThesisSentence(raw, facts = [], maxChars = 320) {
   const text = String(raw ?? '').trim().replace(/^["']|["']$/g, '');
   const no = (reject_reason) => ({ accepted: false, reject_reason, text });
@@ -463,7 +506,13 @@ function judgeThesisSentence(raw, facts = [], maxChars = 320) {
   if (text.length > maxChars) return no('too_long');
   if (CONTROL_CHARS.test(text)) return no('control_chars');
   if (/https?:\/\//i.test(text)) return no('contained_url');
+  // Grounding stays AHEAD of the citation rule. A sentence that invents a
+  // figure AND quotes none of the real ones is both, and the invented
+  // figure is the more serious finding -- it is the failure the whole
+  // boundary exists to prevent, where this one is merely uninformative
+  // prose. Cheapest-first still holds for the four rules above it.
   if (!numbersAreGrounded(text, facts)) return no('ungrounded_number');
+  if (!citesAFact(text, facts)) return no('cites_no_facts');
 
   return { accepted: true, reject_reason: null, text };
 }
@@ -649,7 +698,7 @@ module.exports = {
   available, ask, askDetailed, report, drain,
   explainThesis, classify, extractField, selectFrom,
   beginAgent, spendCeiling,
-  extractJson, numbersAreGrounded, judgeThesisSentence,
+  extractJson, numbersAreGrounded, citesAFact, judgeThesisSentence,
   CONFIG, TASK_TOKENS, RETRYABLE_STATUS,
   EXPLAIN_MAX_CHARS, CHARS_PER_TOKEN_PESSIMISTIC,
 };
