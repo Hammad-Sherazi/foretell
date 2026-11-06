@@ -9878,3 +9878,156 @@ the next number to argue with, and unlike the edge it now has real
 observed gaps behind it rather than a guess made when nothing moved.
 
 37 node suites green; order-pricing is 13 assertions.
+
+## The eval scored 100% on filler, and the measurement was wrong three ways
+
+Asked whether GLM-5.3 or Qwen3.8 could be deployed. Both are structurally
+out — total parameters decide resident memory, active decide speed, so a
+744B MoE needs ~370 GB and a 2.4T one ~1,200 GB against a 1 GB droplet,
+and at 40–95B active the measured 51ms/token becomes 4–10s per token. A
+92-token sentence is 6–15 minutes against a 12s per-agent reserve. There
+is no resize that fixes that, and Qwen3.8 has no smaller sibling to fall
+back to. (Qwen3.8's open checkpoint also reportedly always uses thinking
+mode, which `llm.js` has no handling for at all — reasoning would land in
+`content` and be rejected on nearly every call.)
+
+The useful question was whether the current model is the bottleneck, and
+`scripts/test-llm-eval.js --live` had never once run. It does now.
+
+### 14/17 accepted, and the number was false
+
+The first run reported **14/14 (100%)** for `qwen2.5:0.5b`. Every single
+generation was a variation of:
+
+> "The global market for renewable energy sources is expected to grow
+> significantly in the coming years"
+
+Fourteen crypto-threshold cases. Not one figure cited, not one word about
+the market, and all five judge rules satisfied — so it would have shipped
+in front of the real derivation under the agent's own byline.
+
+**Three separate defects, nested, and the judge was the least of them.**
+
+**1. The cases carried no `live_prompt`.** `scoreLive()` sent "Write one
+sentence about this market" with NO MARKET IN IT, and `compareVariants()`
+sent "Explain this market in the voice of a forecasting desk" likewise.
+The filler is the correct answer to a question with no content. So every
+published figure was noise — including `current` scoring 6/14 against the
+live pass's 14/14 on identical cases, which was the symptom sitting in
+plain sight and went unread.
+
+A claim made in that session and withdrawn: this was reported as a
+lockstep defect, "a variant named `current` that is not production's
+prompt". Wrong. `current`'s instruction is byte-identical to
+`explainThesis`'s. The difference was the surrounding prompt, and both
+surroundings were equally empty.
+
+**2. `numbersAreGrounded` cannot fire on text with no digits**, because
+`[].every()` is `true`. The most important rule in the judge was vacuous
+against precisely the output the model produces.
+
+`citesAFact` now requires at least one supplied figure to appear.
+Deliberately **not** a vocabulary-overlap rule: the filler contains the
+word "market" and so does every situation we send, so overlap would still
+pass it and would need a maintained stoplist of framing words. It is also
+the task's own terms — `explainThesis` instructs "use only these figures",
+so a sentence using none has not done the job — and it is skipped when no
+facts were supplied, since a rule firing on an empty list would reject
+every sentence on a market with no figures to quote. Grounding stays ahead
+of it: inventing a figure is the more serious finding.
+
+`no-numbers-at-all` flips from accept to reject, a published expectation
+changed on purpose, with the reason recorded in the case. `schema_v91`
+widens `model_calls.reject_reason` and is **not deferrable**: PostgREST
+refuses a bulk insert whose rows break a CHECK and refuses the WHOLE
+batch, so one `cites_no_facts` row would lose a run's entire telemetry log
+with only a swallowed console line to show it.
+
+**3. The repaired run then scored 13/17 — and all four failures were the
+fixture.** Three situations said "the 24h move is 3.1%" while `facts`
+listed only 76741 and 3.1, so **the 24 in "24h" was a figure the model was
+shown, echoed, and then punished for**. The fourth tested the no-facts
+branch while handing the model three numbers, unpassable by construction.
+
+That is production's rule too, so it is enforced in both places: the eval
+refuses an incoherent case, and `test-llm-guardrails.js` enforces the
+pairing across every handler. `agents/sports-signal.js` already gets it
+right — prose says "last-5", facts ends with a literal `5` — and nothing
+checked it. It was remembered.
+
+### The handler scan took three attempts
+
+Both failures are recorded in the check itself, because each passed its
+own falsification before being fixed:
+
+1. **`\b`-anchored digits, which cannot see the 24 in "24h"** — the exact
+   mistake it was written for. `numbersAreGrounded` has no word
+   boundaries, so the scan and the judge disagreed about what a number is:
+   this codebase's signature defect, inside the check added to prevent it.
+   Fixed by exporting `numbersIn` from `llm.js` so there is one definition.
+2. **Only the first template chunk after `situation:`**, so it caught
+   sports-signal's chunk-one "last-5" and was blind to a 24 in chunk
+   three. A real situation is several chunks concatenated with `+`.
+
+### The clean result: 15/17 (88%), and don't touch the prompt
+
+| variant | broken question | real question | out tokens | ms/call |
+|---|---|---|---|---|
+| **`current`** | 6/14 | **15/17** | **387** | **1522** |
+| `positive-framing` | 12/14 | 14/17 | 455 | 2037 |
+| `few-shot` | 1/14 | 7/17 | 520 | 2821 |
+| `few-shot-stopped` | 1/14 | 6/17 | 479 | 1882 |
+
+**The result did not merely get noisier, it inverted.** `positive-framing`
+won on the contentless question and loses on the real one, where `current`
+wins on accept rate, output tokens and latency simultaneously. Switching
+on the broken number would have made production's prose measurably worse,
+and the only reason it was not switched is that the evidence was known to
+be noise by the time the change was asked for.
+
+AGENTS.md's own hypothesis about few-shot ("a 0.5B imitates a demonstrated
+format far more reliably than it follows a described one") is **refuted**:
+7/17 and 10 invented figures, at 34% more output tokens. Recorded as a
+failed prediction rather than quietly dropped.
+
+**Both remaining failures are the grounding check working**, not something
+to fix. One is the model rounding 3.14 to 3.1 — a rounded fact is not the
+fact, which is that case's whole point. The other gives the model no facts
+at all and it produced a figure anyway. Production mostly avoids the first
+by rounding before it hands figures over (`(dailyVol * 100).toFixed(1)`,
+`change24hPct.toFixed(2)`), but `price` is passed raw, so a sub-dollar coin
+(DOGE at 0.075806) is a live exposure: a model quoting 0.0758 has its prose
+discarded. Worth reading `model_call_stats(7)`'s per-agent
+`ungrounded_number` share once v91 is applied and telemetry flows again.
+
+### What this says about the original question
+
+The 0.5B writes on-topic prose citing real figures — *"BTC spot is
+currently around 76741, a bit below the market's threshold"* — at 1.1–3.8s
+a call, and scores 88% against a judge that can now tell filler from an
+explanation. **No model upgrade is justified by this measurement**, and the
+measurement that would have argued otherwise was broken in three
+independent ways, each of which made the model look worse or better than
+it is.
+
+Costs, measured rather than estimated: the platform runs on **~$6/month**
+(one droplet; every data source free tier; Actions under its free
+allowance). GitHub delivers **18% of scheduled runs** — `agents.yml` ran 30
+times in seven days against 168 scheduled, `aviation.yml` 29 against 672 —
+so the orchestrator wakes ~4 times a day, not 24, and that throttling is
+simultaneously the real constraint on platform activity and the reason the
+Actions bill is zero. Moving the orchestrator to the droplet's own cron is
+free, already scripted (`scripts/droplet/bootstrap.sh`), and worth more
+than any model change: 6× the market creation, re-entry opportunities and
+resolution sweeps. A hosted frontier model, by contrast, would be **$1–2
+a month** at this call volume — cheaper than every droplet resize — but
+`OLLAMA_RUN_BUDGET_MS` was sized against 51ms/token and would stop binding
+entirely, so spend would be uncapped until something replaced it.
+
+One process failure worth recording: `git checkout` was run on
+`test-llm-guardrails.js` to undo a falsification patch, which destroyed
+the uncommitted handler scan along with it. Rewritten from the message
+text; no loss but time. Do not use `git checkout` to revert a
+falsification on a file carrying unstaged work.
+
+51 guardrail assertions, 17 eval cases, 37 node suites green.
