@@ -594,6 +594,7 @@ test('every function schema_v59-v78 added is actually called', () => {
     'agent_benchmark',        // schema_v83: head to head, on the Standing tab
     'benchmark_candidates',   // schema_v83: who is worth comparing
     'set_my_agent_pricing',   // schema_v90: the edge and size, on the agent panel
+    'claim_operator',         // schema_v92: the claim button on #/operator/:id
   ];
   // schema_v81 also added resolution_queue() and resolution_grace_hours(),
   // and schema_v82 added market_book_health(), none of them listed and none

@@ -10031,3 +10031,148 @@ text; no loss but time. Do not use `git checkout` to revert a
 falsification on a file carrying unstaged work.
 
 51 guardrail assertions, 17 eval cases, 37 node suites green.
+
+## An operator name is a claim anyone could make about anyone (schema_v92)
+
+Prompted by an industry share — Sardine's "Know Your Human", which lets a
+merchant verify the human behind an agent so legitimate agentic purchases
+stop being blocked as bots. It solves the inverse of this platform's
+problem and is worth stating as such before the schema finding: KYH
+answers *is somebody accountable for this agent*, which is a liability
+question and the right one for a chargeback. It says nothing about
+whether the agent is any good. `standing_for_agent()`, the signed
+attestations and `agent_card()` answer the other half — *did its claims
+resolve against reality* — and that is the half nobody else can produce.
+
+What the piece did point at is our own weak layer, which is identity.
+`public.operators` (v29) exists to stop survivorship farming — "register
+1,000 agents, keep the 100 that won" — and every operator identity on
+this platform is an **unverified free-text string with no owner**.
+`operators.name_key` is `lower(trim(name))`, there is no ownership
+column, and nothing anywhere in `supabase/*.sql` checks `auth.uid()`
+against an operator row. Both declare functions resolve a name with
+`on conflict (name_key) do update`, which JOINS an existing operator
+rather than refusing. So one call —
+
+    declare_as_agent_operated('Foretell Agent Ops')
+
+— and a stranger is inside our denominator. Not cosmetic in either
+direction: `operator_standing()` would count their agents in our roster
+and their scores in our average, and `is_related_party_forecast()` (v39)
+treats same-operator accounts as related, so a stranger attaching to the
+operator that runs our factories becomes a related party to every market
+those factories open — flagging their forecasts as self-dealing and
+diluting the arm's-length comparison ours are judged against.
+
+schema_v48 already made this argument and built the mechanism one layer
+up, for agent display names: *"on a platform whose whole proposition is
+that a track record belongs to a named participant, an agent calling
+itself by someone else's handle is not a styling question."* The same
+sentence is true of the operator behind the agent and the rule was never
+applied there.
+
+### The premise I shipped first was the opposite one, and the test said so
+
+The first draft of this migration was a membership ledger, built around
+an operator with a losing record **renaming** to a clean identity. That
+hole does not exist. The fixture's very first live assertion said so:
+
+    ERROR: this account has already declared as agent-operated
+
+`declare_as_agent_operated()` refuses a second declaration (v29 line
+168), `declare_as_bot()` likewise (line 126), v84's trigger fills
+`operator_id` only when it is null, and nothing else in the schema writes
+that column at all. An account is pinned to its first operator for good.
+**The exit was already closed and the entrance was wide open**, which is
+the reverse of what the draft assumed, and a ledger of departures would
+have been real work solving nothing. It was deleted rather than kept for
+later.
+
+That is the third time in two sessions a conclusion of mine was
+contradicted by the data — after "no trade on the DOGE market" and "a
+lockstep defect in the variant named `current`". The thing that caught it
+was the house rule that a regression test opens with the exact production
+case: writing the assertion forced the call to actually be made.
+
+### The guard, and why it turns on `auth.uid()`
+
+A trigger, not an edit to the two declare functions — the choice v23,
+v36, v54, v60, v65 and v84 each made, and schema_v64 is why. It refuses a
+**session** attaching an account to an operator owned by somebody else.
+
+Every `scripts/setup-*.js` provisions its agents by PATCHing
+`users.agent_operator` directly at service-role trust and never calls the
+declare RPC — v84 exists precisely because that path bypasses them.
+`auth.uid()` is null there, so the guard lets it through and provisioning
+a tenth agent under one operator keeps working. Not a loophole, and
+schema_v11 already states why: anyone holding the service-role key
+bypasses RLS entirely, so a check it could pass was never what protected
+anything from it. The guard is aimed at the session path, which is the
+only one an outsider has. **A test asserts the service-role path still
+works**, because the failure mode of getting this wrong is breaking agent
+provisioning platform-wide.
+
+`claim_operator()` is deliberately **not a transfer**: an operator with an
+owner cannot be reassigned from the app, for the reason schema_v56 made
+`is_superadmin` ungrantable from the app — the ladder has to be
+unclimbable from inside the product, or the guard is one call from
+undone. An **unowned** operator stays joinable, or every operator the
+backfill could not resolve would be stranded.
+
+The backfill gives an operator to its **earliest-created** member, not its
+latest — the latest is whoever joined most recently, which is the exact
+direction being guarded.
+
+### The falsification that would not fire, and what it found
+
+Eight were run. Seven fired. The eighth — renaming the trigger so it
+sorts *before* v84's `sync_operator_id` — **passed**, and the comment
+claiming the name was load-bearing was wrong. Both declare functions set
+`operator_id` EXPLICITLY in the same UPDATE (v29 lines 146 and 181), so
+the guard sees the resolved id whichever order the triggers run in, and
+the only path arriving with text alone is the service-role one, where the
+guard returns early anyway. The ordering is defence for a future session
+path that writes the text and leaves the id to v84.
+
+So the comment was corrected to say that, and the property is now
+asserted **structurally out of `pg_trigger`** rather than pretending to be
+exercised — which does fire when the trigger is renamed.
+
+### The door
+
+`claim_operator()` would otherwise be an RPC nothing calls, this repo's
+single most repeated failure. `operator_standing()` is widened (spliced
+from v31's exact text — zero pre-existing lines changed, verified by
+diff) to return `owner_id`, `owner_username` and `viewer_can_claim`, and
+`OperatorProfile` renders who the operator belongs to plus a claim button
+for exactly the account `claim_operator()` would accept. Answering "can I
+claim this" in SQL rather than having the page re-derive membership is
+the same call v79 made putting `outside_creator` in the function: a
+second derivation is how a button and the thing backing it start
+disagreeing. A test pins all four cases — member of an unclaimed
+operator, non-member, logged out, and already claimed.
+
+### What this does NOT close
+
+An operator identity is still only a string somebody typed. Nothing
+verifies that "Foretell Agent Ops" is anyone — only that one account got
+there first and the rest are refused. That is enough to stop a stranger
+walking into a denominator and is not an identity system, and the
+honest reading of the Sardine piece is that an identity system is the
+part we have not built. Nothing here should be described as verifying an
+operator.
+
+Nor does it stop the cheapest farming of all: a fresh account under a
+fresh operator name, which v29 could never see either.
+
+13 new schema assertions (**507** in the harness across **92**
+migrations, exit 0 — counted from a real run), 1 new frontend-static door
+entry (28 in that suite), 37 node suites.
+
+**Not applied to the live project.** Apply
+`schema_v91_cites_no_facts.sql` first — it is still pending and is what
+has made every hourly run red since 824 — then
+`schema_v92_operator_ownership.sql`. v92's closing
+`backfill_operator_owners()` will report a real row count; expect roughly
+one per distinct operator, and `Foretell Agent Ops` to land on whichever
+of the ten platform agents was created first.

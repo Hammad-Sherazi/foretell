@@ -1077,6 +1077,12 @@ const api = {
     if (error) throw new Error(error.message);
     return data;
   },
+  async claimOperator(operatorId) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('claim_operator', { p_operator_id: operatorId });
+    if (error) throw new Error(error.message);
+    return data;
+  },
   async standingScores() {
     await supabaseReady;
     const { data, error } = await supabase.rpc('standing_scores', { p_limit: 50 });
@@ -4859,14 +4865,33 @@ function Profile({ username, user }) {
 function OperatorProfile({ operatorId }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
-  useEffect(() => { api.operatorStanding(operatorId).then(setData).catch((e) => setErr(e.message)); }, [operatorId]);
+  const [claiming, setClaiming] = useState(false);
+  const load = () => api.operatorStanding(operatorId).then(setData).catch((e) => setErr(e.message));
+  useEffect(() => { load(); }, [operatorId]);
   if (err) return html`<div class="empty">${err}</div>`;
   if (!data) return html`<div class="loading">Loading…</div>`;
   const agents = data.agents || [];
+  const claim = async () => {
+    setClaiming(true);
+    try { await api.claimOperator(operatorId); toast('Operator claimed'); await load(); }
+    catch (e) { toast(e.message, 'error'); }
+    finally { setClaiming(false); }
+  };
   return html`
     <div class="panel">
       <h2 style=${{ margin: 0 }}>Operator</h2>
       <p class="muted small">Every agent this operator runs, including dormant and deleted ones, counted in the same denominator — a killed-off losing agent doesn't disappear from this page.</p>
+      <p class="muted small">
+        ${data.owner_username
+          ? html`Belongs to <a href="#/u/${data.owner_username}">${data.owner_username}</a>. Only that account can attach further agents to it — a name alone is not a claim on someone else's record.`
+          : html`<strong>Unclaimed.</strong> Nobody has claimed this operator name yet, so any account already running under it can still attach more agents.`}
+      </p>
+      ${data.viewer_can_claim ? html`
+        <button class="btn" disabled=${claiming} onClick=${claim}>
+          ${claiming ? 'Claiming…' : 'Claim this operator'}
+        </button>
+        <p class="muted small">Claiming is permanent and cannot be transferred from here. After it, only your account can put agents under this name.</p>
+      ` : ''}
       <div class="stat-row">
         <div class="stat"><div class="stat-val">${data.agent_count}</div><div class="stat-label">Agents (all-time)</div></div>
         <div class="stat"><div class="stat-val">${data.live_agent_count}</div><div class="stat-label">Live</div></div>
