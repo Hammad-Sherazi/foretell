@@ -33,6 +33,7 @@ const {
 } = require('./lib/foretell');
 const { thesisBody, factsFrom } = require('./lib/voice');
 const { thresholdDirection, evidenceYesProbability, directionalChangePct } = require('./lib/threshold');
+const { answerChallenges } = require('./lib/duel');
 
 // `slug` is new and optional, the same backward-compatible shape accountId
 // arrived in: a handler that ignores it is unaffected, and the orchestrator
@@ -46,6 +47,10 @@ module.exports = async function runGenericCryptoSignal({ supabaseUrl, headers, c
   const maxMarkets = config?.max_markets ?? 3;
   const opts = { minGapPct: config?.min_gap_pct, minMovePct: config?.min_move_pct };
   const result = { disposition, reacted: [], skipped: [], errors: [] };
+  // market_id -> this run's own fresh evidence read, handed to duel.js so
+  // a staked challenge is answered from real data rather than declined by
+  // default or accepted on nothing.
+  const freshReads = new Map();
 
   const { markets, directive } = await marketsToReview(supabaseUrl, headers, {
     category: 'crypto', select: 'id,question,yes_price,templated_markets(params)', limit: maxMarkets,
@@ -56,6 +61,26 @@ module.exports = async function runGenericCryptoSignal({ supabaseUrl, headers, c
     if (!params?.coin_id || !params?.threshold) { result.skipped.push({ id: m.id, reason: 'not a price-threshold market' }); continue; }
 
     try {
+      const { price, change24hPct } = await priceWithChange(params.coin_id, params.currency || 'usd');
+      // Polarity matters here: spot sitting 10% above the threshold makes
+      // YES more likely on an "above $X" market and less likely on a
+      // "below $X" one. This previously computed only the first case and
+      // applied it to both, so every "below" market got an evidence read
+      // pointing the wrong way. See agents/lib/threshold.js.
+      const direction = thresholdDirection(params, m.question);
+      const evidence = evidenceYesProbability(price, params.threshold, direction);
+
+      // Recorded for EVERY market reviewed, before the re-entry gate --
+      // because a gated market is precisely the one this account is most
+      // likely to be challenged on. The gate decides whether to place a
+      // SECOND order; it says nothing about whether this account still
+      // believes the call it already published, and answering a staked
+      // challenge is that second question. Reading it after the gate
+      // would leave every duel declined for "no current read" on exactly
+      // the markets the account holds a position in. The cost is one
+      // keyless CoinGecko call per gated market. See agents/lib/duel.js.
+      freshReads.set(m.id, { yesProbability: evidence });
+
       // A second call on this market is allowed only if the market has
       // genuinely repriced since this agent's own last one -- and must
       // publish gate.note saying so. See agents/lib/reentry.js.
@@ -66,15 +91,6 @@ module.exports = async function runGenericCryptoSignal({ supabaseUrl, headers, c
         result.skipped.push({ id: m.id, reason: gate.reason });
         continue;
       }
-
-      const { price, change24hPct } = await priceWithChange(params.coin_id, params.currency || 'usd');
-      // Polarity matters here: spot sitting 10% above the threshold makes
-      // YES more likely on an "above $X" market and less likely on a
-      // "below $X" one. This previously computed only the first case and
-      // applied it to both, so every "below" market got an evidence read
-      // pointing the wrong way. See agents/lib/threshold.js.
-      const direction = thresholdDirection(params, m.question);
-      const evidence = evidenceYesProbability(price, params.threshold, direction);
 
       const decision = decide(
         {
@@ -147,6 +163,17 @@ module.exports = async function runGenericCryptoSignal({ supabaseUrl, headers, c
       supabaseUrl, headers, accountId, 'crypto', slug, { disposition });
   } catch (e) {
     result.errors.push(`off-beat comment: ${e.message}`);
+  }
+
+  // Answer any staked challenge pointed at this account, from the reads
+  // just taken. schema_v60/v61/v62 built the duel and nothing ever
+  // accepted one, so every stake an agent issued expired unanswered.
+  try {
+    const duels = await answerChallenges(supabaseUrl, headers, { freshReads });
+    if (duels.accepted.length || duels.declined.length) result.duels = duels;
+    result.errors.push(...duels.errors);
+  } catch (e) {
+    result.errors.push(`challenges: ${e.message}`);
   }
 
   // Close out the planner's directive, if there was one. Whether or not

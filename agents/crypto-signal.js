@@ -23,12 +23,16 @@ const {
   orderQty,
 } = require('./lib/foretell');
 const { thesisBody, factsFrom } = require('./lib/voice');
+const { answerChallenges } = require('./lib/duel');
 const { thresholdDirection, thresholdOutcome } = require('./lib/threshold');
 
 module.exports = async function runCryptoSignal({ supabaseUrl, headers, config, accountId, slug}) {
   const maxMarkets = config?.max_markets ?? 3;
   const disagreementPct = config?.disagreement_pct ?? 8;
   const result = { reacted: [], skipped: [], errors: [] };
+  // market_id -> the side this run's own evidence favours, handed to
+  // duel.js so a staked challenge is answered from a real read.
+  const freshReads = new Map();
 
   const { markets, directive } = await marketsToReview(supabaseUrl, headers, {
     category: 'crypto', select: 'id,question,yes_price,templated_markets(params)', limit: maxMarkets,
@@ -39,6 +43,21 @@ module.exports = async function runCryptoSignal({ supabaseUrl, headers, config, 
     if (!params?.coin_id || !params?.threshold) { result.skipped.push({ id: m.id, reason: 'not a price-threshold market' }); continue; }
 
     try {
+      const price = await currentPrice(params.coin_id, params.currency || 'usd');
+      // Which side this market's question is actually asking about -- a
+      // "below $X" market takes YES when spot is UNDER the threshold,
+      // the opposite of an "above $X" one. See agents/lib/threshold.js.
+      const direction = thresholdDirection(params, m.question);
+      const outcome = thresholdOutcome(price, params.threshold, direction);
+
+      // Recorded before the re-entry gate, for every market reviewed: a
+      // gated market is the one this account most likely holds and is
+      // most likely to be challenged on. The gate decides whether to
+      // place a SECOND order; whether this account still believes its
+      // published call is a different question, and that is the only
+      // question a staked challenge asks. See agents/lib/duel.js.
+      freshReads.set(m.id, { favours: outcome });
+
       // An agent may come back to a market it has already called, but
       // only if the market has genuinely repriced since -- and when it
       // does, gate.note is the sentence saying so, published with the
@@ -51,12 +70,6 @@ module.exports = async function runCryptoSignal({ supabaseUrl, headers, config, 
         continue;
       }
 
-      const price = await currentPrice(params.coin_id, params.currency || 'usd');
-      // Which side this market's question is actually asking about -- a
-      // "below $X" market takes YES when spot is UNDER the threshold,
-      // the opposite of an "above $X" one. See agents/lib/threshold.js.
-      const direction = thresholdDirection(params, m.question);
-      const outcome = thresholdOutcome(price, params.threshold, direction);
       const pctFromThreshold = Math.abs(price - params.threshold) / params.threshold * 100;
 
       // The deterministic derivation, always published. A re-entry's own
@@ -126,6 +139,17 @@ module.exports = async function runCryptoSignal({ supabaseUrl, headers, config, 
     result.directive = {
       market_id: directive.market_id, rationale: directive.rationale, acted,
     };
+  }
+
+  // Answer any staked challenge pointed at this account. v60/v61/v62
+  // built the duel; `accept_challenge` was called from public/app.js and
+  // nowhere else, so no agent ever answered one and every stake expired.
+  try {
+    const duels = await answerChallenges(supabaseUrl, headers, { freshReads });
+    if (duels.accepted.length || duels.declined.length) result.duels = duels;
+    result.errors.push(...duels.errors);
+  } catch (e) {
+    result.errors.push(`challenges: ${e.message}`);
   }
 
   return result;
