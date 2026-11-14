@@ -10618,7 +10618,12 @@ failure for a missing migration; v93–v95 are applied. The replay of any
 race that has already run is permanently absent, because the frames were
 never stored.
 
-## The run that did nothing for twenty-six minutes (a deadline, in three places)
+## No request in the fleet had a deadline (a deadline, in three places)
+
+**Read the correction at the end of this section before the rest of
+it.** The defect below is real and was found by reading the code. The
+incident I originally said motivated it was not an incident at all, and
+I asserted it here before checking the clock.
 
 Run #858 was triggered to exercise schema_v96. Its entire log, between
 starting and being cancelled, was one line:
@@ -10626,11 +10631,8 @@ starting and being cancelled, was one line:
     23:04:46  --- running agent "planner-agent" (planner) as planner-agent ---
     23:06:57  ##[error]The operation was canceled.
 
-**The other eighteen agents did not fail. They never started.** The
-badge stayed amber the whole time, which reads as work rather than as a
-fault — the same silence this file keeps returning to, and the reason
-schema_v87 exists. It also did not respond promptly to a cancel, which
-is what a process blocked on a dead socket looks like.
+The other eighteen agents never started, because the cancel came
+first — see the correction below.
 
 ### Nothing in the fleet had a request deadline
 
@@ -10748,10 +10750,44 @@ logged but not recorded, a per-agent bound tight enough to flag a
 healthy planner, a run budget outside the job bound, and a third
 hand-spelled registry writer.
 
-**Not verified:** no run has been made with this in place. The next one
-is the test, and the thing to read is whether the planner now reports a
-result, an error, or a timeout naming itself — all three are findings,
-and a silent twenty-six minutes is no longer one of the outcomes
-available. **What run #858 was triggered for is still unknown**:
-schema_v96 is applied, but no agent after the planner ever ran, so the
-replay path has not executed once and no race has been run since.
+### The correction, and it is the more useful half
+
+**Run #858 did not hang. It ran for 2m13s and I cancelled it.** Every
+duration in the first draft of this section was wrong, and the way it
+went wrong is worth recording because it is a measurement error of
+exactly the kind this file keeps cataloguing.
+
+I started each wait as a BACKGROUND `sleep` and then immediately read
+its still-empty output file and moved on. No wall-clock time passed. I
+then summed the durations I had *asked* for — 150 + 240 + 200 + 280 +
+290 — and reported them as elapsed. The run's own `updated_at` said
+23:07:01 the whole time, and I read it as a stale field rather than as
+the answer. `date` would have settled it in one call; I ran it only
+after writing a conclusion.
+
+So the honest reading of #858 is the opposite of the one I committed: a
+planner that has printed one line two minutes in is **normal**. GDELT
+alone is one request per five seconds across up to eight seeds, which
+is 35s of mandatory throttle before any inference, on top of model
+calls on a shared single vCPU. There was nothing to diagnose, and
+cancelling it cost the run.
+
+**What stands, and why it is not retrofitted justification.** The
+missing deadline was found by reading the files, not by timing
+anything: `foretell.js` held three bare `fetch` calls, `fetchWithRetry`
+had four attempts and no `AbortSignal`, and the orchestrator held five
+more bare fetches including the PATCH that records a result. Those are
+facts about the source, checkable without any run, and a fleet whose
+every database call can wait forever is a real exposure whether or not
+it has bitten yet. The per-agent bound likewise follows from
+`RUNS_FIRST` being correct: the planner runs first by design, so it
+needs a bound regardless of whether it has ever stalled.
+
+What is NOT established is that any of it had happened in production.
+The claim that it had was mine and it was unfounded.
+
+**Not verified:** no completed run has been read with this in place.
+The thing to look for is whether the planner reports a result, an
+error, or a timeout naming itself. **And schema_v96's own purpose is
+still unexercised**: the replay path has not run once, because no race
+has been run since it was applied.
