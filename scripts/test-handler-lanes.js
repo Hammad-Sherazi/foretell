@@ -111,6 +111,22 @@ const categoriesQueriedBy = (handler) => {
   // that scopes itself and was left out of the map.
   for (const call of src.matchAll(/marketsToReview\s*\([\s\S]{0,300}?\)\s*;/g)) {
     for (const m of call[0].matchAll(/category:\s*'([a-z]+)'/g)) found.add(m[1]);
+    // A MODULE CONSTANT counts too, and this is why. agents/
+    // race-forecaster.js passes `category: CATEGORY` with
+    // `const CATEGORY = 'race'` at the top -- which is exactly as static
+    // a claim about one lane as the literal, just indirected, and it
+    // walked straight through the first version of this check. The
+    // handler was written, the suite went green, and it would have
+    // fallen through to schema_v70's platform-wide count silently: the
+    // precise bug v70 exists to fix, for that one agent.
+    //
+    // An INTERPOLATED `category=eq.${...}` is still deliberately not
+    // counted -- a category computed at runtime is not a static claim.
+    // A const initialised from a literal is.
+    for (const m of call[0].matchAll(/category:\s*([A-Z_][A-Z0-9_]*)\b/g)) {
+      const decl = src.match(new RegExp(`const\\s+${m[1]}\\s*=\\s*'([a-z]+)'`));
+      if (decl) found.add(decl[1]);
+    }
   }
   return [...found];
 };
