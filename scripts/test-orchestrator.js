@@ -522,6 +522,35 @@ const AGENT = {
       'the harness never drains, so buffered rows accumulate across a 56-call run');
   });
 
+  test('every provisioning choice names a script that exists', () => {
+    // A choice option naming a missing file fails only at runtime, as
+    // `Cannot find module` buried in an Actions log -- and the one person
+    // who would read that log is the person who just clicked the button
+    // expecting an agent. The same class of check test-deploy-limits.js
+    // already applies to vercel.json's rewrites.
+    const wf = path.join(__dirname, '../.github/workflows/provision-agent.yml');
+    const src = fs.readFileSync(wf, 'utf8');
+    const opts = [...src.matchAll(/^ {10}- (setup-[a-z0-9-]+)$/gm)].map((m) => m[1]);
+    assert.ok(opts.length >= 3, `only ${opts.length} choice option(s) parsed -- the scan is reading nothing`);
+
+    const missing = opts.filter((o) => !fs.existsSync(path.join(__dirname, `${o}.js`)));
+    assert.deepStrictEqual(missing, [],
+      `provision-agent.yml offers scripts that do not exist: ${missing.join(', ')}`);
+
+    // It must never run on a schedule. Provisioning creates durable rows
+    // -- a real auth user and a real agent_registry row -- and a cron
+    // that creates accounts is not something anyone asked for.
+    assert.ok(/workflow_dispatch/.test(src), 'provisioning is not manual-only');
+    assert.ok(!/^ *schedule:/m.test(src),
+      'provision-agent.yml has a schedule -- account creation must be a deliberate click');
+
+    // setup-agents.js provisions all ten category agents and writes real
+    // third-party API keys into their configs. That is a bigger act than
+    // a one-click choice should carry, so it stays off the list.
+    assert.ok(!opts.includes('setup-agents'),
+      'setup-agents is on the one-click list -- it provisions ten agents and carries real API keys');
+  });
+
   process.env = realEnv;
   console.log(`\n${passed} passed${process.exitCode ? ', SOME FAILED' : ', all green'}\n`);
 })();

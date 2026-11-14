@@ -1,0 +1,65 @@
+name: Provision agent
+
+# Deliberately NOT on a schedule, and deliberately NOT folded into
+# live-check.yml. That workflow's own header promises everything it
+# writes is "deleted at the end", and this creates DURABLE rows -- a real
+# auth user, a real public.users row, a real agent_registry row. Adding a
+# provisioning option there would have made that header false, which is
+# the quiet documentation drift this repo keeps finding in its own files.
+#
+# WHY THIS EXISTS RATHER THAN A TERMINAL. Every scripts/setup-*.js needs
+# SUPABASE_SERVICE_ROLE_KEY, which bypasses RLS entirely -- it is the most
+# powerful credential this project has. It is already a repo secret
+# because agents.yml needs it, so running the script HERE means the key
+# never has to be copied onto a laptop, pasted into a sandbox, or held in
+# a shell history. One click, and an audit line in the Actions log saying
+# who provisioned what and when.
+#
+# EVERY ONE OF THESE SCRIPTS IS SAFE TO RE-RUN. Each checks for its own
+# account first and reports "already exists" without touching anything,
+# so a double-click costs a log line rather than a duplicate agent --
+# schema_v47's lesson, applied to the provisioning layer.
+#
+# AND EVERY ROW SHIPS enabled = false. Provisioning does not start an
+# agent; it only makes one possible. Enabling is a separate, deliberate
+# UPDATE, because enabling IS the trial run -- the orchestrator only
+# loads enabled = true, so there is no way to rehearse a disabled agent
+# and no point pretending otherwise.
+
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: 'Which agent(s) to provision (all ship enabled = false)'
+        required: true
+        type: choice
+        options:
+          - setup-race-agents
+          - setup-momentum-agent
+          - setup-aviation-observer
+          - setup-weather-agents
+          - setup-planner-agent
+          - setup-reporter-agent
+          - setup-arena-digest-agent
+
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # No `npm ci`: this repo is deliberately zero-dependency, and every
+      # setup script uses Node 18+ built-in fetch only.
+      - name: Provision ${{ inputs.script }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          # Only setup-agents.js reads these, and it is NOT in the choice
+          # list above -- it provisions all ten category agents at once
+          # and carries real third-party API keys in its config writes,
+          # which is a bigger act than this workflow should make one click.
+          OLLAMA_URL: ${{ secrets.OLLAMA_URL }}
+        run: node scripts/${{ inputs.script }}.js
