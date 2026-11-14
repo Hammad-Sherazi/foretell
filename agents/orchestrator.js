@@ -13,7 +13,7 @@
 // Required env vars: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY
 
 const path = require('path');
-const { fetchWithRetry, jsonOrThrow } = require('./lib/http');
+const { fetchWithRetry, fetchWithTimeout, jsonOrThrow } = require('./lib/http');
 const llm = require('./lib/llm');
 const {
   compareMigrations, migrationFilesOnDisk, describe, readinessMap, LEDGER_FROM,
@@ -29,7 +29,7 @@ async function topUpAccount(supabaseUrl, headers, serviceHeaders, accountId) {
 
   let need = null;
   try {
-    const res = await fetch(`${supabaseUrl}/rest/v1/rpc/account_needs_topup`, {
+    const res = await fetchWithTimeout(`${supabaseUrl}/rest/v1/rpc/account_needs_topup`, {
       method: 'POST', headers, body: JSON.stringify({ p_user_id: accountId }),
     });
     // jsonOrThrow, so a 500 reports as a 500. Deliberately NOT retried,
@@ -48,7 +48,7 @@ async function topUpAccount(supabaseUrl, headers, serviceHeaders, accountId) {
   // and taking it first can lift an account back over the relief floor
   // so the bigger, weekly grant is still there when it is really needed.
   const call = async (fn) => {
-    const res = await fetch(`${supabaseUrl}/rest/v1/rpc/${fn}`, {
+    const res = await fetchWithTimeout(`${supabaseUrl}/rest/v1/rpc/${fn}`, {
       method: 'POST', headers, body: JSON.stringify({}),
     });
     if (res.ok) { claimed.push(fn); return true; }
@@ -258,6 +258,87 @@ async function main() {
     failures++;
   }
 
+  // ONE AGENT MUST NOT BE ABLE TO TAKE THE WHOLE RUN.
+  //
+  // On 14 November a run printed exactly one line -- `running agent
+  // "planner-agent"` -- and then nothing for the rest of its life. The
+  // other eighteen agents did not fail; they never started. The badge
+  // stayed amber, which reads as work.
+  //
+  // Two things made that possible together, and both are fixed:
+  // agents/lib/http.js had no request deadline, so a socket that
+  // accepted the connection and never answered waited forever; and
+  // RUNS_FIRST deliberately puts the planner at the front, because
+  // every other handler reads the queue it fills. That ordering is
+  // right and it means a stuck planner is a stuck fleet, so the
+  // ordering has to come with a bound.
+  //
+  // The deadline is here rather than inside each handler for the same
+  // reason the top-up is: it is identical for every agent and has
+  // nothing to do with what any of them forecasts. Each agent's own
+  // timeout is recorded against its registry row, so the next run says
+  // WHICH agent stalled -- a kill at the job level says only that
+  // something did.
+  //
+  // Generous on purpose. A healthy full run is about six minutes for
+  // nineteen agents, but the planner alone legitimately spends minutes
+  // on GDELT (one request per five seconds, up to eight seeds) plus its
+  // model calls, so a bound tight enough to be interesting would fire
+  // on correct behaviour -- the one failure mode a flag cannot survive.
+  // One writer for the registry row, because there are now three
+  // callers (success, failure, skipped-for-time) and the two that
+  // already existed each spelled the same PATCH by hand. One of them
+  // was a bare fetch with no deadline, so it could hang the entire run
+  // at the very last step -- AFTER the agent's work had succeeded, with
+  // the result computed and never stored.
+  //
+  // Best-effort by contract: if recording an outcome fails, that must
+  // never mask the outcome itself or stop the agents behind it.
+  const recordAgentOutcome = async (id, lastResult) => {
+    try {
+      const res = await fetchWithTimeout(`${SUPABASE_URL}/rest/v1/agent_registry?id=eq.${id}`, {
+        method: 'PATCH',
+        headers: { ...serviceHeaders, Prefer: 'return=minimal' },
+        body: JSON.stringify({ last_run_at: new Date().toISOString(), last_result: lastResult }),
+      }, { label: `record outcome for ${id}` });
+      // Run #715's lesson: a write whose response is never read reports
+      // success for a refusal.
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        console.error(`  could not record the outcome: HTTP ${res.status} ${body.slice(0, 160)}`);
+      }
+    } catch (e) {
+      console.error('  could not record the outcome:', e.message);
+    }
+  };
+
+  const AGENT_DEADLINE_MS = Number(process.env.AGENT_DEADLINE_MS || 300000);
+
+  // The whole run, too, because nineteen agents each stalling for five
+  // minutes is still well past the workflow's own 25-minute bound -- and
+  // being killed there loses every result this loop has collected. Past
+  // the budget the remaining agents are SKIPPED with a reason on the
+  // row, which is a fact the next run can read, rather than a silence.
+  const RUN_DEADLINE_MS = Number(process.env.RUN_DEADLINE_MS || 1200000);
+  const runStartedAt = Date.now();
+
+  // Promise.race does not cancel the losing side -- nothing in node
+  // can -- so the stalled work keeps running in the background. That is
+  // acceptable only BECAUSE the request deadline now exists: the socket
+  // aborts within 20s and the handle is released, so the process still
+  // exits. Without that this would bound the loop and leave the process
+  // hanging at the end, which is the same silence by a later route.
+  const withDeadline = (promise, ms, label) => {
+    let timer;
+    return Promise.race([
+      promise,
+      new Promise((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(
+          `${label}: no result after ${Math.round(ms / 1000)}s -- abandoned so the rest of the fleet can run`)), ms);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
+
   for (let i = 0; i < agents.length; i++) {
     const agent = agents[i];
     // How many agents, including this one, still have to run. llm.js holds
@@ -267,6 +348,18 @@ async function main() {
     llm.beginAgent(agents.length - i);
     const username = agent.users?.username;
     console.log(`--- running agent "${agent.slug}" (${agent.handler}) as ${username} ---`);
+
+    const runElapsed = Date.now() - runStartedAt;
+    if (runElapsed > RUN_DEADLINE_MS) {
+      const why = `run budget spent after ${Math.round(runElapsed / 1000)}s -- skipped before starting`;
+      console.error(`  skipped: ${why}`);
+      // Recorded, not just logged. "Nothing happened" and "we ran out of
+      // time before reaching this one" are different facts, and only one
+      // of them is a reason to look at the agent itself.
+      await recordAgentOutcome(agent.id, { skipped: why });
+      failures++;
+      continue;
+    }
 
     if (!username) {
       console.error('  skipped: no linked account');
@@ -325,20 +418,16 @@ async function main() {
       const topUp = await topUpAccount(SUPABASE_URL, headers, serviceHeaders, agent.account_id);
       if (topUp.claimed.length) console.log('  top-up:', topUp.claimed.join(', '));
 
-      const result = await handlerFn({
+      const result = await withDeadline(handlerFn({
         supabaseUrl: SUPABASE_URL, headers, config: agent.config || {}, accountId: agent.account_id,
         // Backward-compatible addition, the same shape accountId arrived
         // in: a handler that ignores slug is unaffected. It is what lets
         // an agent be given a voice of its own (agents/lib/persona.js).
         slug: agent.slug,
-      });
+      }), AGENT_DEADLINE_MS, agent.slug);
       console.log('  result:', JSON.stringify(result));
 
-      await fetch(`${SUPABASE_URL}/rest/v1/agent_registry?id=eq.${agent.id}`, {
-        method: 'PATCH',
-        headers: { ...serviceHeaders, Prefer: 'return=minimal' },
-        body: JSON.stringify({ last_run_at: new Date().toISOString(), last_result: result }),
-      });
+      await recordAgentOutcome(agent.id, result);
     } catch (e) {
       console.error('  error:', e.message);
       failures++;
@@ -354,18 +443,7 @@ async function main() {
       //
       // Best-effort on purpose -- if recording the failure itself fails,
       // that must not mask the original error or stop the other agents.
-      try {
-        await fetch(`${SUPABASE_URL}/rest/v1/agent_registry?id=eq.${agent.id}`, {
-          method: 'PATCH',
-          headers: { ...serviceHeaders, Prefer: 'return=minimal' },
-          body: JSON.stringify({
-            last_run_at: new Date().toISOString(),
-            last_result: { error: String(e.message || e).slice(0, 500) },
-          }),
-        });
-      } catch (e2) {
-        console.error('  could not record the failure:', e2.message);
-      }
+      await recordAgentOutcome(agent.id, { error: String(e.message || e).slice(0, 500) });
     }
   }
 
@@ -407,7 +485,7 @@ async function main() {
     let finalized = 0;
     let stillWaiting = 0;
     for (const m of Array.isArray(pending) ? pending : []) {
-      const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/finalize_resolution`, {
+      const r = await fetchWithTimeout(`${SUPABASE_URL}/rest/v1/rpc/finalize_resolution`, {
         method: 'POST',
         headers: serviceHeaders,
         body: JSON.stringify({ p_market_id: m.id }),
@@ -433,7 +511,7 @@ async function main() {
   try {
     const rows = llm.drain();
     if (rows.length) {
-      const r = await fetch(`${SUPABASE_URL}/rest/v1/model_calls`, {
+      const r = await fetchWithTimeout(`${SUPABASE_URL}/rest/v1/model_calls`, {
         method: 'POST',
         headers: { ...serviceHeaders, Prefer: 'return=minimal' },
         body: JSON.stringify(rows),

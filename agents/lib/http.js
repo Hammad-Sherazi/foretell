@@ -27,7 +27,24 @@
 
 const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 
-const DEFAULTS = { attempts: 4, baseDelayMs: 500, maxDelayMs: 8000 };
+// A WALL-CLOCK TIMEOUT, which this module went without for two months.
+//
+// Both incidents in the header above were a RESPONSE -- a 504, then a
+// 500 -- so the retry loop saw them and the caller eventually got an
+// error. A socket that accepts the connection and then never answers is
+// a third case neither covers, and it is strictly worse than either,
+// because `await fetch(...)` with no signal waits forever: the retry
+// never gets a turn, nothing is logged, and the orchestrator simply
+// stops. On 14 November a run sat at 26 minutes against a healthy
+// baseline of six, producing nothing, and did not respond promptly to a
+// cancel -- which is what a process blocked on a dead socket looks like.
+//
+// 20s matches what agents/lib/gdelt.js, openmeteo.js and faa.js each
+// chose independently for the same reason. Those three are the clients
+// written AFTER this module, and every one of them added its own
+// timeout rather than inheriting one -- the divergence this file exists
+// to prevent.
+const DEFAULTS = { attempts: 4, baseDelayMs: 500, maxDelayMs: 8000, timeoutMs: 20000 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -37,6 +54,41 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function delayFor(attempt, { baseDelayMs, maxDelayMs }) {
   const exp = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, attempt - 1));
   return Math.round(exp * (0.5 + Math.random() * 0.5));
+}
+
+// One fetch with a deadline. Separate from fetchWithRetry on purpose,
+// and exported, because a timeout and a retry are different decisions:
+// retrying a GET that stalled is free, and retrying a POST that stalled
+// can write the row twice. A caller that mutates wants this one.
+//
+// The abort's own message is "This operation was aborted", which names
+// neither the deadline nor the URL -- so it is replaced, the same
+// correction openmeteo.js had to make when `fetch failed` named nothing
+// until it learned to read `cause`. The thrown error carries
+// `timedOut` so fetchWithRetry can treat it as "not now" without
+// matching on message text.
+async function fetchWithTimeout(url, options = {}, opts = {}) {
+  const timeoutMs = opts.timeoutMs == null ? DEFAULTS.timeoutMs : opts.timeoutMs;
+  const label = opts.label || 'request';
+  if (!(timeoutMs > 0)) return fetch(url, options);
+
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: ctl.signal });
+  } catch (e) {
+    if (e && e.name === 'AbortError') {
+      const err = new Error(`${label}: no response after ${timeoutMs}ms -- ${url}`);
+      err.timedOut = true;
+      throw err;
+    }
+    throw e;
+  } finally {
+    // Always cleared: an uncleared timer keeps the event loop alive, so
+    // a run that finished its work would sit there not exiting -- the
+    // same silence this timeout exists to end, arriving by a new route.
+    clearTimeout(timer);
+  }
 }
 
 // Returns the Response. Retries only the statuses above and thrown
@@ -50,7 +102,7 @@ async function fetchWithRetry(url, options = {}, opts = {}) {
   for (let attempt = 1; attempt <= cfg.attempts; attempt++) {
     let res;
     try {
-      res = await fetch(url, options);
+      res = await fetchWithTimeout(url, options, { timeoutMs: cfg.timeoutMs, label });
     } catch (e) {
       lastErr = e;
       if (attempt === cfg.attempts) break;
@@ -113,4 +165,4 @@ async function jsonOrThrow(res, label = 'request') {
   }
 }
 
-module.exports = { fetchWithRetry, jsonOrThrow, RETRYABLE_STATUS, delayFor, DEFAULTS };
+module.exports = { fetchWithRetry, fetchWithTimeout, jsonOrThrow, RETRYABLE_STATUS, delayFor, DEFAULTS };

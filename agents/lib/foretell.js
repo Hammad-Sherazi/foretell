@@ -8,26 +8,44 @@
 
 const { reentryDecision } = require('./reentry');
 
+// EVERY Supabase call in the whole fleet goes through the three helpers
+// below, and until now not one of them had a deadline. A single socket
+// that accepted the connection and never answered hung the orchestrator
+// indefinitely -- no log line, no failed agent, just a run that never
+// ended, which is indistinguishable from a run still doing its work.
+//
+// fetchWithTimeout, not fetchWithRetry, and that is the decision rather
+// than an oversight: two of these three helpers MUTATE. A POST that
+// stalled may well have been applied server-side, so retrying it can
+// place the order twice or post the comment twice -- and `orders` has
+// no idempotency key to make that detectable afterwards. The
+// orchestrator's own sign-ins and registry reads are retried because
+// they are idempotent; these are not, so they get the deadline alone.
+// A test asserts that distinction, because "add a retry here too" is
+// exactly the tidy-up a later pass would reach for.
+const { fetchWithTimeout } = require('./http');
+
 async function rpc(supabaseUrl, headers, fn, args = {}) {
-  const r = await fetch(`${supabaseUrl}/rest/v1/rpc/${fn}`, {
+  const r = await fetchWithTimeout(`${supabaseUrl}/rest/v1/rpc/${fn}`, {
     method: 'POST', headers, body: JSON.stringify(args),
-  });
+  }, { label: `rpc ${fn}` });
   const text = await r.text();
   if (!r.ok) throw new Error(`${fn}: ${text}`);
   return text ? JSON.parse(text) : null;
 }
 
 async function restGet(supabaseUrl, headers, path) {
-  const r = await fetch(`${supabaseUrl}/rest/v1/${path}`, { headers });
+  const r = await fetchWithTimeout(`${supabaseUrl}/rest/v1/${path}`, { headers },
+    { label: `GET ${path}` });
   const text = await r.text();
   if (!r.ok) throw new Error(`GET ${path}: ${text}`);
   return text ? JSON.parse(text) : [];
 }
 
 async function restInsert(supabaseUrl, headers, path, body) {
-  const r = await fetch(`${supabaseUrl}/rest/v1/${path}`, {
+  const r = await fetchWithTimeout(`${supabaseUrl}/rest/v1/${path}`, {
     method: 'POST', headers: { ...headers, Prefer: 'return=representation' }, body: JSON.stringify(body),
-  });
+  }, { label: `POST ${path}` });
   const text = await r.text();
   if (!r.ok) throw new Error(`POST ${path}: ${text}`);
   return text ? JSON.parse(text) : null;

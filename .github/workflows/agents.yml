@@ -11,6 +11,17 @@ on:
 jobs:
   run-agents:
     runs-on: ubuntu-latest
+    # GitHub's default is 360 minutes. With an hourly cron that means a
+    # single hung run can overlap the next SIX, so two or more
+    # orchestrators sign in as the same agents at once -- and the badge
+    # stays amber the whole time, which reads as work rather than as a
+    # fault. 25 minutes is well clear of a healthy run (six, measured)
+    # and well under the hour that would let two overlap at all.
+    #
+    # This is the backstop, not the fix. The fix is the request deadline
+    # in agents/lib/http.js: a kill at the job level loses every
+    # agent's last_result, so it tells you the run hung and not where.
+    timeout-minutes: 25
     env:
       # Lifted to job level so the steps below can branch on whether the
       # secret exists. `if:` cannot read `secrets` directly; it can read

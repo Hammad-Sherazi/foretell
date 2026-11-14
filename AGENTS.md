@@ -10617,3 +10617,141 @@ error into its own message rather than rendering, which is the honest
 failure for a missing migration; v93–v95 are applied. The replay of any
 race that has already run is permanently absent, because the frames were
 never stored.
+
+## The run that did nothing for twenty-six minutes (a deadline, in three places)
+
+Run #858 was triggered to exercise schema_v96. Its entire log, between
+starting and being cancelled, was one line:
+
+    23:04:46  --- running agent "planner-agent" (planner) as planner-agent ---
+    23:06:57  ##[error]The operation was canceled.
+
+**The other eighteen agents did not fail. They never started.** The
+badge stayed amber the whole time, which reads as work rather than as a
+fault — the same silence this file keeps returning to, and the reason
+schema_v87 exists. It also did not respond promptly to a cancel, which
+is what a process blocked on a dead socket looks like.
+
+### Nothing in the fleet had a request deadline
+
+`agents/lib/http.js`'s own header records the two incidents it was
+written for: a 504, then a 500 served as plain text. **Both were a
+RESPONSE.** The retry loop saw them and the caller eventually got an
+error. A socket that accepts the connection and then never answers is a
+third case neither covers, and it is strictly worse than either, because
+`await fetch(...)` with no signal waits forever: the retry never gets a
+turn, nothing is logged, and the orchestrator simply stops.
+
+Measured rather than assumed — `agents/lib/foretell.js`, which every
+single handler's database access goes through, held **three bare
+`fetch` calls**, and `fetchWithRetry` had four attempts and no
+`AbortSignal`, so a stalled socket made it worse rather than better. The
+orchestrator held five more, including the PATCH that records a result:
+that one could hang the run at the very last step, after an agent's work
+had already succeeded, with the result computed and never stored.
+
+20s, which is what `gdelt.js`, `openmeteo.js` and `faa.js` each chose
+independently for the same reason. **Those three are the clients written
+AFTER this module, and every one added its own timeout rather than
+inheriting one** — the divergence http.js exists to prevent, happening
+around it. `fetchWithTimeout` is now one definition with every caller
+through it, and the abort's own message ("This operation was aborted",
+naming neither the deadline nor the call) is replaced, the same
+correction `openmeteo.js` had to make before `fetch failed` named
+anything.
+
+**`fetchWithTimeout`, not `fetchWithRetry`, for the mutating paths, and
+that is the decision rather than an oversight.** `rpc` and `restInsert`
+both write. A POST that stalled may well have been applied server-side,
+so retrying it can place the order twice — and `orders` has no
+idempotency key to detect that afterwards. The orchestrator's sign-ins
+and registry reads are retried because they are idempotent; these get
+the deadline alone, and a test asserts the distinction, because "add a
+retry here too" is exactly the tidy-up a later pass would reach for.
+
+### The ordering was right and had to come with a bound
+
+`RUNS_FIRST` puts the planner first deliberately: every other handler
+reads the queue it fills, so a subject flagged this run is claimable in
+the same run. That is correct, and it means **a stuck planner is a dead
+fleet** — which is precisely what happened. The planner is also the
+agent most exposed, because it reads more external sources than any
+other.
+
+So the handler call is bounded (`AGENT_DEADLINE_MS`, 300s) and so is the
+whole loop (`RUN_DEADLINE_MS`, 20 minutes), with the job's own
+`timeout-minutes: 25` as the backstop. The ordering matters and is
+asserted across the two files: the run budget has to sit INSIDE the job
+bound, or the kill wins and every result the loop collected is lost.
+That is why the bound is here rather than only in the workflow — a kill
+at the job level says that something stalled, never which agent.
+
+Generous on purpose. A healthy full run is six minutes for nineteen
+agents, but the planner legitimately spends minutes on GDELT at one
+request per five seconds across up to eight seeds, so a bound tight
+enough to be interesting would fire on correct behaviour — the one
+failure mode a flag cannot survive (schema_v68), and a test pins the
+floor.
+
+An agent skipped for want of run budget is **recorded on its row**, not
+only logged. "Nothing happened" and "we ran out of time before reaching
+this one" are different facts, and only one is a reason to go and look
+at the agent — which matters now that operators register their own and
+can read the row but not our Actions log. That made three callers for
+one PATCH, so the two that already existed (each hand-spelled, one still
+a bare fetch) became one writer that also reads its own response, per
+run #715's lesson.
+
+`Promise.race` does not cancel the losing side — nothing in node can —
+so the abandoned work keeps running. That is acceptable only BECAUSE the
+request deadline now exists: the socket aborts within 20s and releases
+its handle, so the process still exits. Without it this would bound the
+loop and leave the process hanging at the end, which is the same silence
+by a later route.
+
+### The falsification that could not fire, and what it found
+
+Eleven were run. Nine fired first time. Two did not, and both were the
+check's fault rather than the claim's:
+
+- **Removing the deadline entirely left the suite green.** With no
+  deadline the stub's promise never settles and registers no handle, so
+  node's event loop empties and **the process exits in the middle of the
+  suite** — fewer `ok` lines, exit 0, no failure anywhere. A test run
+  that can be truncated into looking clean is the vacuous pass this file
+  exists to avoid. Fixed twice over: the timeout test now races a
+  watchdog whose own timer keeps the loop alive long enough to report,
+  and the suite carries a count floor, so a short run says so.
+- **Swapping a call site to `fetchWithRetry` fired the wrong
+  assertion.** The `bounded >= 3` count ran first, and introducing a
+  retry necessarily lowers the `fetchWithTimeout` count, so the
+  no-retry check was unreachable and the reader got "found 2" — which
+  sends them looking for a missing deadline instead of at a possible
+  double-write. The order is now load-bearing and says so.
+
+One more was mine rather than the code's: a falsification patch that
+asserted only its FIRST replacement landed, so it silently half-applied
+and the failure it produced was unrelated. **The assert-the-patch-landed
+rule applies to every replacement in a patch, not just the first.**
+
+### Verification
+
+8 new assertions across two suites (http-retry **20**, orchestrator
+**24**), **44 node suites** green, and the harness untouched at 539
+across 96 files — no migration here.
+
+Eleven falsifications run for real: no deadline at all (the production
+state), the abort message kept, the timer left uncleared, a bare fetch
+back in `foretell.js`, a retry added to a mutating path, the job
+timeout removed, the handler call unbounded (run #858 exactly), a skip
+logged but not recorded, a per-agent bound tight enough to flag a
+healthy planner, a run budget outside the job bound, and a third
+hand-spelled registry writer.
+
+**Not verified:** no run has been made with this in place. The next one
+is the test, and the thing to read is whether the planner now reports a
+result, an error, or a timeout naming itself — all three are findings,
+and a silent twenty-six minutes is no longer one of the outcomes
+available. **What run #858 was triggered for is still unknown**:
+schema_v96 is applied, but no agent after the planner ever ran, so the
+replay path has not executed once and no race has been run since.

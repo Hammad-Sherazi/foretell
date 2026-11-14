@@ -587,5 +587,82 @@ const AGENT = {
   });
 
   process.env = realEnv;
+  // =====================================================================
+  // One agent must not be able to take the whole run.
+  //
+  // Opens on the production case: run #858 printed `running agent
+  // "planner-agent"` and nothing else for the rest of its life. The
+  // other eighteen agents did not fail -- they never started.
+  // =====================================================================
+
+  test('a stalled agent is bounded, and the rest of the fleet still runs', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'agents', 'orchestrator.js'), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      .split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n');
+
+    // The handler call itself, not some other await. RUNS_FIRST puts the
+    // planner at the front deliberately, because every other handler
+    // reads the queue it fills -- so the ordering has to come with a
+    // bound or it converts one stuck agent into a dead fleet.
+    const call = src.match(/withDeadline\(handlerFn\(/);
+    assert.ok(call,
+      'the handler call is not bounded, so one agent that never returns takes the whole run '
+      + 'with it -- exactly what run #858 did');
+
+    assert.ok(/AGENT_DEADLINE_MS/.test(src),
+      'there is no per-agent deadline to bound it with');
+    assert.ok(/RUN_DEADLINE_MS/.test(src),
+      'there is no whole-run budget, so nineteen agents each stalling still blows the job timeout '
+      + 'and a kill there loses every result the loop collected');
+
+    // Generous enough not to fire on correct behaviour. The planner
+    // legitimately spends minutes on GDELT at one request per five
+    // seconds, so a tight bound would flag a working agent -- the one
+    // failure mode a flag cannot survive (schema_v68).
+    const perAgent = Number((src.match(/AGENT_DEADLINE_MS\s*\|\|\s*(\d+)/) || [])[1]);
+    assert.ok(perAgent >= 120000,
+      `the per-agent deadline is ${perAgent}ms, tight enough to fire on a healthy planner run`);
+
+    // And the run budget has to leave the job's own 25-minute bound room
+    // to report, rather than racing it. Compared across two files for
+    // the reason this repo keeps rediscovering: each is individually
+    // reasonable and only the pairing is wrong.
+    const runBudget = Number((src.match(/RUN_DEADLINE_MS\s*\|\|\s*(\d+)/) || [])[1]);
+    const wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'agents.yml'), 'utf8');
+    const jobMins = Number((wf.match(/^\s*timeout-minutes:\s*(\d+)/m) || [])[1]);
+    assert.ok(jobMins > 0, 'agents.yml has no timeout-minutes to compare against');
+    assert.ok(runBudget < jobMins * 60000,
+      `the run budget (${runBudget}ms) is not inside the job's ${jobMins}-minute bound, so the kill `
+      + 'wins and no agent outcome is ever recorded');
+  });
+
+  test('an agent that runs out of run budget is recorded, not just skipped silently', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'agents', 'orchestrator.js'), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      .split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n');
+
+    // "Nothing happened" and "we ran out of time before reaching this
+    // one" are different facts, and only one of them is a reason to go
+    // and look at the agent. A self-serve operator can read the row and
+    // cannot read our Actions log.
+    const idx = src.indexOf('run budget spent');
+    assert.ok(idx > 0, 'a skipped-for-time agent has no stated reason at all');
+    const after = src.slice(idx, idx + 600);
+    assert.ok(/recordAgentOutcome\(/.test(after),
+      'the skip is logged but never written to the row, so the agent looks like one that simply '
+      + 'never ran');
+
+    // One writer, because there are three callers now and the two that
+    // existed each spelled the same PATCH by hand -- one of them with a
+    // bare fetch, which could hang the run at the very last step, after
+    // the agent's work had already succeeded.
+    const writers = [...src.matchAll(/rest\/v1\/agent_registry\?id=eq\./g)].length;
+    assert.strictEqual(writers, 1,
+      `${writers} places write the registry row; one definition means they cannot drift`);
+    const bare = [...src.matchAll(/await fetch\(/g)].length;
+    assert.strictEqual(bare, 0,
+      `${bare} bare fetch(es) left in the orchestrator -- each can wait forever with nothing logged`);
+  });
+
   console.log(`\n${passed} passed${process.exitCode ? ', SOME FAILED' : ', all green'}\n`);
 })();
