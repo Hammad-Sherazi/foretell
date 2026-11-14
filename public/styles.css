@@ -608,8 +608,8 @@ button.mc-side.on { box-shadow: inset 0 0 0 1.5px currentColor; }
 .chart-readout .muted { font-size: 11.5px; }
 
 .price-chart { display: block; width: 100%; height: auto; cursor: crosshair; }
-.price-chart .grid-line { stroke: var(--border); stroke-width: 1; }
-.price-chart .axis-label {
+.price-chart .grid-line, .race-chart .grid-line { stroke: var(--border); stroke-width: 1; }
+.price-chart .axis-label, .race-chart .axis-label {
   fill: var(--muted-2); font-size: 10px; font-weight: 700;
   font-family: var(--font); font-variant-numeric: tabular-nums;
 }
@@ -1001,4 +1001,54 @@ pre code { background: none; border: none; padding: 0; font-size: 13px; line-hei
   background: var(--no-bg); color: var(--no); border: 1px solid var(--no-border);
   font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
   white-space: nowrap; cursor: help;
+}
+
+
+/* ------------------------------------------------------------------
+   Races. The gap chart, the scrubber and the progress strip.
+
+   The playhead and the event markers are deliberately different
+   weights: an event is a thing that happened to a car, the playhead is
+   where the reader currently is, and a reader who cannot tell them
+   apart is being shown noise.
+   ------------------------------------------------------------------ */
+.races-page { display: flex; flex-direction: column; gap: 16px; }
+.race-chart { width: 100%; height: auto; display: block; }
+.race-chart .race-playhead { stroke: var(--accent); stroke-width: 1.5; opacity: 0.9; }
+.race-chart .race-ev { stroke: var(--border); stroke-width: 1; stroke-dasharray: 2 3; }
+.race-chart .race-ev-major { stroke: var(--warn, #e07b00); stroke-width: 1.5; opacity: 0.7; }
+
+.race-controls {
+  display: flex; align-items: center; gap: 12px; margin: 10px 0 4px;
+}
+.race-scrub { flex: 1; min-width: 0; accent-color: var(--accent); }
+
+.race-strip { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.race-row {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; min-width: 0;
+}
+.race-pos {
+  width: 18px; text-align: right; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.race-swatch {
+  width: 10px; height: 10px; border-radius: 2px; flex: none;
+}
+.race-track {
+  position: relative; flex: 1; min-width: 60px; height: 6px;
+  background: var(--border); border-radius: 3px;
+}
+.race-car {
+  position: absolute; top: -2px; width: 10px; height: 10px;
+  border-radius: 50%; transform: translateX(-50%);
+}
+.race-now { color: var(--muted); margin: 8px 0 0; }
+
+/* A seed is 64 hex characters and a commitment is another 64. They are
+   data to be compared character by character, not prose, and they have
+   to wrap rather than widen the panel on a phone. */
+.race-seed {
+  font-family: var(--font-mono); font-size: 11px;
+  word-break: break-all; text-align: right;
 }

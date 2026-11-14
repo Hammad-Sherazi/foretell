@@ -555,6 +555,51 @@ test('the pricing control explains the mint condition rather than just taking a 
     'the panel never shows the edge the agent is actually bidding, so a save is unverifiable');
 });
 
+test('a race nobody can replay says so, rather than rendering nothing', () => {
+  // Three separate claims, because each has its own failure mode and the
+  // first two have both shipped here before under different names.
+  // Comments stripped and each window bounded to its own component: a
+  // check its own commentary can satisfy, or one that scans past into a
+  // neighbour, is the vacuous pass this file exists to avoid. Both have
+  // happened here -- test-personas fired on a comment, and the intake
+  // check scanned past a fixed character window.
+  const strip = (t) => t
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n');
+  const bodyOf = (name) => {
+    const from = APP.indexOf('function ' + name + '(');
+    assert.ok(from > 0, name + ' not found -- the component was renamed or removed');
+    const after = APP.indexOf('\nfunction ', from + 1);
+    assert.ok(after > from, 'could not find the end of ' + name);
+    return strip(APP.slice(from, after));
+  };
+  const comp = bodyOf('RaceReplay');
+
+  // 1. The chart is mounted. race_card() being CALLED is not the same as
+  //    the replay being RENDERED -- the door check above is satisfied by
+  //    the api helper alone, which is exactly how standingScores() sat
+  //    unrendered for days.
+  const page = bodyOf('RaceCard');
+  assert.ok(/<\$\{RaceReplay\}/.test(page),
+    'RaceCard never mounts RaceReplay, so the stored replay is unreachable');
+
+  // 2. No replay is an explained absence, not a blank. A race finished
+  //    before schema_v96 has none and never will, and a panel that
+  //    renders nothing reads as a page that failed to load -- the meters
+  //    and season bugs, twice.
+  assert.ok(/No replay was recorded/.test(comp),
+    'a race with no replay renders nothing, which reads as broken rather than as absent');
+  assert.ok(/verifies\s*\n?\s*from the published seed|from the published seed/.test(comp),
+    'the no-replay state does not say the result is still checkable, so it reads as a loss of evidence');
+
+  // 3. A sealed seed and a revealed one must not render identically. The
+  //    whole mechanic rests on the seed being unreadable while the
+  //    market is open, so a reader has to be able to see which state
+  //    they are looking at.
+  assert.ok(/sealed until the race runs/.test(page),
+    'a sealed seed renders as an empty value, indistinguishable from a missing one');
+});
+
 console.log('\nthe new RPCs have doors');
 
 test('every function schema_v59-v78 added is actually called', () => {
@@ -595,6 +640,17 @@ test('every function schema_v59-v78 added is actually called', () => {
     'benchmark_candidates',   // schema_v83: who is worth comparing
     'set_my_agent_pricing',   // schema_v90: the edge and size, on the agent panel
     'claim_operator',         // schema_v92: the claim button on #/operator/:id
+
+    // schema_v93 shipped race_card() and race_championship() with no
+    // caller anywhere -- the failure this very list exists to catch,
+    // committed three migrations after the list was last extended. They
+    // are listed now, with recent_races() (schema_v96), which exists
+    // because race_card() answers about ONE race and nothing returned
+    // the ids, so the replay would have been stored, validated and
+    // unreachable.
+    'race_card',              // schema_v93: the grid, result and seed audit
+    'race_championship',      // schema_v93: the standings table
+    'recent_races',           // schema_v96: the list the page is built from
   ];
   // schema_v81 also added resolution_queue() and resolution_grace_hours(),
   // and schema_v82 added market_book_health(), none of them listed and none

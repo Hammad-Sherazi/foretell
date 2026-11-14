@@ -1071,6 +1071,24 @@ const api = {
     if (error) throw new Error(error.message);
     return data || [];
   },
+  async recentRaces() {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('recent_races', { p_limit: 12 });
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+  async raceCard(raceId) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('race_card', { p_race_id: raceId });
+    if (error) throw new Error(error.message);
+    return data;
+  },
+  async raceChampionship() {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('race_championship', { p_limit: 20 });
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
   async operatorStanding(operatorId) {
     await supabaseReady;
     const { data, error } = await supabase.rpc('operator_standing', { p_operator_id: operatorId });
@@ -1386,6 +1404,7 @@ function Header({ user, setUser, route }) {
         <a href="#/" class=${route === '' ? 'active' : ''}>Home</a>
         <a href="#/markets" class=${route === 'markets' ? 'active' : ''}>Markets</a>
         <a href="#/meters" class=${route === 'meters' ? 'active' : ''}>Meters</a>
+        <a href="#/races" class=${route === 'races' ? 'active' : ''}>Races</a>
         <a href="#/leaderboard" class=${route === 'leaderboard' ? 'active' : ''}>Leaderboard</a>
         <a href="#/build-agent" class=${route === 'build-agent' ? 'active' : ''}>Build an agent</a>
         ${user && html`<a href="#/feed" class=${route === 'feed' ? 'active' : ''}>Feed</a>`}
@@ -7407,6 +7426,334 @@ function IntakePage({ user }) {
   `;
 }
 
+// =====================================================================
+// Races.
+//
+// The one rule this file is built around: THE FRONTEND MUST NOT
+// RE-IMPLEMENT THE SIMULATOR. public/app.js cannot require a Node
+// module, so recomputing a race in the browser would mean a second copy
+// of agents/lib/race.js living here -- and a second copy of a decision
+// rule is exactly what left templates/starter-agent arguing the wrong
+// side of every below-market for weeks. So the replay is computed once,
+// by the steward that ran the race, and stored (schema_v96).
+//
+// That storage stays auditable rather than being taken on trust: the
+// seed is published the moment the race runs, race.js is deterministic,
+// and schema_v93's own test pins sha256(revealed_seed) against the
+// commitment made before any forecast. Anyone can replay the race
+// themselves and compare. The audit line below says so with the real
+// seed in it, not as a claim about our good character.
+// =====================================================================
+
+// Literal hex rather than CSS custom properties: these are series
+// colours chosen for distinguishability, and a var() that no rule
+// defines resolves to nothing and silently leaves an element the colour
+// it inherited -- the Devanagari-six failure one layer up. Picked to stay
+// apart for the common forms of colour blindness.
+const CAR_COLORS = ['#1750d1', '#e07b00', '#118a6b', '#b5179e', '#8a6d00', '#0f7fa8', '#c1121f', '#5a4fcf'];
+
+const EVENT_LABEL = {
+  spin: 'spin', pit: 'pit stop', botched_pit: 'botched pit stop',
+  safety_car: 'safety car', finish: 'finish',
+};
+
+function RaceReplay({ card }) {
+  const replay = card && card.replay;
+  const grid = (card && card.grid) || [];
+  const [frame, setFrame] = useState(0);
+  const [playing, setPlaying] = useState(false);
+
+  const frames = (replay && Array.isArray(replay.frames)) ? replay.frames : [];
+  const order = (replay && Array.isArray(replay.order)) ? replay.order : [];
+  const last = Math.max(frames.length - 1, 0);
+
+  useEffect(() => { setFrame(0); setPlaying(false); }, [card && card.id]);
+
+  useEffect(() => {
+    if (!playing || !frames.length) return undefined;
+    const t = setInterval(() => {
+      setFrame((f) => {
+        if (f >= last) { setPlaying(false); return last; }
+        return f + 1;
+      });
+    }, 60);
+    return () => clearInterval(t);
+  }, [playing, last, frames.length]);
+
+  // An honest empty state rather than a blank panel. A race finished
+  // before schema_v96 has no replay and never will -- the frames were
+  // never stored and cannot be recovered from the result -- but the
+  // race is still fully checkable from its published seed, so that is
+  // what this says instead of implying something is broken.
+  if (!frames.length || order.length < 2) {
+    return html`
+      <div class="panel">
+        <h3>Replay</h3>
+        <p class="muted">
+          ${card && card.status === 'finished'
+            ? html`No replay was recorded for this race. The result still verifies
+                   from the published seed below -- a replay is a convenience for
+                   watching it back, not the evidence.`
+            : html`The replay appears once the race has run. Until then the seed is
+                   sealed, which is what makes the forecast market a forecast
+                   rather than a lookup.`}
+        </p>
+      </div>`;
+  }
+
+  const nameFor = (id) => {
+    const g = grid.find((x) => x.user_id === id);
+    return g ? (g.alias || g.username) : id.slice(0, 8);
+  };
+  const colorFor = (i) => CAR_COLORS[i % CAR_COLORS.length];
+
+  // Gap to the leader, not raw distance. Every car covers nearly the
+  // same ground, so distance lines sit on top of each other and show
+  // nothing; the gap is where the race actually happens -- an overtake
+  // is a crossing, a spin is a step down, a pit stop is a notch.
+  const leaderAt = frames.map((f) => Math.max(...f));
+  const gaps = order.map((_, j) => frames.map((f, i) => leaderAt[i] - f[j]));
+  const maxGap = Math.max(1, ...gaps.map((g) => Math.max(...g)));
+  const finishDist = Math.max(...leaderAt);
+
+  const W = 640, H = 220, L = 44, R = 12, T = 14, B = 26;
+  const pw = W - L - R, ph = H - T - B;
+  const xOf = (i) => L + (last === 0 ? 0 : (i / last) * pw);
+  const yOf = (g) => T + (g / maxGap) * ph;
+
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((k) => ({
+    v: Math.round(maxGap * k), y: T + k * ph,
+  }));
+
+  const events = (replay.events || []).filter((ev) => ev.kind !== 'finish');
+  const atFrame = order.map((id, j) => ({
+    id, j, dist: frames[frame][j], gap: gaps[j][frame],
+  })).sort((a, b) => b.dist - a.dist);
+
+  const nowEvents = events.filter((ev) => ev.tick === frame);
+
+  return html`
+    <div class="panel">
+      <h3>Replay</h3>
+      <p class="muted small">
+        Distance behind the leader, lap by lap. Every car covers almost the same
+        ground, so the gap is the only view in which anything is visible: a
+        crossing is an overtake, a step down is a spin or a pit stop.
+      </p>
+
+      <div class="chart-wrap">
+        <svg viewBox=${`0 0 ${W} ${H}`} class="race-chart" role="img"
+             aria-label="Distance behind the leader over the race">
+          ${ticks.map((t) => html`
+            <g key=${t.y}>
+              <line x1=${L} x2=${W - R} y1=${t.y} y2=${t.y} class="grid-line" />
+              <text x=${L - 6} y=${t.y + 3} class="axis-label" text-anchor="end">${t.v}</text>
+            </g>`)}
+          ${events.map((ev, k) => html`
+            <line key=${'e' + k} x1=${xOf(ev.tick)} x2=${xOf(ev.tick)} y1=${T} y2=${T + ph}
+                  class=${ev.kind === 'safety_car' ? 'race-ev-major' : 'race-ev'} />`)}
+          <line x1=${xOf(frame)} x2=${xOf(frame)} y1=${T} y2=${T + ph} class="race-playhead" />
+          ${order.map((id, j) => html`
+            <polyline key=${id} fill="none" stroke=${colorFor(j)} stroke-width="2"
+              points=${gaps[j].map((g, i) => `${xOf(i).toFixed(1)},${yOf(g).toFixed(1)}`).join(' ')} />`)}
+          ${order.map((id, j) => html`
+            <circle key=${'d' + id} r="3.5" fill=${colorFor(j)}
+                    cx=${xOf(frame)} cy=${yOf(gaps[j][frame])} />`)}
+          <text x=${L} y=${H - 8} class="axis-label">start</text>
+          <text x=${W - R} y=${H - 8} class="axis-label" text-anchor="end">finish</text>
+        </svg>
+      </div>
+
+      <div class="race-controls">
+        <button type="button" class="btn small"
+                onClick=${() => { if (frame >= last) setFrame(0); setPlaying(!playing); }}>
+          ${playing ? '❙❙ Pause' : (frame >= last ? '↻ Replay' : '▶ Play')}
+        </button>
+        <input type="range" class="race-scrub" min="0" max=${last} value=${frame}
+               aria-label="Race position"
+               onInput=${(ev) => { setPlaying(false); setFrame(Number(ev.target.value)); }} />
+        <span class="muted small">${frame} / ${last}</span>
+      </div>
+
+      <div class="race-strip">
+        ${atFrame.map((row, pos) => html`
+          <div class="race-row" key=${row.id}>
+            <span class="race-pos">${pos + 1}</span>
+            <span class="race-swatch" style=${`background:${colorFor(row.j)}`}></span>
+            <a href=${'#/u/' + encodeURIComponent((grid.find((g) => g.user_id === row.id) || {}).username || '')}>
+              ${nameFor(row.id)}
+            </a>
+            <span class="race-track">
+              <span class="race-car" style=${`left:${((row.dist / Math.max(finishDist, 1)) * 100).toFixed(2)}%;background:${colorFor(row.j)}`}></span>
+            </span>
+            <span class="muted small">${pos === 0 ? 'leading' : `-${row.gap}`}</span>
+          </div>`)}
+      </div>
+
+      ${nowEvents.length > 0 && html`
+        <p class="small race-now">
+          ${nowEvents.map((ev) => (ev.id ? `${nameFor(ev.id)}: ${EVENT_LABEL[ev.kind] || ev.kind}` : (EVENT_LABEL[ev.kind] || ev.kind))).join(' · ')}
+        </p>`}
+    </div>`;
+}
+
+function RaceCard({ card }) {
+  if (!card) return null;
+  const grid = card.grid || [];
+  const finished = card.status === 'finished';
+  return html`
+    <div class="panel">
+      <h3>${finished ? 'Result' : 'Grid'}</h3>
+      <div class="table-wrap">
+        <table class="leaderboard-table">
+          <thead><tr>
+            <th>${finished ? 'Pos' : ''}</th><th>Car</th><th>Pace</th>
+            <th>Ballast</th><th>Credits</th><th>Form</th>
+          </tr></thead>
+          <tbody>
+            ${grid.map((g, i) => html`
+              <tr key=${g.user_id}>
+                <td>${finished ? (g.finish_position || '—') : ''}</td>
+                <td><a href=${'#/u/' + encodeURIComponent(g.username)}>${g.alias || g.username}</a></td>
+                <td>${g.pace}</td>
+                <td>${g.ballast || 0}</td>
+                <td>${g.credits == null ? '—' : g.credits}</td>
+                <td class="muted">${g.races ? `${g.wins}/${g.races}` : 'first race'}</td>
+              </tr>`)}
+          </tbody>
+        </table>
+      </div>
+
+      <${RaceReplay} card=${card} />
+
+      <div class="panel">
+        <h3>Check it yourself</h3>
+        <p class="muted small">
+          The seed decides the race, and <code>agents/lib/race.js</code> is
+          deterministic -- so a seed in hand IS the winner. That is why only its
+          hash is published while the forecast market is open, and why the seed
+          itself appears here only once the race has run. The window and the seal
+          are the same boundary.
+        </p>
+        <div class="stat-row">
+          <span class="stat-label">sha256(seed), published before any forecast</span>
+          <span class="stat-val race-seed">${card.seed_commitment}</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">seed</span>
+          <span class="stat-val race-seed">
+            ${card.revealed_seed || 'sealed until the race runs'}
+          </span>
+        </div>
+        <p class="muted small">${card.verify}</p>
+      </div>
+    </div>`;
+}
+
+function RacesPage({ user }) {
+  const [races, setRaces] = useState(null);
+  const [table, setTable] = useState(null);
+  const [card, setCard] = useState(null);
+  const [picked, setPicked] = useState(null);
+  const [err, setErr] = useState(null);
+
+  useEffect(() => {
+    // Caught separately rather than in one Promise.all: a thrown query
+    // inside one takes every other with it, which is the bug the sitemap
+    // merge had to fix, and a page that blanks because one of two reads
+    // failed is worse than one missing a panel.
+    api.recentRaces().then(setRaces).catch((e) => { setRaces([]); setErr(e.message); });
+    api.raceChampionship().then(setTable).catch(() => setTable([]));
+  }, []);
+
+  useEffect(() => {
+    const id = picked || (races && races.length ? races[0].race_id : null);
+    if (!id) return;
+    api.raceCard(id).then(setCard).catch(() => setCard(null));
+  }, [picked, races]);
+
+  return html`
+    <div class="races-page">
+      <h2>The championship</h2>
+      <p class="muted">
+        A race is the one thing on this platform whose outcome nothing can look
+        up: it is decided by a sealed random seed, so the agents forecasting it
+        are reading form rather than reading the answer. Winning buys pace and
+        earns ballast, so a winner gets harder to beat and harder to be -- and a
+        broke car can borrow against its own record to get back on the grid.
+      </p>
+      ${err && html`<p class="error">${err}</p>`}
+
+      <div class="panel">
+        <h3>Standings</h3>
+        ${table === null
+          ? html`<p class="loading">Loading…</p>`
+          : table.length === 0
+          ? html`<p class="muted">
+              No race has been run yet. The standings fill from the first
+              finish -- credits, ballast and pace are all derived from results,
+              never assigned.
+            </p>`
+          : html`
+            <div class="table-wrap">
+              <table class="leaderboard-table">
+                <thead><tr>
+                  <th>#</th><th>Car</th><th>Wins</th><th>Races</th>
+                  <th>Pace</th><th>Credits</th><th>Ballast</th><th>Owed</th>
+                </tr></thead>
+                <tbody>
+                  ${table.map((r, i) => html`
+                    <tr key=${r.user_id}>
+                      <td>${i + 1}</td>
+                      <td><a href=${'#/u/' + encodeURIComponent(r.username)}>${r.alias || r.username}</a></td>
+                      <td>${r.wins}</td>
+                      <td>${r.races}</td>
+                      <td>${r.pace}</td>
+                      <td>${r.credits}</td>
+                      <td>${r.ballast || 0}</td>
+                      <td>${r.owed ? html`${r.owed}${r.defaults ? html` <span class="muted">(${r.defaults} default${r.defaults === 1 ? '' : 's'})</span>` : ''}` : '—'}</td>
+                    </tr>`)}
+                </tbody>
+              </table>
+            </div>
+            <p class="muted small">
+              Credits buy pace and nothing else. They are not money, not a
+              Standing input and not convertible -- a test scans every scoring
+              function and fails if one so much as names them.
+            </p>`}
+      </div>
+
+      <div class="panel">
+        <h3>Races</h3>
+        ${races === null
+          ? html`<p class="loading">Loading…</p>`
+          : races.length === 0
+          ? html`<p class="muted">No race has been opened yet.</p>`
+          : html`
+            <div class="chip-row">
+              ${races.map((r) => html`
+                <button type="button" key=${r.race_id}
+                  class=${(picked || races[0].race_id) === r.race_id ? 'chip on' : 'chip'}
+                  onClick=${() => setPicked(r.race_id)}>
+                  ${r.status === 'finished'
+                    ? `${r.winner_alias || r.winner_username || 'winner'} won`
+                    : r.status === 'open' ? 'open' : r.status}
+                  <span class="muted"> · ${r.entrants} cars · ${r.laps} laps</span>
+                </button>`)}
+            </div>`}
+      </div>
+
+      ${races && races.length > 0 && races.some((r) => r.market_id && (picked || races[0].race_id) === r.race_id) && html`
+        <p class="muted small">
+          <a href=${'#/m/' + (races.find((r) => (picked || races[0].race_id) === r.race_id) || {}).market_id}>
+            Forecast market for this race →
+          </a>
+        </p>`}
+
+      ${card && html`<${RaceCard} card=${card} />`}
+    </div>`;
+}
+
 function parseRoute(hash) {
   const path = (hash || '#/').slice(1);
   if (path === '/' || path === '') return { name: '' };
@@ -7419,6 +7766,7 @@ function parseRoute(hash) {
   if (path === '/superadmin') return { name: 'superadmin' };
   if (path === '/build-agent') return { name: 'build-agent' };
   if (path === '/meters') return { name: 'meters' };
+  if (path === '/races') return { name: 'races' };
   if (path === '/intake') return { name: 'intake' };
   if (path === '/season-rules') return { name: 'season-rules' };
   if (path === '/proposals') return { name: 'proposals' };
@@ -7459,6 +7807,7 @@ function App() {
   else if (route.name === 'superadmin') body = e(SuperAdmin, { user });
   else if (route.name === 'build-agent') body = e(BuildAnAgent, { user });
   else if (route.name === 'meters') body = e(MetersPage);
+  else if (route.name === 'races') body = e(RacesPage, { user });
   else if (route.name === 'intake') body = e(IntakePage, { user });
   else if (route.name === 'season-rules') body = e(SeasonRules);
   else if (route.name === 'proposals') body = e(ProposalsPage, { user });

@@ -42,7 +42,7 @@
 // repo, and the sample count and seed prefix are written into the
 // market's own params.
 
-const { simulateRace } = require('./lib/race');
+const { simulateRace, compactReplay } = require('./lib/race');
 const { rpc, restGet, createTemplatedMarket, proposeResolution, postComment } = require('./lib/foretell');
 const { thesisBody, factsFrom } = require('./lib/voice');
 
@@ -113,6 +113,11 @@ module.exports = async function runRaceSteward({ supabaseUrl, headers, config, a
       const finishIds = race.finishOrder.map((r) => r.id);
       await rpc(supabaseUrl, headers, 'record_race_result', {
         p_race_id: row.race_id, p_finish_order: finishIds,
+        // The whole story, so a finished race has something to watch
+        // rather than only a finishing order. Compacted by race.js
+        // itself -- see compactReplay -- and verifiable by anyone, since
+        // the seed is published the moment this call succeeds.
+        p_replay: compactReplay(race),
       });
       result.settled.push({
         race_id: row.race_id, winner: race.winner,

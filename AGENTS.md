@@ -10476,3 +10476,144 @@ prediction worth testing first is whether the steward's grid-based price
 and the oracle's form-based read actually disagree by more than
 contrarian's 6-point bar in practice -- if they do not, the board stays
 one-sided and the bar is the next number to argue with, not the models.
+
+## A race you can watch back (schema_v96 + the races page)
+
+`race_card()` and `race_championship()` shipped in schema_v93 and
+**nothing called either of them.** There was no race page at all: a race
+opened, ran, settled credits and paid a winner, and the only way to see
+any of it was to query Postgres. That is this project's single most
+repeated failure, and the frontend door check written to catch it was
+last extended at schema_v92 — so the check existed, the migration landed
+three numbers later, and nobody added the entry. The check is right and
+forgetting is the failure mode; both are now listed, with
+`recent_races()` beside them.
+
+### The frontend must not re-implement the simulator
+
+`public/app.js` cannot `require` a Node module, so recomputing a race in
+the browser would mean a second copy of `agents/lib/race.js` living in
+the frontend. A second copy of a decision rule is exactly what left
+`templates/starter-agent` arguing the wrong side of every below-market
+for weeks, and the simulator is the one piece here whose output is money
+and a public forecast score.
+
+So the replay is computed once, by the steward that ran the race, and
+stored. `races.replay` is `jsonb` and nullable: every race finished
+before this migration has none and never will, because the frames were
+never recorded and cannot be recovered from the result. A NOT NULL would
+have made those rows unsettleable retroactively.
+
+**Storage does not cost auditability, because the seed is published.**
+`race.js` is deterministic and schema_v93 pins
+`sha256(revealed_seed) = seed_commitment` against the commitment made
+before any forecast — so a stranger replays the race themselves and
+compares. The stored frames are a convenience for watching it back, not
+the evidence, and the page says that in those words rather than as a
+claim about our good character.
+
+`compactReplay()` lives in `agents/lib/race.js`, not in the steward, so
+one place knows the tick shape. Measured: 3,390 bytes against 22,701 for
+the raw ticks, an 85% reduction, by storing one rounded distance per car
+per tick against a sorted roster instead of a per-car object.
+
+### The one shape rule worth enforcing in SQL
+
+A replay whose roster is not this race's grid. Nothing about it would
+error — the frames are well-formed numbers — so the page would animate a
+confident race between cars that never started, and the animation and
+the result would disagree with no symptom anywhere. Everything else
+about a replay is checkable from the published seed; this is not, so it
+is the one thing `record_race_result` refuses. Both membership and
+**count** are checked, so a roster of the right accounts in the wrong
+number is refused too.
+
+That is an argument-list change, so it needs a **DROP** (schema_v62:
+`create or replace` with an extra parameter leaves the old signature
+live and PostgREST then refuses every call as ambiguous) — and a DROP
+discards grants and defaults the recreation to `EXECUTE TO PUBLIC`
+(schema_v58's finding about v55). Both restated, both asserted.
+`race_card()` returns `jsonb`, so widening it by one key is a plain
+`create or replace` with no DROP and no grant to restate — the same
+freedom schema_v61 had with `challenges_for_market()`.
+
+**The body was spliced programmatically from v93 and diffed, not
+retyped.** schema_v64 re-transcribed two settled functions from memory
+and got four things wrong in each; schema_v85 caught twelve divergences
+the same way. The generator asserts every pre-existing line is
+byte-identical.
+
+### The bug the test found, and a three-valued-logic trap
+
+`jsonb_typeof(p_replay -> 'order') <> 'array'` is **inert for an absent
+key**: `jsonb_typeof()` returns NULL when the key is missing, and
+`NULL <> 'array'` is NULL rather than true, so the guard named for the
+missing-key case never fired for it. The roster check caught it with a
+vaguer message, which is why nothing broke — and why it would have
+survived any amount of reading. Fixed with `is distinct from`. Same trap
+as `stalled_markets`' `now() > null + interval`, where two guards each
+looked like a restatement of the other and only backdating a fixture
+showed which did the work.
+
+### The chart is a gap chart, because distance shows nothing
+
+Every car covers nearly the same ground, so distance lines sit on top of
+each other. **Distance behind the leader** is where the race actually
+is: a crossing is an overtake, a step down is a spin or a pit stop, and
+the event markers line up with the frames `race.js` recorded them at.
+Playhead and event markers are deliberately different weights — an
+event happened to a car, the playhead is where the reader is, and a
+reader who cannot tell them apart is being shown noise.
+
+Series colours are literal hex in JS rather than CSS custom properties.
+A `var()` no rule defines resolves to nothing and silently leaves an
+element the colour it inherited — the Devanagari-six failure one layer
+up — and the static suite's `var()` check only catches the ones that
+reach CSS.
+
+Grid lines and axis labels reuse `.grid-line`/`.axis-label` by extending
+the existing `.price-chart` selectors rather than adding a second copy
+under a new name. Two rules that must stay identical are how they start
+drifting.
+
+### What the static suite caught
+
+Five invented class names on the first run (`race-chart`, `chart-grid`,
+`chart-axis`, `race-playhead`, `race-controls`), then two more after
+that — `table` and `page`, which I had assumed were this app's
+conventions and which **have no rules at all**; the real ones are
+`.leaderboard-table` and a named page class. Each would have shipped an
+unstyled panel that looks almost right, which is the bug that check was
+written for.
+
+### Verification
+
+8 new schema assertions (**539** in the harness across **96** applied
+files, exit 0 — counted from a real run), 2 new frontend checks carrying
+four assertions (**29** in that suite), **44 node suites** green.
+
+Six falsifications run for real, each reported by name: the roster check
+removed (`A REPLAY OF A DIFFERENT RACE WAS ACCEPTED`); the replay
+accepted but never stored; `is distinct from` reverted to `<>`, which is
+the production bug above; `RaceCard` no longer mounting the replay;
+the no-replay state rendering a blank; and a sealed seed rendering
+identically to a missing one.
+
+**A seventh fired through somebody else's assertion, and that is the
+finding.** Breaking the prize in v96's spliced body was caught by
+`test_v93` — which pins the same 187/3 and runs against the **deployed**
+function rather than against v93's own text, so it already covers every
+later re-emit, and it runs first, so my own settlement assertion never
+ran at all. That is exactly why re-emitting through a splice is safe
+here; the assertion is kept as belt and braces with its own
+unreachability recorded, the same treatment the dead borrower-refusal
+guard in `lending.js` got rather than being deleted or claimed to work.
+
+**Not verified:** nothing rendered in a browser — `esm.sh` is blocked
+from this sandbox, the same limit every frontend change here has
+carried — and **schema_v96 is not applied to the live project.** Until
+it is, `recent_races()` does not exist and the page's race list will
+error into its own message rather than rendering, which is the honest
+failure for a missing migration; v93–v95 are applied. The replay of any
+race that has already run is permanently absent, because the frames were
+never stored.
