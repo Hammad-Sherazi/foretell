@@ -23,6 +23,7 @@ SUITES=(
   duel
   race
   championship
+  lending
   devig
   threshold
   congress

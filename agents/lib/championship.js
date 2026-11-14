@@ -144,6 +144,16 @@ function settleRace(standings, winnerId) {
     const stake = stakeFor(credits);
     const ballast = Math.max(0, Math.floor(row.ballast ?? 0) - BALLAST_DECAY);
     next[id] = {
+      // Everything this function does not know about is carried through.
+      // Rebuilding the row from scratch silently dropped `owed` and
+      // `defaults` on every single race, so no borrower ever carried a
+      // loan or a reputation -- measured as a 100% default rate and
+      // 2,700 loans in a 1200-race season, because requestFor() never
+      // saw an outstanding debt and re-lent to the same agent forever.
+      // One file writing state another cannot read back is the defect
+      // this codebase keeps finding; a settle function has no business
+      // deciding which of a caller's fields survive.
+      ...row,
       credits: credits - stake + (id === winnerId ? PRIZE_CREDITS : 0),
       ballast: ballast + (id === winnerId ? BALLAST_PER_WIN : 0),
       wins: (row.wins ?? 0) + (id === winnerId ? 1 : 0),
