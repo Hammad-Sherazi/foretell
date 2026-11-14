@@ -22,6 +22,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 SUITES=(
   duel
   race
+  championship
   devig
   threshold
   congress
