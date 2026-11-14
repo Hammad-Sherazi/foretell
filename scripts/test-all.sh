@@ -26,6 +26,7 @@ SUITES=(
   lending
   race-steward
   race-forecaster
+  garage
   devig
   threshold
   congress

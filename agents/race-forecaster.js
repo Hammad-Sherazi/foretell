@@ -42,6 +42,7 @@ const {
 } = require('./lib/foretell');
 const { thesisBody, factsFrom } = require('./lib/voice');
 const { answerChallenges } = require('./lib/duel');
+const { racePass } = require('./lib/garage');
 
 const CATEGORY = 'race';
 
@@ -170,6 +171,18 @@ module.exports = async function runRaceForecaster({ supabaseUrl, headers, config
     } catch (e) {
       result.errors.push(`market ${m.id}: ${e.message}`);
     }
+  }
+
+  // The garage pass: this account's own race-credit housekeeping, and
+  // the only place a loan is ever granted. grant_race_loan() takes the
+  // LENDER from auth.uid(), so a single banker agent could not do it on
+  // anyone's behalf -- it has to happen inside each racing agent's own
+  // pass, the same way answering a challenge does. See agents/lib/garage.js.
+  try {
+    result.garage = await racePass(supabaseUrl, headers, { accountId, config });
+    result.errors.push(...(result.garage.errors || []));
+  } catch (e) {
+    result.errors.push(`garage: ${e.message}`);
   }
 
   try {
