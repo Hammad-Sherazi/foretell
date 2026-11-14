@@ -339,7 +339,49 @@ function compactReplay(result) {
     // triple the stored size to render the identical pixels.
     return order.map((id) => Math.round(byId.get(id) ?? 0));
   });
-  return { order, frames, events: result.events || [], laps: result.laps };
+  const events = result.events || [];
+
+  // TRAILING DEAD FRAMES, TRIMMED. The tick loop runs to totalTicks * 2
+  // and only breaks early when EVERY car has finished, so any race
+  // where one car does not finish keeps recording while the cars that
+  // did sit frozen on the line. Measured on a real four-car race: 400
+  // frames, nothing moved after 227 -- 43% of the payload and 43% of
+  // the chart's width spent on a race that was already over.
+  //
+  // Nothing is lost: every trimmed frame is identical to the one kept
+  // before it, by the definition used to find them. The chart then
+  // spends its whole width on the part where something happens, which
+  // is the entire reason the gap view exists rather than a distance
+  // view.
+  //
+  // Bounded by the last EVENT too, not just the last movement.
+  //
+  // BELT AND BRACES, and worth saying so rather than claiming it is
+  // load-bearing: removing this clause changed nothing across a
+  // twenty-seed sample, because every event is recorded on a tick where
+  // some car's distance moved -- a finish on the tick it crosses the
+  // line, a spin on the tick it loses ground. So the movement bound
+  // already covers it in practice.
+  //
+  // It is kept because the thing that makes it redundant is an
+  // incidental property of where events happen to be emitted, not a
+  // rule anyone stated, and an event pointing past the end of the
+  // frames would make a chart read `undefined` as a position. The TEST
+  // asserts the invariant rather than this clause, so a future change
+  // to event emission fails there instead of silently relying on it.
+  // Same treatment the dead borrower-refusal guard in lending.js got.
+  let lastFrame = 0;
+  for (let i = 1; i < frames.length; i++) {
+    if (frames[i].some((v, j) => v !== frames[i - 1][j])) lastFrame = i;
+  }
+  for (const ev of events) {
+    if (Number.isFinite(ev.tick) && ev.tick > lastFrame) lastFrame = ev.tick;
+  }
+  // A race is at least a start and an end, so never trim below two
+  // frames even if every car was immobile.
+  lastFrame = Math.min(frames.length - 1, Math.max(lastFrame, 1));
+
+  return { order, frames: frames.slice(0, lastFrame + 1), events, laps: result.laps };
 }
 
 module.exports = {

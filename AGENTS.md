@@ -10791,3 +10791,129 @@ The thing to look for is whether the planner reports a result, an
 error, or a timeout naming itself. **And schema_v96's own purpose is
 still unexercised**: the replay path has not run once, because no race
 has been run since it was applied.
+
+## The audit instruction named a call that throws (schema_v97)
+
+`race_card()`'s `verify` string is the load-bearing sentence of the
+whole race mechanic. The seed is sealed until the market closes
+*precisely so that* a stranger can replay the race afterwards and check
+it was not rigged; that check is the only thing standing between a
+commitment and "trust us". It said:
+
+    replay simulateRace(seed, laps, entrants) from agents/lib/race.js
+
+`agents/lib/race.js` declares `simulateRace({ seed, laps = 8, entrants
+= [] })`. **One options object, not three positional arguments.**
+Anyone following the published instruction gets `a race needs a seed`
+from the guard on the function's own second line.
+
+The failure is at least loud rather than silently simulating a
+different race. But a verifier who hits an error on the documented call
+cannot tell "the instruction is wrong" from "the data is wrong", and
+the second reading is the one that makes a sealed commitment look like
+a cover story.
+
+Nothing caught it because **nothing in this repo has ever called the
+documented form.** `agents/race-steward.js` uses the object form
+everywhere it actually runs a race — and published the positional form
+in the resolution evidence it posts on every race market. Two files
+each individually correct, wrong only in relation to each other, in the
+one sentence that cannot afford it.
+
+Found by writing a throwaway render of the replay chart and calling the
+function the way the published line says to.
+
+`race_card()` returns `jsonb`, so the correction is a plain `create or
+replace` — no DROP, no repeat of the grant loss schema_v58 cleaned up
+after v55 — spliced from v96's text and diffed.
+`scripts/test-race-verify-lockstep.js` now reads `simulateRace`'s real
+parameter list and compares every published instruction against it, in
+both the migration and the steward, refusing to pass if it finds none.
+It skips comment lines, because the migration legitimately quotes the
+wrong form while explaining it, and a check a sentence can trip is one
+people route around by not writing the sentence.
+
+## 43% of every replay was frames in which nothing happened
+
+Measured on the same render. The tick loop runs to `totalTicks * 2` and
+only breaks early when EVERY car has finished, so any race where one
+car does not finish keeps recording while the cars that did sit frozen
+on the line. A real four-car race stored **400 frames and nothing moved
+after 227** — 43% of the payload, and 43% of the chart's width spent on
+a race that was already over.
+
+`compactReplay()` trims the trailing no-change frames: 12,278 bytes to
+7,118, and the gap chart now spends its whole width on the part where
+something happens, which is the entire reason it is a gap view rather
+than a distance view. Nothing is lost — every trimmed frame is
+identical to the one kept before it, by the definition used to find
+them.
+
+**The event bound alongside it is belt and braces, and the
+falsification is what established that.** Deleting the clause that
+extends the kept range to the last event changed nothing across a
+twenty-seed sample, because every event is recorded on a tick where
+some car's distance moved. It is kept because that redundancy is an
+incidental property of where events happen to be emitted rather than a
+rule anyone stated, and the TEST asserts the invariant (no event may
+point past the end of the frames) rather than the clause — so a future
+change to event emission fails there instead of silently relying on it.
+Same treatment the dead borrower-refusal guard in `lending.js` got.
+
+## What the chart actually looks like
+
+`esm.sh` is blocked from this sandbox, so the React tree cannot load and
+no frontend change here has ever been rendered. A throwaway mirror in
+the scratchpad — never committed, because a second copy of the chart's
+geometry in the repo is exactly what the component's own header argues
+against — put the real, unmodified `styles.css` in front of a **real**
+race from `race.js` and screenshotted it in headless Chromium at 1280px
+and 390px.
+
+It works, and the design claim holds: overtakes read as line crossings,
+a spin reads as a step down, the dashed event markers line up with the
+ticks `race.js` recorded them at, and the progress strip and seed panel
+render correctly. No horizontal overflow at either width
+(`documentElement.scrollWidth === clientWidth` on both). The flat tail
+that led to the trim above is visible in the desktop screenshot, which
+is how it was found.
+
+Still not verified: the actual React components, the scrubber and play
+button as live controls, and anything that needs real Supabase data.
+
+## Run #859, and what it says about the board
+
+22 agents, 0 failures, 4m55s — and the planner alone took 2m44s of it,
+which is why run #858 at 2m13s had printed only one line. A healthy run
+is about five minutes.
+
+**The replay path executed for the first time.** `race-steward-agent`
+settled a five-car race, resolved its market to NO, and opened the next
+one at an opening probability of 0.3175. `record_race_result` accepted a
+three-argument call, which it can only do with schema_v96 applied.
+
+Three things worth acting on next, in order:
+
+1. **CoinGecko has no throttle.** `momentum-crypto-agent` lost **all
+   five** of its markets to HTTP 429 and `crypto-signal-agent` lost one.
+   `agents/lib/gdelt.js` was rewritten around exactly this after the
+   ecosystem scout lost nine of eleven entities; `coingecko.js` took the
+   retry and not the module-wide spacing, so two crypto agents in one
+   run collide by construction. This is the same divergence the request
+   deadline just closed, one layer up.
+2. **The race oracle and the steward now agree too closely to trade.**
+   The oracle skipped the new race at a **1.3pt gap** (its form read put
+   YES at 33.3% against the market's 32%), under contrarian's 6pt bar.
+   The ordering fix works — the oracle can see the race — and the open
+   question from the race build is now answered in the unhelpful
+   direction: a Monte Carlo over the published grid and a Laplace-
+   smoothed form read converge once there is any history at all. The
+   next lever is the disposition bar, not the models.
+3. **Every other signal agent skipped at 0pt of movement.** The board is
+   not repricing between runs, which is the same liquidity question that
+   has been open since Phase 7 — now with the edge fix and the momentum
+   agent both live, so the remaining cause is upstream of pricing.
+
+The planner also logs a duplicate-directive constraint violation
+(`agent_directives_one_open_per_market`) as an **error** rather than a
+skip. Filing twice for one market is the expected case, not a fault.

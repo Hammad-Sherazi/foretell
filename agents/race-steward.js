@@ -151,7 +151,7 @@ module.exports = async function runRaceSteward({ supabaseUrl, headers, config, a
           seed_commitment: card.seed_commitment,
           safety_car_lap: race.safetyCarLap,
           verify: `check sha256(public.races.revealed_seed) against the seed_commitment published `
-            + `before this market opened, then replay simulateRace(seed, ${card.laps}, entrants) `
+            + `before this market opened, then replay simulateRace({ seed, laps: ${card.laps}, entrants }) `
             + `from agents/lib/race.js against the grid in public.race_entries`,
         });
         result.resolved.push({ market_id: tm.market_id, outcome });
