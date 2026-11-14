@@ -64,6 +64,38 @@ async function topUpAccount(supabaseUrl, headers, serviceHeaders, accountId) {
   return { claimed, errors };
 }
 
+// A PRODUCER MUST RUN BEFORE ITS CONSUMER, WITHIN A RUN. Two handlers
+// create something the same run's later handlers read, and `slug.asc`
+// does not know that.
+//
+//   planner       fills the directive queue every other handler claims from
+//   race-steward  opens the race market race-forecaster forecasts
+//
+// The planner was already here for the first reason. The steward was not,
+// and the cost was measured rather than reasoned: on run 857,
+// `race-oracle-agent` ran at 22:30:28 and `race-steward-agent` created
+// the market at 22:30:37 -- nine seconds later, because the slug sorts
+// after it. The oracle reported `reacted: [], skipped: []`, an empty
+// board, because the thing it exists to forecast did not exist yet.
+//
+// That is not self-correcting on the next run. A race market closes 50
+// minutes after it opens (`resolvesAt: race.runs_at`, which schema_v36's
+// trigger copies to `closes_at`), and GitHub delivers ~18% of this
+// workflow's scheduled runs -- 30 of 168 over a measured week, so about
+// every 5.6 hours. The next run therefore arrives hours after the window
+// shut, and schema_v36 correctly refuses every order on it. So the
+// forecaster could never forecast a race, on any run, ever.
+//
+// Ordered rather than widened: raising the window to exceed the run gap
+// would also work and would make every race many hours long, trading the
+// whole mechanic's pace for a scheduler quirk. Running the producer first
+// costs nine seconds.
+const RUNS_FIRST = ['planner', 'race-steward'];
+const producerRank = (h) => {
+  const i = RUNS_FIRST.indexOf(h);
+  return i === -1 ? RUNS_FIRST.length : i;
+};
+
 async function main() {
   const { SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY } = process.env;
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !SUPABASE_SERVICE_ROLE_KEY) {
@@ -137,12 +169,10 @@ async function main() {
     }
   }
 
-  // The planner runs first, deliberately: every other handler reads the
-  // directive queue it fills, so a subject flagged this run is claimable in
-  // the same run rather than an hour later. Done here rather than in the
-  // query because PostgREST's `order` takes columns, not expressions -- an
-  // `order=handler.eq.planner.desc` would simply have been rejected.
-  agents.sort((a, b) => (a.handler === 'planner' ? -1 : 0) - (b.handler === 'planner' ? -1 : 0));
+  // See RUNS_FIRST above: a producer runs before the handlers that read
+  // what it produced, in the same run. Stable within each rank, so
+  // everything else keeps its slug order.
+  agents.sort((a, b) => producerRank(a.handler) - producerRank(b.handler));
 
   let failures = 0;
 

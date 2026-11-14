@@ -522,6 +522,41 @@ const AGENT = {
       'the harness never drains, so buffered rows accumulate across a 56-call run');
   });
 
+  test('a producer runs before the handler that reads what it produced', () => {
+    // MEASURED, not reasoned. On run 857 race-oracle-agent ran at
+    // 22:30:28 and race-steward-agent opened the market at 22:30:37 --
+    // nine seconds later, because `slug.asc` puts "oracle" before
+    // "steward". The oracle reported an empty board and could never have
+    // forecast a race on any run: the market closes 50 minutes after it
+    // opens, and this workflow receives about one run every 5.6 hours.
+    const src = fs.readFileSync(path.join(__dirname, '../agents/orchestrator.js'), 'utf8');
+    const code = src.split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n');
+
+    const m = code.match(/const RUNS_FIRST = \[([^\]]*)\]/);
+    assert.ok(m, 'no RUNS_FIRST list -- the ordering is back to slug.asc alone');
+    const first = m[1].split(',').map((x) => x.trim().replace(/'/g, '')).filter(Boolean);
+
+    // Both producers, and the planner's own reason is unchanged.
+    for (const h of ['planner', 'race-steward']) {
+      assert.ok(first.includes(h), `${h} fills something a later handler reads but does not run first`);
+    }
+    // The steward must precede the forecaster, which is the whole point.
+    assert.ok(!first.includes('race-forecaster'),
+      'race-forecaster is in RUNS_FIRST -- it is the consumer, not the producer');
+
+    // And the sort must actually use the rank rather than still special-casing
+    // one handler by name.
+    assert.ok(/producerRank\(a\.handler\)\s*-\s*producerRank\(b\.handler\)/.test(code),
+      'the sort does not use producerRank, so RUNS_FIRST is decorative');
+
+    // Exercise the real list through the real ranker shape: steward before oracle.
+    const rank = (h) => (first.indexOf(h) === -1 ? first.length : first.indexOf(h));
+    assert.ok(rank('race-steward') < rank('race-forecaster'),
+      'the steward still sorts after the forecaster -- the race market will not exist yet');
+    assert.ok(rank('planner') < rank('crypto-signal'),
+      'the planner lost its precedence over the handlers that claim its directives');
+  });
+
   test('every provisioning choice names a script that exists', () => {
     // A choice option naming a missing file fails only at runtime, as
     // `Cannot find module` buried in an Actions log -- and the one person
