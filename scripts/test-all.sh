@@ -24,6 +24,7 @@ SUITES=(
   race
   championship
   lending
+  race-steward
   devig
   threshold
   congress

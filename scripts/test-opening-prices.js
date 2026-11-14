@@ -181,6 +181,13 @@ const PRODUCERS = [
   // of how uncertain the day is, rather than a volatility estimated from
   // a single observation. See agents/lib/weather.js.
   'agents/weather-factory.js',
+  // The race CAN be priced, and from a stronger input than any other
+  // factory has: the grid is public and fixed, race.js is deterministic,
+  // so P(this agent wins) over the seed distribution is not a proxy for
+  // the answer -- it IS the distribution the answer is drawn from. It is
+  // estimated by Monte Carlo over other seeds, never the sealed one,
+  // which the steward cannot read until after the market has closed.
+  'agents/race-steward.js',
   'agents/meter-factory.js',
   'agents/moltbook-bridge.js',
   'agents/platform-volume.js',
