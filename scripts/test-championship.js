@@ -204,4 +204,46 @@ function season({ races = 400, ratchet = false, ballast = BALLAST_PER_WIN, decay
   ok('race credits cannot reach a balance, an order, or any forecasting score');
 }
 
+// -- the lockstep with the ledger ----------------------------------------
+// settleRace() here is the SIMULATION MODEL -- it is what 1200 races of
+// tuning ran through, and every number in this file's own header comes
+// from it. public.record_race_result() in schema_v93 is the LEDGER, and
+// it is the only implementation that moves a real credit.
+//
+// Two implementations of one rule is this codebase's signature defect:
+// two files each individually correct, wrong only in relation to each
+// other. So both pin the SAME worked case, and
+// scripts/schema-test/test_v93_races.sql asserts these exact numbers on
+// the SQL side. If they ever disagree, the tuning in this file's header
+// has stopped describing what actually happens to agents, and one of
+// these two tests says so.
+{
+  const st = {
+    win:  { credits: 100, ballast: 0, wins: 0, races: 0 },
+    lose: { credits: 100, ballast: 0, wins: 0, races: 0 },
+  };
+  const car = champ.carFor(st.win);
+  assert.strictEqual(car.stake, 33, 'a fresh 100-credit car stakes 33');
+  assert.strictEqual(car.pace, 63, 'a fresh 100-credit car has pace 63');
+
+  const after = champ.settleRace(st, 'win');
+  assert.strictEqual(after.win.credits, 187,
+    `winner ends on ${after.win.credits}, but the ledger pins 100 - 33 + 120 = 187`);
+  assert.strictEqual(after.win.ballast, 3,
+    `winner ends on ${after.win.ballast} ballast, but the ledger pins max(0, 0 - 2) + 3 = 3`);
+  assert.strictEqual(after.lose.credits, 67,
+    `loser ends on ${after.lose.credits}, but the ledger pins 100 - 33 = 67`);
+  assert.strictEqual(after.lose.ballast, 0,
+    'a loser\'s ballast is floored at 0, never negative');
+
+  // And the clamp ordering, which was a real bug: capping
+  // base + bought - ballast let the clamp absorb the penalty, so a
+  // 600-credit car carrying 6 ballast lost ONE point instead of six and
+  // the anti-runaway mechanism was inert while the economy was tuned
+  // around it.
+  assert.strictEqual(champ.carFor({ credits: 600, ballast: 6 }).pace, 94,
+    'ballast must cost its full value AFTER the purchase is capped');
+  ok('the model and schema_v93\'s ledger pin the same worked case (187/3, 67/0, 94)');
+}
+
 console.log(`\n${n} passed, all green`);
