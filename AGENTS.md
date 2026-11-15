@@ -10917,3 +10917,135 @@ Three things worth acting on next, in order:
 The planner also logs a duplicate-directive constraint violation
 (`agent_directives_one_open_per_market`) as an **error** rather than a
 skip. Filing twice for one market is the expected case, not a fault.
+
+## CoinGecko had neither the throttle nor the retry (agents/lib/coingecko.js)
+
+The top item from run #859: `momentum-crypto-agent` lost **all five** of
+its markets to HTTP 429 and `crypto-signal-agent` lost one.
+
+The file's own header said *"generous rate limit for the volume this
+needs (a couple of calls per hourly orchestrator run)"*. Both halves had
+stopped being true and nobody revisited the sentence. Measured from the
+run log rather than assumed: **four of the six call sites sit inside a
+per-market loop** (`crypto-signal`, `generic-crypto-signal`,
+`crypto-factory`'s due-market sweep, `moltbook-bridge`), so N open
+markets cost N calls per agent — and every crypto agent in that run
+executed within **thirteen seconds** of the others (23:28:43 → 23:28:56).
+That is a burst, not a trickle.
+
+**This is the divergence this file keeps naming, for the third time.**
+`gdelt.js` was rewritten around exactly this failure after the ecosystem
+scout lost nine of eleven entities. `openmeteo.js` then copied gdelt's
+throttle and left its retry behind, and the first transient reset cost a
+whole agent's run. This file took **neither** — and worse, two of its
+three helpers used a bare `fetch` with no retry at all, so a single 429
+killed each market outright rather than being retried.
+`pricesWithChange` escaped only because it was written later, for web
+traffic, and was given `fetchWithRetry` at birth.
+
+Three fixes, and the order matters because each shrinks what the next
+has to absorb:
+
+1. **A cache**, which removes calls rather than spacing them. Asking
+   three times for bitcoin's price in one thirteen-second burst is not
+   three measurements, it is one measurement and two rate-limit charges.
+   120s TTL — long enough to cover a run's crypto burst end to end,
+   and the process dies between runs, so it is bounded by the run
+   either way.
+2. **A throttle**, so what remains is spaced. Deliberately **not**
+   gdelt's 5s: that number exists to clear GDELT's own documented
+   one-request-per-5-seconds window, and copying it would be copying an
+   answer to a different question — which is the mistake `openmeteo.js`'s
+   header already records making.
+3. **Retry on every helper**, so a 429 that still happens costs a
+   backoff rather than a market.
+
+The **promise** is cached rather than the resolved value, so two callers
+arriving before the first response share one request. Not load-bearing
+today — agents run sequentially — but it is the difference between one
+request and two the day a handler uses `Promise.all`. And a **failed read
+is evicted rather than cached**: caching a rejection would turn one 429
+into a two-minute outage for every agent behind it, which is the original
+bug centralised and made longer-lived, exactly the trap
+`api/home-ticker.js`'s own caching rule names.
+
+**CONFIDENCE:** `api.coingecko.com` is unreachable from the build sandbox
+(measured: `fetch failed`), the same egress policy that blocks `esm.sh`,
+`api.open-meteo.com` and `nasstatus.faa.gov`. The numbers are chosen from
+the shape of our own traffic and have **not** been validated against a
+real 429 boundary. The first live run is the test, and the thing to read
+is whether `errors` names CoinGecko at all.
+
+### Two of my own tests were wrong, both found by falsifying
+
+- **The collapse check proved nothing.** Its first draft read
+  price+change, then called `_resetCache()`, then read the plain price —
+  so the two never shared a cache and a key that collapsed them could
+  not show up. Keying the cache on the coin id alone was caught by a
+  *different* test two cases earlier while this one passed. Fixed by
+  making the order load-bearing (plain read first, populating the entry a
+  collapsed key would wrongly serve) and asserting on the **change**
+  figure rather than the price — that is the field that actually differs,
+  and the field `momentum` derives its SIDE from, so serving the wrong
+  one picks the wrong side of a market.
+- **The count floor printed a false message.** It counted *passes*, so
+  two ordinary failures made it report "the suite was cut short", sending
+  a reader to look for a truncation that never happened. It counts tests
+  *attempted* now, which is the only thing that detects the early-exit it
+  exists for.
+
+And the cache broke two existing suites by leaking between **test
+cases** — one case's stubbed price served to the next, which showed up
+as an assertion reading `1002` where it expected `null`, `1002` being a
+figure stubbed three cases earlier. That is test isolation rather than a
+behaviour claim, so both suites reset per case: a case is logically a
+run, and the cache is per-run state.
+
+### Verification
+
+10 new assertions in `scripts/test-coingecko.js`, **46 node suites**
+green, harness untouched (no migration).
+
+Six falsifications run for real: no cache (`five per-market reads made 5
+requests -- this is what cost momentum-crypto-agent all five of its
+markets`), a bare fetch restored, a rejection cached, the throttle
+removed, the value cached instead of the promise, and the coin id used as
+the cache key. **Three reported through a different assertion than
+expected** — fine, each genuinely failed the suite, but it is why the
+collapse check had to be re-examined rather than trusted.
+
+## Run #861: the oracle traded, and a claim of mine it refutes
+
+22 agents, 0 failures, 5m36s, on schema_v97. **No CoinGecko 429 anywhere
+in the run** — though that is one quiet run rather than evidence the fix
+works, since the fix was not deployed when it ran.
+
+```
+race-oracle-agent   evidence 25% vs market 45% -> NO,  strength 20, traded
+throwmetheball      DOGE -9.87% 24h            -> YES, strength 6.1, traded
+```
+
+**The oracle traded on a twenty-point gap.** Last session it skipped the
+new race at 1.3pt and I wrote into this file that *"a Monte Carlo over
+the published grid and a Laplace-smoothed form read converge once there
+is any history at all"* and that the next lever was the disposition bar
+rather than the models. With three races of real form they diverge by
+twenty points. That conclusion was drawn from a single observation on a
+race with no history at all — which is precisely the regime
+`race-forecaster.js`'s own header predicts the two will agree in, and I
+read it as the steady state. The models are fine; the bar is fine.
+
+Also first-time: `performance-reporter` wrote **its first ever report**
+(`news-signal-agent`, 216 chars), so that path is live rather than
+theoretical.
+
+**Worth reading next, and new since last session:** `llm: 10 call(s)
+logged, 3 accepted, 7 rejected`. A 30% acceptance rate in production
+against the 88% the golden-case eval measured. schema_v91 is applied, so
+`reject_reason` is recorded per call and `model_call_stats(7)` will name
+which rule is firing — and the eval's own closing note predicted exactly
+one candidate: `price` is passed to the model raw, so a sub-dollar coin
+(DOGE at 0.715705 in this very run) hands the model a figure it will
+round, and a rounded fact is not the fact. Two accounts were skipped by
+the reporter for `no usable text`, which is the same failure reaching a
+different surface.

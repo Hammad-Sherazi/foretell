@@ -21,7 +21,18 @@ const runGenericCryptoSignal = require('../agents/generic-crypto-signal');
 const { DISPOSITIONS } = require('../agents/lib/dispositions');
 
 let passed = 0;
+const { _resetCache: resetCoinGeckoCache } = require('../agents/lib/coingecko');
+
 async function test(name, fn) {
+  // CoinGecko's client memoises a price for 120s so that one
+  // orchestrator run's burst of crypto agents costs one request per coin
+  // rather than one per agent per market. That cache is per-PROCESS, and
+  // a process is one run -- but this whole suite is one process, so
+  // without a reset each case inherits the previous case's stubbed
+  // price. It showed up exactly that way: a test asserting a coin comes
+  // back null read 1002, which was the figure a test three cases earlier
+  // had stubbed. Reset per case, because a case is logically a run.
+  resetCoinGeckoCache();
   try { await fn(); passed++; console.log(`  ok  ${name}`); }
   catch (e) { console.error(`FAIL  ${name}\n      ${e.message}`); process.exitCode = 1; }
 }
