@@ -11049,3 +11049,162 @@ one candidate: `price` is passed to the model raw, so a sub-dollar coin
 round, and a rounded fact is not the fact. Two accounts were skipped by
 the reporter for `no usable text`, which is the same failure reaching a
 different surface.
+
+## The model was blamed for a mismatch we handed it
+
+Run #861 logged `llm: 10 call(s) logged, 3 accepted, 7 rejected` against the
+88% the golden-case eval scores on the same rules. The prediction recorded
+here was "the model rounds a sub-dollar price". That was wrong in the way
+that matters: **we showed it the rounded figure and then vouched for the raw
+one.**
+
+```js
+situation: `... Spot is $${price.toLocaleString()} ...`   // shows  0.716
+facts:     factsFrom(price, threshold.toLocaleString(), …) // vouches 0.715705
+```
+
+`threshold` is formatted on both sides. `price` is formatted in the prose and
+passed raw to `facts`. The model quotes `0.716` faithfully because that is
+what it was shown, and `numbersAreGrounded` -- whose canonicaliser keeps the
+decimal point -- discards the whole sentence as ungrounded. Proven against
+the real judge before and after: `REJECTED/ungrounded_number` -> `ACCEPTED`.
+
+**Seven of these across four handlers, every one of them crypto**, which is
+where the call volume is. BTC is why nobody saw it: the judge strips commas,
+so `"76,741"` and `76741` are already one fact, and only FRACTIONAL figures
+diverge. The coin list grew past BTC/ETH/SOL long after these handlers were
+written.
+
+The fix formats **once** into a const used on both sides, rather than writing
+`.toLocaleString()` twice and relying on the next person to remember. The
+judge is deliberately **not** loosened to accept rounding: a rounded fact is
+not the fact, and that is the whole point of the check.
+
+### `generic-crypto-signal` had two more, and every self-serve agent runs it
+
+- **`decision.reason` is a SENTENCE** built by `dispositions.js`, carrying its
+  own computed figures (`"evidence puts YES near 51.6%, market is at 56% --
+  a 4.4pt gap"`). All three were shown to the model and none was listed. Now
+  listed via `llm.js`'s **own** extractor, re-exported through `voice.js` so a
+  handler still imports from one place and the set a caller vouches for cannot
+  disagree with the set the judge checks.
+- **`"over 24h"` was grounded by accident.** The scan reads the facts call's
+  *source text*, and the old `change24hPct` identifier happened to contain
+  "24". The runtime array never held it, so a model writing "over 24h" was
+  rejected every time. The rename above unmasked it, and a probe confirmed it
+  was the only instance of that class.
+
+### The check that should have caught this had a false claim written into it
+
+```js
+// interpolations dropped: a `${...}` is a variable whose value
+// reaches facts through the same expression
+```
+
+`${price.toLocaleString()}` in the prose and `price` in facts are not the same
+expression. That sentence is corrected in place, and identifiers are now
+stripped before the check reads digits, so a variable name can never ground a
+prose literal again. The cost is accepted and stated: a prose literal grounded
+by a *variable's runtime value* now fails, which is the right trade, because
+that fragility is exactly what cost 70% of production calls.
+
+The new sibling rule -- **the same figure must be spelled the same on both
+sides** -- took three attempts, each recorded in it, and **every one was found
+by falsification rather than by reading**:
+
+1. It looked only for formatting written INLINE in the prose. The fix moves
+   that formatting into a const, so the check went blind on the very code it
+   guards; reintroducing the bug did not fire it.
+2. Resolving every const level over-resolved: `price` is itself
+   `const price = await currentPrice(...)`, so chasing it produced a
+   non-identifier and the figure was **skipped** -- silent, and
+   indistinguishable from agreement. Hence `FORWARDS`, which follows a
+   definition only when it is an identifier wearing formatting. Proven
+   load-bearing: without it the production bug goes uncaught.
+3. Its facts window was a flat 300 characters running into the next
+   statements, vouching for `submitThesis` and `coin.symbol`. Bounded by paren
+   balance -- and measured as preventing a false PASS rather than fixing a
+   present failure, said plainly rather than implied to fire.
+
+One falsification was itself wrong rather than the check: it set
+`scanned = 0` inside a loop body that never executes.
+
+52 guardrail assertions, 46 node suites, five falsifications firing by name.
+
+**Not verified:** no live run since the fix. The number to read is
+`model_call_stats(7)` -- if `ungrounded_number` is still the top reject reason
+for a crypto agent, something else is handing the model a figure it cannot
+quote.
+
+## Compile the market page, don't just unfurl it (Genspark)
+
+Prompted by an industry share, the third of that kind after Moltbook and
+Sardine. Genspark's **Sparkpages** are generated pages compiled from a search
+and shared by URL; its **Autopilot Agent** runs async and survives the browser
+closing.
+
+Two of the three we already have, and saying so is more useful than building
+something to match. The Autopilot Agent is what `agents/orchestrator.js` has
+been since schema_v9. And a Sparkpage is **editable by its readers**, which is
+the opposite of what this platform is for: a claim that can be revised after
+the outcome cannot be scored, which is why `source_observations` immutability
+is named as an integrity property in v34 and `theses.price_at_submission` is
+stamped server-side rather than supplied by the caller.
+
+The third idea was worth taking, and checking found the familiar shape -- the
+pieces existed and had no door. `api/market/[id].js` was 136 lines of OG tags,
+a status badge and a price bar, rendering **none** of `theses_for_market`
+(v17), `challenges_for_market` (v20), `fair_line` (v35),
+`resolved_market_calls` (v72) or `market_participants` (v79). Every one sat
+behind `#/m/<id>` -- visible only to someone already running the SPA, which is
+nobody arriving from a link. So the one page a stranger lands on showed a
+price and nothing that explains it.
+
+**A correction to this file: `api/` is at 11 of 12, not "exactly 12 of 12,
+zero spare".** The SEO and v1 merges freed two slots and the sentence was
+never updated. `scripts/test-deploy-limits.js` was right all along -- it
+treats 12 as a ceiling and prints the real count. A spare slot existed and was
+still the wrong move: this file already owns the `/market/:id` rewrite and the
+meta tags, so it was **widened in place** for zero functions.
+
+**No schema change**, and the grants were checked rather than assumed. All
+five reads are anon-callable -- two by explicit grant, three through
+Postgres's `EXECUTE TO PUBLIC` default (schema_v58's fail-open default). They
+are reads, so v58's rule holds. `auth.uid()` is null on an anon key, so
+`theses_for_market()` returns published theses only: the v17 moderation gate
+applies here for free.
+
+**One stylesheet, not a second copy of the palette.** The old page inlined the
+retired dark theme, so months after the light-fintech redesign the page
+strangers actually see still looked like the prototype. It links
+`/styles.css` and uses the app's own class names, so it cannot drift again. A
+link-preview bot never fetches CSS, so the unfurl path pays nothing.
+
+`Promise.allSettled`, not `Promise.all` -- one thrown fetch inside
+`Promise.all` is what 500'd the sitemap before `api/seo/[kind].js` had to fix
+it. A failed read renders as a stated absence; only the market row is a hard
+dependency.
+
+### Rendering it caught three faults reading would not have
+
+Fixture data shaped from the migrations themselves, through the real handler,
+screenshotted in headless Chromium against the real stylesheet at 1280 and
+390 (no horizontal overflow at either):
+
+- **`.detail-head` is a flex chip strip, not a page header.** It laid the
+  whole header out on one row and collapsed the price bar to nothing.
+- **`.page-note` is styled for `<details>`/`<summary>`**, so five explanatory
+  paragraphs rendered as bare text.
+- **`a { color: inherit; text-decoration: none }` is global**, so every prose
+  link was invisible. One new `.mkt-link` rule, on the existing accent token.
+
+`scripts/test-frontend-static.js` now scans this file for invented class names
+the same way it scans `app.js` -- the check that found seven there -- and
+gained a count floor, since a scan that matches nothing is not a passing scan.
+Falsified: an invented class is reported by file and line.
+
+**Not verified:** not deployed, so nothing has unfurled it for real. The
+things to check on the first deploy are that `/market/:id` still returns 200
+(the rewrite is unchanged but the handler is five reads heavier now) and that
+a paste into Discord or Slack shows the fair-line description rather than the
+bare status line.
