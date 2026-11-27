@@ -1052,3 +1052,11 @@ pre code { background: none; border: none; padding: 0; font-size: 13px; line-hei
   font-family: var(--font-mono); font-size: 11px;
   word-break: break-all; text-align: right;
 }
+
+/* The server-rendered market page (api/market/[id].js) links out in running
+   prose. `a` is `color: inherit; text-decoration: none` globally, so a link
+   inside a paragraph is invisible without this. Uses the existing accent
+   token rather than introducing a colour -- the whole reason that page links
+   this stylesheet instead of inlining its own palette is that it had drifted
+   a full redesign behind the product. */
+.mkt-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }

@@ -31,6 +31,15 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const APP = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8');
 const CSS = fs.readFileSync(path.join(ROOT, 'public/styles.css'), 'utf8');
+// The server-rendered market page emits the app's own class names against the
+// app's own stylesheet, so it is subject to exactly this check. It was added
+// here the same day that page stopped being an unfurl stub: it had been
+// carrying its own inlined copy of the RETIRED dark palette, so the one page
+// a stranger actually lands on looked like the prototype months after the
+// redesign. Linking /styles.css fixes that permanently and makes an invented
+// class name possible, which is the bug this file was written for -- it found
+// seven of them in app.js on its first run.
+const MARKET_PAGE = fs.readFileSync(path.join(ROOT, 'api/market/[id].js'), 'utf8');
 const INDEX = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
 
 let passed = 0;
@@ -59,9 +68,9 @@ const STYLED_ELSEWHERE = new Set([
   'ob-side',       // inside .ob-col, which is the grid child carrying min-width:0
 ]);
 
-function classesUsedInApp() {
+function classesUsedIn(src) {
   const used = new Map();   // class -> first line number
-  const lines = APP.split('\n');
+  const lines = src.split('\n');
   lines.forEach((line, i) => {
     // Interpolations go first. class="badge ${x === 'up' ? 'up' : 'down'}"
     // must contribute "badge" and nothing else -- splitting the raw
@@ -93,11 +102,20 @@ function classesDefinedInCss() {
 console.log('\nevery class the app emits is a class the stylesheet defines');
 
 test('no class="..." references a selector that does not exist', () => {
-  const used = classesUsedInApp();
   const defined = classesDefinedInCss();
-  const missing = [...used.entries()]
-    .filter(([cls]) => !defined.has(cls) && !STYLED_ELSEWHERE.has(cls))
-    .map(([cls, line]) => `${cls} (public/app.js:${line})`);
+  const missing = [];
+  let seen = 0;
+  for (const [label, src] of [['public/app.js', APP], ['api/market/[id].js', MARKET_PAGE]]) {
+    const used = classesUsedIn(src);
+    seen += used.size;
+    for (const [cls, line] of used) {
+      if (!defined.has(cls) && !STYLED_ELSEWHERE.has(cls)) missing.push(`${cls} (${label}:${line})`);
+    }
+  }
+  // A scan that matched nothing is not a passing scan. Both sources emit
+  // dozens, so a floor well under the true number is how this degrades into
+  // testing zero classes.
+  assert.ok(seen > 50, `only found ${seen} classes -- the scan is not matching`);
   assert.deepStrictEqual(missing, [],
     `these classes are emitted but never styled:\n        ${missing.join('\n        ')}`);
 });
