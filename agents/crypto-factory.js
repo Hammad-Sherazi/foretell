@@ -206,18 +206,28 @@ module.exports = async function runCryptoFactory({ supabaseUrl, headers, config,
     // was duplicated in two factories and about to be duplicated in ten
     // more handlers, which is how the flat `price: 55` ended up in six
     // places and `skipped: null` in one of nineteen.
+    // Every figure the model is SHOWN must be the identical STRING listed in
+    // `facts`. toLocaleString() renders a sub-dollar price to three decimals
+    // (0.715705 -> "0.716"), so showing the formatted figure while listing
+    // the raw one made the model's faithful echo fail grounding on every
+    // fractional-priced coin -- and the rejection blamed the model for a
+    // mismatch we handed it. Formatted ONCE into a const used on both
+    // sides, so the two cannot diverge. BTC survived only by luck: the
+    // judge strips commas, so "76,741" and 76741 are already one fact.
+    const spotText = price.toLocaleString();
+    const thresholdText = threshold.toLocaleString();
+    const volText = (dailyVol * 100).toFixed(1);
+    const openingText = probabilityToCents(openingProbability);
+    const changeText = Number.isFinite(change24hPct) ? change24hPct.toFixed(2) : null;
+
     const body = await thesisBody({
       slug, marketId: market.id, baselineBody,
       situation: `A market just opened asking whether ${coin.symbol} will be ${direction} `
-        + `$${threshold.toLocaleString()} in ${windowHours} hours. Spot is `
-        + `$${price.toLocaleString()}, estimated daily volatility ${(dailyVol * 100).toFixed(1)}%, `
+        + `$${thresholdText} in ${windowHours} hours. Spot is `
+        + `$${spotText}, estimated daily volatility ${volText}%, `
         + `and a log-normal read with no drift puts it at `
-        + `${probabilityToCents(openingProbability)}%.`,
-      facts: factsFrom(
-        price, threshold.toLocaleString(), windowHours,
-        probabilityToCents(openingProbability), (dailyVol * 100).toFixed(1),
-        Number.isFinite(change24hPct) ? change24hPct.toFixed(2) : null,
-      ),
+        + `${openingText}%.`,
+      facts: factsFrom(spotText, thresholdText, windowHours, openingText, volText, changeText),
     });
 
     const thesis = await submitThesis(supabaseUrl, headers, {

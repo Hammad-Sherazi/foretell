@@ -108,4 +108,14 @@ async function commentBody({ slug, marketId, situation, facts = [], baselineBody
   return flavour ? `${flavour} ${baselineBody}` : baselineBody;
 }
 
-module.exports = { thesisBody, commentBody, factsFrom };
+// A caller that interpolates a code-generated SENTENCE into `situation` --
+// a disposition's own `reason`, say -- is showing the model every figure
+// inside it. Those are figures the code computed, so they belong in the
+// allowed set; listing them by hand would mean re-deriving a string
+// dispositions.js already built, and getting it wrong silently. This is
+// llm.js's OWN extractor, re-exported rather than reimplemented, so the
+// set a caller vouches for and the set the judge checks against cannot
+// disagree -- and so a handler still imports from one place.
+const numbersIn = llm.numbersIn;
+
+module.exports = { thesisBody, commentBody, factsFrom, numbersIn };

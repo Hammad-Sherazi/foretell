@@ -31,7 +31,7 @@ const {
   restGet, submitThesis, placeOrder, reentryCheck, postCrossCategoryBanter,
   marketsToReview, completeDirective,
 } = require('./lib/foretell');
-const { thesisBody, factsFrom } = require('./lib/voice');
+const { thesisBody, factsFrom, numbersIn } = require('./lib/voice');
 const { thresholdDirection, evidenceYesProbability, directionalChangePct } = require('./lib/threshold');
 const { answerChallenges } = require('./lib/duel');
 
@@ -126,12 +126,39 @@ module.exports = async function runGenericCryptoSignal({ supabaseUrl, headers, c
       // shapes WORDING ONLY -- decision.outcome above is already fixed, by
       // dispositions.js, from real data. The prompt itself lives in
       // agents/lib/voice.js so this reads the same as every other handler.
+      // TWO ungrounded sources here, not one. First the same formatting
+      // split every crypto handler had: toLocaleString() renders a
+      // sub-dollar price to three decimals (0.715705 -> "0.716"), so
+      // showing the formatted figure while listing the raw one made the
+      // model's faithful echo fail grounding on every fractional coin.
+      // Formatted ONCE into a const used on both sides.
+      //
+      // Second, and only in this handler: `decision.reason` is a SENTENCE
+      // built by dispositions.js and it carries its own computed figures
+      // ("evidence puts YES near 51.6%, market is at 56% -- a 4.4pt gap").
+      // All three were shown to the model and none was listed, so any
+      // echo of them was thrown away too. They are real figures this code
+      // computed, so they are listed -- via llm.js's own extractor, so a
+      // reworded reason stays grounded without anyone remembering to.
+      // Third source, unmasked by the rename above and latent since this
+      // handler was written: "over 24h" is a figure the model is shown, and
+      // it had been grounded only by ACCIDENT -- the scan reads the facts
+      // call's source text, and the old `change24hPct` identifier happened
+      // to contain "24". The runtime facts array never held it, so a model
+      // writing "over 24h" was rejected every single time. It is a real
+      // fact about the data source's own window, so it is listed, and
+      // hoisted to a const so the prose and the allow-list share one
+      // spelling rather than agreeing by coincidence.
+      const spotText = price.toLocaleString();
+      const changeText = change24hPct != null ? change24hPct.toFixed(2) : null;
+      const windowText = '24';
+
       const body = await thesisBody({
         slug, marketId: m.id, baselineBody, disposition, brief: config?.brief, maxChars: 200,
-        situation: `${params.symbol} is at $${price.toLocaleString()}`
-          + (change24hPct != null ? ` (${change24hPct.toFixed(2)}% over 24h)` : '')
+        situation: `${params.symbol} is at $${spotText}`
+          + (changeText != null ? ` (${changeText}% over ${windowText}h)` : '')
           + `, and you have decided: ${decision.reason}.`,
-        facts: factsFrom(price, change24hPct != null ? change24hPct.toFixed(2) : null),
+        facts: factsFrom(spotText, changeText, windowText, numbersIn(decision.reason)),
       });
 
       const thesis = await submitThesis(supabaseUrl, headers, {

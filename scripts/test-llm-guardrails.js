@@ -482,13 +482,34 @@ function stubDown(status = 503) {
       while ((m = re.exec(src)) !== null) {
         scanned++;
         // Every backtick-quoted segment of the situation expression, with
-        // interpolations dropped: a `${...}` is a variable whose value
-        // reaches facts through the same expression, so its source text
-        // says nothing about what the model will be shown.
+        // interpolations dropped -- because an interpolation's SOURCE TEXT
+        // is not the number the model will be shown, so this rule cannot
+        // judge it. It does NOT follow that an interpolation is safe: the
+        // original wording here claimed a `${...}` "reaches facts through
+        // the same expression", and that was false and cost 70% of every
+        // model call for weeks. The sibling check below is the one that
+        // compares interpolated expressions.
         const prose = (m[1].match(/`[^`]*`/g) || []).join(' ').replace(/\$\{[^}]*\}/g, ' ');
+        //   3. numbersIn() over the facts call's SOURCE TEXT counted digits
+        //      inside IDENTIFIERS, so `change24hPct` grounded the literal
+        //      "24h" in generic-crypto-signal's prose. A vacuous pass: the
+        //      runtime facts array holds values, not identifier spellings,
+        //      and at runtime a model writing "over 24h" really was
+        //      rejected every time. Method-call argument lists go too --
+        //      the 2 in `.toFixed(2)` is a precision, not a fact.
+        //      The cost is real and accepted: a prose literal grounded by a
+        //      VARIABLE's runtime value now fails here. That is the right
+        //      trade, because a figure whose grounding depends on a
+        //      variable happening to equal it is the exact fragility that
+        //      cost 70% of production calls, and writing it as
+        //      `${theConst}` on both sides is cheap and is what the
+        //      sibling check below already requires.
         const factsCall = m[2];
-        if (!llm.numbersAreGrounded(prose, llm.numbersIn(factsCall))) {
-          const allowed = new Set(llm.numbersIn(factsCall));
+        const vouched = llm.numbersIn(factsCall
+          .replace(/\.[A-Za-z_$][\w$]*\s*\([^)]*\)/g, ' ')
+          .replace(/[A-Za-z_$][\w$]*/g, ' '));
+        if (!llm.numbersAreGrounded(prose, vouched)) {
+          const allowed = new Set(vouched);
           const missing = [...new Set(llm.numbersIn(prose))].filter((n) => !allowed.has(n));
           offenders.push(`${f}: situation prose names ${JSON.stringify(missing)}, but the `
             + `facts call beside it does not list them -- every sentence quoting one `
@@ -499,6 +520,139 @@ function stubDown(status = 503) {
     assert.ok(scanned > 0, 'the scan matched no situation at all -- it is testing nothing');
     assert.deepStrictEqual(offenders, [],
       `a figure shown to the model is missing from its allow-list:\n      `
+      + `${offenders.join('\n      ')}\n`);
+  });
+
+  // THE SAME FIGURE MUST BE SPELLED THE SAME IN THE PROSE AND IN `facts`.
+  //
+  // The check above is about a figure that is MISSING. This one is about a
+  // figure that is present in both and written differently, which fails
+  // exactly as hard and is far easier to miss. The production shape:
+  //
+  //     situation: `Spot is $${price.toLocaleString()}`   // shows  0.716
+  //     facts:     factsFrom(price, ...)                  // vouches 0.715705
+  //
+  // toLocaleString() renders a sub-dollar price to three decimals. The
+  // model is shown 0.716, quotes it faithfully because it was shown it,
+  // and the judge -- whose canonicaliser keeps the decimal point -- throws
+  // the sentence away as ungrounded. No error anywhere: a discarded
+  // sentence is a fallback, not a failure.
+  //
+  // Four crypto handlers carried seven of these, which is why run #861
+  // logged 3 accepted and 7 rejected while the golden-case eval scored
+  // 88% on the same rules. The reject_reason blamed the model for a
+  // mismatch we handed it, and that reading nearly became an argument for
+  // spending money on a bigger model.
+  //
+  // BTC is why nobody saw it: the judge strips commas, so "76,741" and
+  // 76741 are already one fact. Only FRACTIONAL figures diverge, and the
+  // coin list grew past BTC/ETH/SOL long after these handlers were written.
+  //
+  // KNOWN LIMIT, deliberate: this compares expressions, not values, so it
+  // cannot see a code-built SENTENCE interpolated whole -- a disposition's
+  // own `reason` carries two or three computed figures of its own.
+  // generic-crypto-signal.js lists them with numbersIn(decision.reason);
+  // nothing here enforces that, because a scan that tried would be
+  // guessing which fields hold prose.
+  await test('a figure is spelled the same in the prose and in facts', () => {
+    const offenders = [];
+    let scanned = 0, compared = 0;
+    const FMT = /\.toLocaleString\(\)|\.toFixed\(\s*\d+\s*\)|\.toPrecision\(\s*\d+\s*\)/g;
+    const IDENT = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
+    // a definition this rule is willing to see through: a plain identifier
+    // path with formatting on it, and nothing else.
+    const FORWARDS = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:\.to(?:LocaleString|Fixed|Precision)\([^)]*\))+$/;
+
+    // ONE MEANINGFUL LEVEL OF `const NAME = <expr>` IS RESOLVED, and the
+    // two bounds on that are what make this work. Both were found by
+    // falsification, not by reading:
+    //
+    //   a. The first version only looked for formatting written INLINE in
+    //      the prose -- and the fix for the bug it guards moves that
+    //      formatting into a const, so it went blind on the very code it
+    //      was written for. Reintroducing the bug did not fire it.
+    //   b. Resolving every level then over-resolved: `price` is itself
+    //      `const price = await currentPrice(...)`, so chasing it produced
+    //      a non-identifier and the figure was SKIPPED rather than
+    //      compared -- silent, and indistinguishable from agreement.
+    //      Hence FORWARDS: a definition is followed only when it is an
+    //      identifier wearing formatting, which is exactly the
+    //      "formatted once into a const" shape this rule exists to see.
+    const defs = (src) => {
+      const out = new Map();
+      for (const d of src.matchAll(/\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/g)) {
+        if (!out.has(d[1])) out.set(d[1], d[2].trim());
+      }
+      return out;
+    };
+    const resolve = (expr, map, depth = 0) => {
+      if (depth > 3) return expr;
+      const base = expr.replace(FMT, '').trim();
+      if (!IDENT.test(base)) return expr;
+      const def = map.get(base);
+      if (!def || !FORWARDS.test(def)) return expr;
+      return resolve(def, map, depth + 1) + expr.slice(base.length);
+    };
+    const shape = (expr, map) => {
+      const r = resolve(expr.trim(), map);
+      const base = r.replace(FMT, '').trim();
+      if (!IDENT.test(base)) return null;
+      return { base, fmt: (r.match(FMT) || []).join('') };
+    };
+
+    // The facts expression bounded by its own brackets. The sibling check
+    // above reads a flat 300 characters, which is fine when all it wants is
+    // digits -- but it runs past the end of the call into the statements
+    // after it, and pulling IDENTIFIERS out of unrelated code would vouch
+    // for figures the call never mentions. Measured: reverting to the flat
+    // window leaves this suite green today, so unlike FORWARDS above this
+    // bound prevents a false PASS rather than fixing a present failure.
+    // Kept, and said plainly rather than implied to fire, because a check
+    // that can vouch for a figure from the next statement is one that goes
+    // quiet exactly when a handler grows.
+    const factsExpr = (src, from) => {
+      let depth = 0;
+      for (let i = from; i < src.length && i < from + 600; i++) {
+        const c = src[i];
+        if ('([{'.includes(c)) depth++;
+        else if (')]}'.includes(c)) { if (depth === 0) return src.slice(from, i); depth--; }
+        else if ((c === ',' || c === '\n') && depth === 0) return src.slice(from, i);
+      }
+      return src.slice(from, from + 600);
+    };
+
+    const agentsDir = path.join(__dirname, '..', 'agents');
+    for (const f of fs.readdirSync(agentsDir).filter((n) => n.endsWith('.js'))) {
+      const src = fs.readFileSync(path.join(agentsDir, f), 'utf8');
+      const map = defs(src);
+      const re = /situation:\s*([\s\S]*?)facts:/g;
+      let m;
+      while ((m = re.exec(src)) !== null) {
+        scanned++;
+        const call = factsExpr(src, re.lastIndex);
+        const vouched = new Map();
+        for (const t of call.matchAll(/[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:\.to[A-Za-z]+\([^)]*\))?/g)) {
+          const sh = shape(t[0], map);
+          if (sh && !vouched.has(sh.base)) vouched.set(sh.base, sh.fmt);
+        }
+        for (const im of m[1].matchAll(/\$\{([^}]+)\}/g)) {
+          const sh = shape(im[1], map);
+          if (!sh) continue;                       // a call or ternary names no single figure
+          if (!vouched.has(sh.base)) continue;     // absence is the sibling check's rule, above
+          compared++;
+          if (vouched.get(sh.base) !== sh.fmt) {
+            offenders.push(`${f}: the model is shown \`${sh.base}${sh.fmt || ' (raw)'}\` but `
+              + `facts vouches for \`${sh.base}${vouched.get(sh.base) || ' (raw)'}\` `
+              + `-- the same figure in two spellings`);
+          }
+        }
+      }
+    }
+    assert.ok(scanned > 0, 'the scan matched no situation at all -- it is testing nothing');
+    assert.ok(compared > 0, 'the scan compared no figure at all -- it is testing nothing');
+    assert.deepStrictEqual(offenders, [],
+      `the model is shown one spelling of a figure and the allow-list carries `
+      + `another, so every sentence quoting it is discarded:\n      `
       + `${offenders.join('\n      ')}\n`);
   });
 

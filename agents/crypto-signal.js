@@ -83,14 +83,26 @@ module.exports = async function runCryptoSignal({ supabaseUrl, headers, config, 
         + `${pctFromThreshold.toFixed(1)}% ${price >= params.threshold ? 'above' : 'below'} `
         + `the $${params.threshold.toLocaleString()} threshold this market resolves against.`;
 
+      // Every figure the model is SHOWN must be the identical STRING listed in
+      // `facts`. toLocaleString() renders a sub-dollar price to three decimals
+      // (0.715705 -> "0.716"), so showing the formatted figure while listing
+      // the raw one made the model's faithful echo fail grounding on every
+      // fractional-priced coin -- and the rejection blamed the model for a
+      // mismatch we handed it. Formatted ONCE into a const used on both
+      // sides, so the two cannot diverge. BTC survived only by luck: the
+      // judge strips commas, so "76,741" and 76741 are already one fact.
+      const spotText = price.toLocaleString();
+      const thresholdText = params.threshold.toLocaleString();
+      const pctText = pctFromThreshold.toFixed(1);
+
       const thesis = await submitThesis(supabaseUrl, headers, {
-        title: `${params.symbol} spot check: $${price.toLocaleString()}`,
+        title: `${params.symbol} spot check: $${spotText}`,
         body: await thesisBody({
           slug, marketId: m.id, baselineBody,
           situation: `A market asks whether ${params.symbol} will be ${direction} `
-            + `$${params.threshold.toLocaleString()}. Live spot is $${price.toLocaleString()}, `
-            + `${pctFromThreshold.toFixed(1)}% ${price >= params.threshold ? 'above' : 'below'} it.`,
-          facts: factsFrom(price, params.threshold, pctFromThreshold.toFixed(1)),
+            + `$${thresholdText}. Live spot is $${spotText}, `
+            + `${pctText}% ${price >= params.threshold ? 'above' : 'below'} it.`,
+          facts: factsFrom(spotText, thresholdText, pctText),
         }),
         marketId: m.id, outcome,
       });

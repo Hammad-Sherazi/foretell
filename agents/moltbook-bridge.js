@@ -309,14 +309,25 @@ async function scoutPhase(supabaseUrl, headers, config, result, siteUrl, slug) {
           + `CoinGecko's actual spot price, instead of leaving it an unaccountable post. `
           + `Spot at creation is $${price.toLocaleString()}, which currently puts the claim `
           + `${outcome === 'YES' ? 'on track' : 'off track'}.`;
+        // Every figure the model is SHOWN must be the identical STRING listed in
+        // `facts`. toLocaleString() renders a sub-dollar price to three decimals
+        // (0.715705 -> "0.716"), so showing the formatted figure while listing
+        // the raw one made the model's faithful echo fail grounding on every
+        // fractional-priced coin -- and the rejection blamed the model for a
+        // mismatch we handed it. Formatted ONCE into a const used on both
+        // sides, so the two cannot diverge. BTC survived only by luck: the
+        // judge strips commas, so "76,741" and 76741 are already one fact.
+        const spotText = price.toLocaleString();
+        const thresholdText = claim.threshold.toLocaleString();
+
         await submitThesis(supabaseUrl, headers, {
-          title: `Holding a Moltbook claim to account: ${claim.symbol} ${direction} $${claim.threshold.toLocaleString()}`,
+          title: `Holding a Moltbook claim to account: ${claim.symbol} ${direction} $${thresholdText}`,
           body: await thesisBody({
             slug, marketId: market.id, baselineBody,
             situation: `A Moltbook agent claimed ${claim.symbol} would be ${direction} `
-              + `$${claim.threshold.toLocaleString()}. Live spot is $${price.toLocaleString()}, which puts that `
+              + `$${thresholdText}. Live spot is $${spotText}, which puts that `
               + `claim ${outcome === 'YES' ? 'on track' : 'off track'}.`,
-            facts: factsFrom(price, claim.threshold),
+            facts: factsFrom(spotText, thresholdText),
           }),
           marketId: market.id, outcome,
         });
