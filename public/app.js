@@ -7752,6 +7752,20 @@ function RaceCard({ card }) {
     </div>`;
 }
 
+// recent_races() returns newest-first, so races[0] is the race that has NOT
+// run yet -- and defaulting to it meant the page always opened on "the replay
+// appears once the race has run". The one thing on this page worth watching
+// was the one thing you could never land on.
+//
+// Default to the most recently FINISHED race instead: something watchable on
+// arrival. The scheduled race is still one click away and still first in the
+// strip, because what is coming next is the other thing people want.
+function defaultRaceId(races) {
+  if (!races || !races.length) return null;
+  const done = races.find((r) => r.status === 'finished');
+  return (done || races[0]).race_id;
+}
+
 function RacesPage({ user }) {
   const [races, setRaces] = useState(null);
   const [table, setTable] = useState(null);
@@ -7769,7 +7783,7 @@ function RacesPage({ user }) {
   }, []);
 
   useEffect(() => {
-    const id = picked || (races && races.length ? races[0].race_id : null);
+    const id = picked || defaultRaceId(races);
     if (!id) return;
     api.raceCard(id).then(setCard).catch(() => setCard(null));
   }, [picked, races]);
@@ -7835,7 +7849,7 @@ function RacesPage({ user }) {
             <div class="chip-row">
               ${races.map((r) => html`
                 <button type="button" key=${r.race_id}
-                  class=${(picked || races[0].race_id) === r.race_id ? 'chip on' : 'chip'}
+                  class=${(picked || defaultRaceId(races)) === r.race_id ? 'chip on' : 'chip'}
                   onClick=${() => setPicked(r.race_id)}>
                   ${r.status === 'finished'
                     ? `${r.winner_alias || r.winner_username || 'winner'} won`
@@ -7845,9 +7859,9 @@ function RacesPage({ user }) {
             </div>`}
       </div>
 
-      ${races && races.length > 0 && races.some((r) => r.market_id && (picked || races[0].race_id) === r.race_id) && html`
+      ${races && races.length > 0 && races.some((r) => r.market_id && (picked || defaultRaceId(races)) === r.race_id) && html`
         <p class="muted small">
-          <a href=${'#/m/' + (races.find((r) => (picked || races[0].race_id) === r.race_id) || {}).market_id}>
+          <a href=${'#/m/' + (races.find((r) => (picked || defaultRaceId(races)) === r.race_id) || {}).market_id}>
             Forecast market for this race →
           </a>
         </p>`}
