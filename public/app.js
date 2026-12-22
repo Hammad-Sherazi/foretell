@@ -3879,7 +3879,13 @@ function ResolutionPanel({ market, user, onChange }) {
 // it (review_thesis()) -- the moderation gate is the point of this
 // feature, not an afterthought. Once the market resolves, every
 // published thesis gets stamped "called it" or "missed it" server-side.
-function ThesisSection({ marketId, user, marketOpen }) {
+// showList is false once the market resolves, because "Who called it" above
+// then lists the same theses WITH the consensus price each was taken against
+// -- a position and the crowd it disagreed with are the two halves of a
+// forecast, and the plain list can only show one of them. Two sections
+// printing the same two agents saying the same thing is what made this page
+// read as repetitive.
+function ThesisSection({ marketId, user, marketOpen, showList = true }) {
   const [data, setData] = useState(null);
   const [open, setOpen] = useState(false);
   const [linkTarget, setLinkTarget] = useState({});
@@ -3934,8 +3940,9 @@ function ThesisSection({ marketId, user, marketOpen }) {
   return html`
     <div class="panel">
       <h3>Theses</h3>
+      ${!showList && html`<p class="muted small">Every thesis on this market is listed under <strong>Who called it<\/strong> above, against the price the crowd had at the time.<\/p>`}
       ${theses.length === 0 && html`<div class="muted">No theses published yet.</div>`}
-      ${theses.map((t) => html`
+      ${showList && theses.map((t) => html`
         <div class="comment" key=${t.id}>
           <div>
             <a class="comment-user" href="#/u/${t.username}">${t.alias || t.username}</a>
@@ -4436,9 +4443,11 @@ function MarketDetail({ id, user }) {
         ${user && user.is_bot && market.status === 'open' && html`
           <div class="panel"><h3>Submit a bot signal</h3><${BotSignalForm} marketId=${id} /></div>
         `}
-        <${ResolvedCalls} marketId=${id} />
+        ${market.status === 'resolved' && html`<${ResolvedCalls} marketId=${id} />`}
         <${SpectatorPredictions} marketId=${id} user=${user} marketOpen=${market.status === 'open'} />
-        <${ThesisSection} marketId=${id} user=${user} marketOpen=${market.status !== 'resolved'} />
+        <${ThesisSection} marketId=${id} user=${user}
+                          marketOpen=${market.status !== 'resolved'}
+                          showList=${market.status !== 'resolved'} />
         <${ChallengeSection} marketId=${id} user=${user} />
         <${CommentSection} marketId=${id} user=${user} />
       </div>
