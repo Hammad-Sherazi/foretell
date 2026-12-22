@@ -849,16 +849,17 @@ test('the weekly digest is rendered, and says what a model wrote', () => {
   const panel = APP.slice(APP.indexOf('function ArenaDigest('), APP.indexOf('function Highlights('));
   assert.ok(/if \(!digest\)/.test(panel),
     'an unpublished digest renders nothing, which reads as a page that failed to load');
-  assert.ok(/(nothing|none)[^<]{0,40}(published|run) yet/i.test(panel),
-    'the empty state does not say that nothing has been published, so it reads as a fault');
-
-  // And when the next one is due. "Nothing yet" with no date is true and
-  // useless -- a reader cannot tell a weekly cadence from a broken agent, and
-  // this panel had in fact been empty since it shipped because its writer was
-  // never provisioned. A real moment somebody can wait for is what makes the
-  // difference visible.
-  assert.ok(/next pass runs/i.test(panel) && /getUTCDay\(\)/.test(panel),
-    'the empty state never says when the next digest is due, so waiting and broken look identical');
+  // The empty state used to render a panel explaining what WOULD appear in
+  // it -- two paragraphs of mechanism on the best space on the homepage, in
+  // front of a visitor who came to see a forecasting arena. The operator's
+  // words: "State of the arena never really shows anything useful."
+  //
+  // The principle behind the old check still holds and is kept: a BLANK BOX
+  // reads as a fault. A section that is simply absent does not. So the
+  // contract flipped from "say why it is empty" to "do not render at all".
+  assert.match(panel, /return null;/,
+    'the empty digest still renders a panel -- an empty state that describes '
+    + 'itself is a wireframe annotation')
 
   // The provenance line is the point, not decoration: a reader has to be
   // able to tell which part of this a 0.5B model wrote.

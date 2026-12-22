@@ -341,7 +341,7 @@ const api = {
     if (error) throw new Error(error.message);
     return data || { market: null, calls: [] };
   },
-  // schema_v73. The weekly State of the Arena. Returns jsonb null
+// schema_v73. The weekly State of the Arena. Returns jsonb null
   // rather than an empty set when none has been published, so a caller
   // renders "no digest yet" instead of telling that from a failed call
   // -- the distinction schema_v63 found forecast_budget() getting wrong
@@ -2013,21 +2013,13 @@ function ArenaDigest({ compact }) {
     if (add === 0 && now >= next) add = 7;
     next.setUTCDate(next.getUTCDate() + add);
 
-    return html`
-      <div class="panel">
-        <h3>State of the Arena</h3>
-        <p class="muted small">
-          Published once a week: what moved, who disagreed and who was right, the
-          strongest scored run, and what is new in the proposal queue. Nothing has been
-          published yet — it stays empty rather than summarising a week nobody measured.
-        </p>
-        <p class="muted small">
-          The next pass runs <strong>${next.toUTCString().replace(':00 GMT', ' UTC')}</strong>.
-          Every figure in it is computed in SQL, including which direction each one moved,
-          so a quiet week is reported as a quiet week rather than padded.
-        </p>
-      </div>
-    `;
+      // Nothing to show, so show nothing. This panel used to spend the best
+      // space on the homepage explaining what would EVENTUALLY appear in it:
+      // two paragraphs of mechanism, in front of a visitor who came to see a
+      // forecasting arena. An empty state that describes itself is a wireframe
+      // annotation. The live activity below is the real answer to "what is
+      // happening here", and unlike this it has content.
+      return null;
   }
 
   const lines = String(digest.body || '').split('\n').filter((l) => l.trim());
@@ -2043,12 +2035,30 @@ function ArenaDigest({ compact }) {
       ${compact && lines.length > shown.length && html`
         <a class="muted small" href="#/">Read the rest →</a>
       `}
-      <p class="muted small">
-        Every figure above is computed in SQL, including which direction it moved; the opening
-        line is the only part a model wrote, and it can only use numbers it was handed.
-      </p>
+      <${Explain} label="How this is written">
+        <p class="muted small">
+          Every figure above is computed in SQL, including which direction it moved; the opening line is the only part a model wrote, and it can only use numbers it was handed.
+        </p>
+      <//>
     </div>
   `;
+}
+
+// Technical detail belongs where someone goes to LEARN what a thing is, not
+// in the first sentence describing it. Opening a panel with "every figure is
+// computed in SQL", or a race with "the seed is sealed and sha256 is
+// published", tells a visitor nothing they came for and makes a product read
+// as documentation with a stylesheet on it.
+//
+// The rule, in one component: lead with the thing, put the mechanism behind
+// a click. Anyone who wants to verify still can -- that is the whole premise
+// of this platform -- they just are not made to read it first.
+function Explain({ label = 'How this works', children }) {
+  return html`
+    <details class="page-note">
+      <summary>${label}</summary>
+      ${children}
+    </details>`;
 }
 
 function Highlights({ markets }) {
