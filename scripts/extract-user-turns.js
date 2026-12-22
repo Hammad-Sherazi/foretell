@@ -61,7 +61,14 @@ const NOT_THE_OPERATOR = [
 // Vendor tokens are listed rather than pattern-matched, because the
 // interesting case is a NEW harness nobody added -- a regex over "any
 // dot-directory" would quietly redact the project's own paths too.
-const HARNESS_TOKENS = ['claude', 'cursor', 'aider', 'copilot', 'codex', 'grok'];
+// The vendor's own name belongs here too, not appended by each consumer:
+// it appears in attribution trailers without the product name beside it,
+// and a literal in every caller is a literal every caller must then be
+// allowlisted for -- which is how an allowlist grows until it covers the
+// thing it was meant to catch.
+const HARNESS_TOKENS = [
+  'claude', 'cursor', 'aider', 'copilot', 'codex', 'grok', 'anthropic',
+];
 const REDACTION = '[harness]';
 
 // Some harness names are also ordinary words. `cursor` is a pagination term

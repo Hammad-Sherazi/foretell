@@ -36,7 +36,7 @@ const ROOT = path.join(__dirname, '..');
 // is about: two files each individually correct, wrong only in relation to
 // each other. 'anthropic' is added because it appears in the attribution
 // trailers' email domain without the product name beside it.
-const VENDORS = [...HARNESS_TOKENS, 'anthropic'].map(vendorMentionPattern);
+const VENDORS = HARNESS_TOKENS.map(vendorMentionPattern);
 
 // Allowlisted BY NAME, with the reason each one cannot avoid the mention:
 //   .gitignore            cannot ignore a directory without naming it

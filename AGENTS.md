@@ -3934,7 +3934,7 @@ suites.
 ## Ollama connectivity confirmed, and what the real numbers changed
 
 The droplet is a 1 vCPU / 1GB DigitalOcean box in Sydney running Ollama
-bare (no Docker), reachable only over Tailscale at `100.70.11.0:11434` —
+bare (no Docker), reachable only over Tailscale on its tailnet address —
 a Cloud Firewall with zero inbound rules blocks the public IP entirely,
 confirmed by an external timeout test. `TS_AUTHKEY` and `OLLAMA_URL` are
 repo secrets. A throwaway `workflow_dispatch` workflow joined the tailnet

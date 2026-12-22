@@ -31,7 +31,7 @@ body="$(grep -v '^#' "$msg_file" || true)"
 hits="$(printf '%s\n' "$body" | node -e '
   const { HARNESS_TOKENS, vendorMentionPattern } =
     require("./scripts/extract-user-turns.js");
-  const pats = [...HARNESS_TOKENS, "anthropic"].map(vendorMentionPattern);
+  const pats = HARNESS_TOKENS.map(vendorMentionPattern);
   let n = 0, out = [];
   require("readline")
     .createInterface({ input: process.stdin })
