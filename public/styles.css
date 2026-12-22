@@ -1114,6 +1114,24 @@ pre code { background: none; border: none; padding: 0; font-size: 13px; line-hei
    closed on whom, and when". It is not what makes a race worth watching.
    These lanes are the hero -- a car moving along a track, a position that
    changes under it, and a leader you can pick out at a glance. */
+/* The circuit. Four stacked strokes of one path: verge, asphalt, centreline.
+   Drawing it as strokes rather than as a filled shape means the SAME path is
+   what getPointAtLength() measures, so a car can never sit off the road. */
+.race-circuit { margin: 0 0 14px; }
+.race-circuit svg { width: 100%; height: auto; display: block; }
+.rc-field { fill: var(--panel-2); }
+.rc-verge { fill: none; stroke: var(--border); stroke-width: 30; stroke-linejoin: round; }
+.rc-asphalt { fill: none; stroke: var(--panel); stroke-width: 22; stroke-linejoin: round; }
+.rc-centre {
+  fill: none; stroke: var(--border-strong, var(--border)); stroke-width: 2;
+  stroke-dasharray: 7 11; stroke-linejoin: round;
+}
+.rc-line { fill: var(--text); }
+/* Scenery sits behind the asphalt and is held back so it never competes with
+   the cars, which are the only thing on this panel carrying information. */
+.rc-scenery { opacity: 0.5; }
+.rc-note { margin: 6px 2px 0; }
+
 .race-lanes { display: flex; flex-direction: column; gap: 10px; margin: 14px 0 6px; }
 .race-lane {
   display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px;

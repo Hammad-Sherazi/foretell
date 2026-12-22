@@ -7507,6 +7507,132 @@ function countdownTo(iso) {
 // What makes it an event is watching it happen, so a finished race plays
 // itself once on open rather than waiting for a click -- the same replay,
 // presented as something happening rather than something to go and inspect.
+// Albert Park, drawn by eye from the circuit's published layout. It is a
+// RECOGNISABLE RACE CIRCUIT IN ITS CHARACTER -- a long main straight, a tight
+// turn-one complex, a run up the lake side, a fast far end -- and it is NOT a
+// surveyed map of that track. Said plainly here for the same reason
+// agents/lib/moltbook.js states its API confidence: a likeness presented as a
+// map is a small lie that someone eventually relies on.
+const TRACK_PATH = [
+  'M 176 470', 'L 610 470',
+  'C 684 470, 726 456, 744 424', 'C 760 396, 736 372, 702 370',
+  'C 668 368, 648 350, 646 320', 'C 644 288, 668 266, 702 264',
+  'L 856 252',
+  'C 904 248, 932 222, 930 188', 'C 928 150, 896 126, 860 130',
+  'C 812 136, 782 120, 752 106', 'C 712 88, 664 84, 614 88',
+  'L 414 100',
+  'C 336 104, 278 98, 234 120', 'C 182 146, 158 192, 164 242',
+  'C 170 292, 192 320, 196 362', 'C 200 414, 194 448, 176 470', 'Z',
+].join(' ');
+// Cropped to the path's own extent (x 152..930, y 84..470) plus room for the
+// verge stroke and a car. The old box was the drawing area I happened to lay
+// it out in, which left the circuit small inside its own panel.
+const TRACK_BOX = '126 58 830 438';
+
+// Drop-in slot for real artwork. Each entry is a URL for that grid position;
+// anything missing falls back to the drawn silhouette, so a half-finished set
+// degrades car by car instead of emptying the grid. Sprites must be TOP-DOWN
+// and point RIGHT at rest -- the renderer rotates them to the track tangent,
+// so a car drawn facing up arrives permanently sideways.
+const CAR_SPRITES = [];
+const CAR_SPRITE_LEN = 30;   // drawn length in track units; tune to the art
+const TRACK_SCENERY = null;  // optional image BEHIND the circuit, never over it
+
+// Four silhouettes, so cars are told apart by SHAPE as well as colour. Colour
+// alone fails for a colour-blind viewer and at the size these actually draw.
+function CarShape({ variant, color }) {
+  const wing = [3, 3.6, 2.6, 4][variant % 4];
+  const body = [18, 20, 16, 19][variant % 4];
+  const h = body / 2;
+  const tyre = (x, y) => html`<rect key=${`${x}${y}`} x=${x} y=${y} width="4.6" height="3" rx="1" fill="#141821"/>`;
+  const sprite = CAR_SPRITES[variant];
+  if (sprite) {
+    const w = CAR_SPRITE_LEN, hh = w / 2;
+    return html`<image href=${sprite} x=${-hh} y=${-hh / 2} width=${w} height=${w / 2}
+                       preserveAspectRatio="xMidYMid meet"/>`;
+  }
+  return html`
+    <g>
+      <rect x=${-h - 2} y="-5" width=${wing} height="10" rx="1" fill=${color}/>
+      <rect x=${-h} y="-3" width=${body} height="6" rx="3" fill=${color}/>
+      <polygon points=${`${h},-2.4 ${h + 5},0 ${h},2.4`} fill=${color}/>
+      <rect x=${h - 1} y="-5.6" width=${wing} height="11.2" rx="1" fill=${color}/>
+      ${tyre(-6, -5.4)}${tyre(-6, 2.4)}${tyre(3, -5.4)}${tyre(3, 2.4)}
+    </g>`;
+}
+
+// The lanes answer "who is winning". This answers "is a race happening",
+// which is a different question and the one the page was failing.
+//
+// Positions come from the SAME replay distances the lanes read, mapped onto
+// the path by arc length -- not a second animation that could drift from the
+// result. getPointAtLength needs a measured DOM path, so the length is taken
+// once on mount and the cars render on the pass after it.
+function RaceCircuit({ card, frames, order, frame, colorFor }) {
+  const pathRef = useRef(null);
+  const [len, setLen] = useState(0);
+  useEffect(() => {
+    if (pathRef.current && pathRef.current.getTotalLength) {
+      try { setLen(pathRef.current.getTotalLength()); } catch (_) { setLen(0); }
+    }
+  }, []);
+
+  const grid = (card && card.grid) || [];
+  const byId = new Map(grid.map((g) => [g.user_id, g]));
+  const laps = Math.max(1, Number(card && card.laps) || 1);
+  const standings = standingsAtFrame(frames, order, frame);
+  const maxDist = frames.length
+    ? Math.max(1, ...(frames[frames.length - 1] || []).map((d) => Number(d) || 0))
+    : 1;
+
+  // Painted back-to-front so the leader is never hidden under a backmarker.
+  const cars = len && pathRef.current
+    ? standings.map((row, pos) => {
+        const frac = ((row.distance / maxDist) * laps) % 1;
+        const at = pathRef.current.getPointAtLength(frac * len);
+        const ahead = pathRef.current.getPointAtLength((frac * len + 7) % len);
+        const angle = (Math.atan2(ahead.y - at.y, ahead.x - at.x) * 180) / Math.PI;
+        const who = byId.get(row.id);
+        return {
+          id: row.id, pos, x: at.x, y: at.y, angle,
+          color: colorFor(row.lane), lane: row.lane,
+          name: (who && (who.alias || who.username)) || 'car',
+        };
+      }).reverse()
+    : [];
+
+  return html`
+    <div class="race-circuit">
+      <svg viewBox=${TRACK_BOX} role="img"
+           aria-label="Cars on the circuit at this moment of the race">
+        <rect x="126" y="58" width="830" height="438" rx="18" class="rc-field"/>
+        ${TRACK_SCENERY && html`
+          <image href=${TRACK_SCENERY} x="126" y="58" width="830" height="438"
+                 preserveAspectRatio="xMidYMid slice" class="rc-scenery"/>`}
+        <path d=${TRACK_PATH} class="rc-verge"/>
+        <path ref=${pathRef} d=${TRACK_PATH} class="rc-asphalt"/>
+        <path d=${TRACK_PATH} class="rc-centre"/>
+        ${len && pathRef.current && html`
+          <g transform=${(() => {
+            const s = pathRef.current.getPointAtLength(0);
+            const s2 = pathRef.current.getPointAtLength(9);
+            const a = (Math.atan2(s2.y - s.y, s2.x - s.x) * 180) / Math.PI;
+            return `translate(${s.x},${s.y}) rotate(${a})`;
+          })()}>
+            <rect x="-2.5" y="-17" width="5" height="34" class="rc-line"/>
+          </g>`}
+        ${cars.map((c) => html`
+          <g key=${c.id} transform=${`translate(${c.x},${c.y}) rotate(${c.angle})`}>
+            <${CarShape} variant=${c.lane} color=${c.color} />
+          </g>`)}
+      </svg>
+      <p class="muted small rc-note">
+        A likeness of Albert Park, not a surveyed map. Car positions are the
+        real replay distances laid onto it.
+      </p>
+    </div>`;
+}
+
 function RaceLanes({ card, frames, order, frame, colorFor }) {
   const grid = (card && card.grid) || [];
   const byId = new Map(grid.map((g) => [g.user_id, g]));
@@ -7641,6 +7767,8 @@ function RaceReplay({ card }) {
         crossing is an overtake, a step down is a spin or a pit stop.
       </p>
 
+      <${RaceCircuit} card=${card} frames=${frames} order=${order}
+                      frame=${frame} colorFor=${colorFor} />
       <${RaceLanes} card=${card} frames=${frames} order=${order}
                     frame=${frame} colorFor=${colorFor} />
 
