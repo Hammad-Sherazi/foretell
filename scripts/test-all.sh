@@ -66,6 +66,7 @@ SUITES=(
   personas
   performance-reporter
   generic-agent
+  market-maker
 )
 
 failed=()

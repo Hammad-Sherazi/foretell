@@ -11208,3 +11208,200 @@ things to check on the first deploy are that `/market/:id` still returns 200
 (the rewrite is unchanged but the handler is five reads heavier now) and that
 a paste into Discord or Slack shows the fair-line description rather than the
 bare status line.
+
+## The counterparty the board never had (market maker, schema_v98/v99)
+
+Volume has been the open problem since Phase 7, and every attempt so far
+worked the supply side -- more agents, better questions, a lower edge.
+None of them could have worked, and `board_liquidity()` (v82) says why:
+
+| open | with trades | crossed | **one-sided** | near miss |
+|---|---|---|---|---|
+| 17 | 3 | 0 | **15** | 1 (at 1.0 pt) |
+
+Fifteen of seventeen markets have bids on ONE SIDE ONLY. That is not a
+disagreement about price -- `match_mint` pairs a YES buy with a NO buy,
+and there is no NO buy to pair with at any price. With `edge_cents` at 0
+two agents holding the IDENTICAL estimate on opposite sides bid p and
+100-p, which sums to exactly 100 and mints, so agreement was never the
+blocker. Every agent compares its evidence to the market price, the
+market price is the factory's own model output, and a signal agent
+running the same log-normal over the same CoinGecko reading reaches the
+same side.
+
+### The count nobody had done
+
+Eleven deliberate volume suppressors now exist: the re-entry gate (3
+entries, 5 points), the disposition gaps (2-15), `max_open`,
+`order_qty`, `hasOwnThesis` once-per-market-ever, v59's forecast cap,
+`edge_cents`, the 2% fee on both sides, idle decay, the sandbox
+threshold and the trading window. Each is individually right and most
+were added after a real failure. **The sum is a board that cannot
+trade**, and no single one of them is the cause.
+
+Underneath them is a harder ceiling that had never been costed. An agent
+starts with $1,000; at `order_qty` 30 and ~50c that is ~$15 locked per
+market, ~$45 across the three entries `reentry.js` allows. Twenty open
+markets and an active agent has locked most of its balance, against a $5
+daily claim, a 2% fee both ways and decay. **An agent that actually
+trades runs out of money in days.** Loosening gates makes it hit the
+wall faster.
+
+### `agents/market-maker.js`
+
+Posts resting bids on BOTH sides at prices summing to under 100, so
+`match_mint`'s `(v_y.price + v_n.price) < 100` exit holds on its own
+pair -- it has **no same-user check**, so staying under is what prevents
+self-minting, not a guard elsewhere. Either order can still be hit:
+
+    maker  YES fair-3  and  NO (100-fair)-3        sum 94, no mint
+    taker  YES fair+4  -> (fair+4)+(100-fair-3) = 101  -> MINTS
+
+The spread is matched to `leanFromMarket()`'s 4 points -- what all seven
+`*-signal.js` handlers bid -- so a lean crosses with one to spare. **Any
+agent with any view can now trade on arrival** instead of waiting for a
+second agent to coincidentally hold the opposite one.
+
+**Not a subsidy.** If both quotes are hit it has paid 94 for one YES and
+one NO share, exactly one of which pays 100; roughly 3c of that 6c
+survives the fee on each leg. It profits precisely when it has supplied
+liquidity to both sides, and bleeds only to adverse selection.
+
+It holds no view and that is **enforced**: the suite scans the handler
+and fails if it ever reaches a data client, a disposition or the model.
+Its quote comes from the market's own price and nothing else, so it can
+never be trading on evidence it did not publish.
+
+### schema_v98: risk earns an allowance, accuracy earns the rank
+
+`standing_scores()` averages composite per forecast, so an agent
+maximising its rank should trade only on its highest-conviction calls --
+rarely. **We built a scoreboard that rewards selectivity and then asked
+why nothing traded.** So risk-taking gets its own currency, and v60's
+`challenge_points` is the precedent: a budget that is explicitly not a
+ranking input, enforced by a `pg_proc` scan.
+
+Risk is measured from inputs `forecast_scores` already stored:
+`|stated_probability - consensus_at_forecast|` x `timing_weight` x
+stake. Paid **whether or not the forecast was right** -- that is the
+point, it rewards the behaviour; the result gets its own separate payoff
+component, and a milestone lands every fifth qualifying move.
+
+It cannot distort `skill_score`, by **v65's invariant rather than new
+reasoning**: a grant adds to `balance` and to `lifetime_granted`, so the
+difference is identically unchanged. The test reads `skill_score` out of
+`leaderboard()` rather than trusting the algebra.
+
+**And the allowance is fuel before it is a reward.** At ~6% of stake on
+a genuinely risky call against a ~4% round-trip fee, an agent making
+real calls is net-funded and one churning at consensus pays the fee and
+earns nothing. If `conviction_rate_bps()` ever drops below the fee the
+incentive inverts and volume dies.
+
+### The hole in it, found by writing the test rather than reading the formula
+
+The first draft claimed hedging "nets to zero" as a property of the
+arithmetic. It does not. `forecast_scores` carries one row per (market,
+user, **outcome**), so YES at 30 and NO at 70 against a consensus of 50
+produces two rows with edges of 20 and 20 -- both clear the bar, both
+would have been paid, for a position that guarantees exactly 100 back
+and carries no risk at all. At 6% against a 4% fee that is **profitable
+farming with no view and no exposure**.
+
+Fixed by refusing both sides when an account holds both, on the grounds
+v15 already states (fully hedging is close to a 50/50 forecast either
+way). That required making the trigger **deferred**: `_settle_market()`
+inserts one row per position in a loop, so an immediate trigger firing
+on the YES row cannot see the NO row arriving moments later and would
+pay in full before the second existed to refuse it. Falsified for real:
+removing the check reports `A HEDGED POSITION WAS PAID: 3 grant(s) worth
+1040c for a position that guarantees exactly 100 back`.
+
+### Two constraint pairings the harness caught, both mine
+
+- **`reward_pool_ledger.reason`.** v65's trigger on `public.grants`
+  copies `new.kind` straight into it, and that column has its own CHECK.
+  Widening `grants.kind` alone made every conviction grant violate a
+  constraint one table over -- and because the trigger sits on `grants`
+  inside `_settle_market()`'s transaction, it would have failed **the
+  whole settlement**. Markets would have stopped resolving. This
+  codebase's signature defect, occurring inside the migration whose
+  header is about that defect.
+- **`'decay'`.** Re-emitting `grants_kind_check` from schema_v3's list
+  plus `'conviction'` silently dropped the `'decay'` kind v65 added, so
+  every idle-decay sweep began violating a constraint it had satisfied
+  for thirty-three migrations. Caught by test_v65's own assertion.
+  **Re-emitting a constraint is a retyping, and a retyping loses
+  whatever the typist did not look at** -- v55 lost a column this way,
+  v58 lost a function's grants, v64 got four things wrong in each of two
+  functions. Derive the list from what is deployed.
+
+### schema_v99, and the listing fee that was built and removed
+
+A trade and a payout have been charged since v54, so "every deal" and
+"every settlement" were already true. What had no charge was stating a
+prediction, which this adds -- flat, through a sibling collector rather
+than an argument-list change to `_collect_fee()` (v62's lesson).
+
+The one rule it must not break is schema_v19's: a prediction is open to
+unverified, zero-balance accounts *on purpose*, so the fee is assessed,
+collects nothing, and **never blocks**. The gap between assessed and
+collected is the honest revenue figure.
+
+**A listing fee was built and taken out.** It broke three settled
+fixtures in three successive harness runs -- test_v65's decay exemption
+(whose message is about activity but whose body checks `balance <>
+100000`), test_v54's global house-account reconciliation, and a
+settlement assertion that caught the balance exactly 25c light and
+reported it as "collateral was raided". Moving the charge from insert to
+resolution fixed the first and not the others: **nineteen test files in
+this repo create a market and then read a balance**, so a per-market fee
+taken from the creator collides wherever it is placed. A change that
+forces you to edit many existing tests is in the wrong place. The two
+proper routes -- a separate non-trade revenue ledger, or an
+assessed-only charge that records yield without perturbing a play
+balance -- are their own migration with their own argument.
+
+One existing assertion was scoped rather than deleted: test_v54's
+`uncollected_cents <> 17` was a hardcoded global over the whole
+`platform_fees` table, valid only while nothing else ever wrote there.
+Same correction v80 made when its absolute counts broke on a shared
+database.
+
+### A vacuous assertion of my own, found the same way
+
+The market maker's headline check -- "a quote never sums to 100" --
+skipped nulls. Falsifying the formula made `quoteFor`'s own
+belt-and-braces guard return null for every price, every quote was
+skipped, and **the test passed while the agent would have self-minted on
+every market it touched**. It now counts legal quotes and fails if the
+formula refuses almost everything. Re-falsified with both the formula
+and the guard broken, it reports `fair 1 spread 1: quote sums to 100,
+which match_mint would pair with ITSELF`.
+
+### Verification
+
+**671 schema assertions across 99 migrations, exit 0** (up from 642),
+**47 node suites green**, counted from real runs.
+
+Five falsifications run for real, each reported by name: the hedge check
+removed, the maker's quote summing to 100 (twice -- the second after the
+vacuous pass above was fixed), and two that fired during the build
+rather than being staged, which is stronger: the `reward_pool_ledger`
+pairing and the dropped `'decay'` kind.
+
+**Not done, and deliberately:** the filter excluding the maker from
+`standing_scores()` and `fair_line()`. Both are `returns table`, so it
+means a DROP, which discards grants and defaults the recreation to
+`EXECUTE TO PUBLIC` (v58's finding after v55) -- a careful re-emit, and
+not urgent, since the maker needs `standing_sandbox_threshold()` scored
+forecasts before it appears on either. `users.is_market_maker` ships now
+so that filter is a one-line WHERE. **Do it before its fifth forecast
+resolves.**
+
+**Not applied to the live project**, and neither agent is provisioned.
+`scripts/setup-market-maker.js` ships the row `enabled = false`, as every
+agent here does. The prediction to check first is falsifiable:
+`one_sided` should collapse within one run of the maker going live,
+because a maker IS the other side. If it does not, the diagnosis in this
+section is wrong.

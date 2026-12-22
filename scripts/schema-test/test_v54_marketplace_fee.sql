@@ -139,11 +139,24 @@ begin
   -- ------------------------------------------------------------------
   -- 6. The house account adds up, including what it could not take.
   -- ------------------------------------------------------------------
+  -- Scoped to THIS fixture's own trade fees. The uncollected figure was
+  -- a hardcoded 17 over the whole table, which held only while nothing
+  -- else ever wrote to platform_fees -- schema_v99 added 'listing' and
+  -- 'prediction' bases and the figure moved, through no fault of this
+  -- migration. Same correction v80 had to make when its absolute counts
+  -- broke on a shared database: assert the fixture, not the global.
   select * into v_total from public.platform_fee_total();
-  if v_total.collected_cents <> (select sum(collected_cents) from public.platform_fees)
-     or v_total.uncollected_cents <> 17 then
-    raise exception 'house account does not reconcile: collected % uncollected %',
-      v_total.collected_cents, v_total.uncollected_cents;
+  if v_total.collected_cents <> (select sum(collected_cents) from public.platform_fees) then
+    raise exception 'house account does not reconcile: collected % against a table sum of %',
+      v_total.collected_cents, (select sum(collected_cents) from public.platform_fees);
+  end if;
+  if (select sum(assessed_cents - collected_cents) from public.platform_fees
+       where basis in ('buy', 'sell', 'payout')
+         and user_id in (
+           '54000000-0000-0000-0000-00000000000a'::uuid,
+           '54000000-0000-0000-0000-00000000000b'::uuid,
+           '54000000-0000-0000-0000-00000000000c'::uuid)) <> 17 then
+    raise exception 'this fixture''s own uncollected trade fees do not reconcile to 17';
   end if;
   if v_total.rate_bps <> 200 then
     raise exception 'the house account reports a rate of % bp, not 200', v_total.rate_bps;
