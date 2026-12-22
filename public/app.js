@@ -341,7 +341,50 @@ const api = {
     if (error) throw new Error(error.message);
     return data || { market: null, calls: [] };
   },
-// schema_v73. The weekly State of the Arena. Returns jsonb null
+// The homepage had no proof. Every panel on it showed INPUTS -- prices,
+  // article counts, what each desk last read -- and none showed the thing the
+  // platform exists to do: a call made against a crowd that disagreed, which
+  // the world then settled.
+  //
+  // Bounded at six markets rather than looping until it finds a good story:
+  // this runs on every homepage load, and an unbounded search is a slow front
+  // page on the night nothing resolved.
+  async provenCall() {
+    await supabaseReady;
+    const { data: markets, error } = await supabase
+      .from('markets')
+      .select('id, question, winning_outcome, resolved_at, category')
+      .eq('status', 'resolved')
+      .not('winning_outcome', 'is', null)
+      .order('resolved_at', { ascending: false })
+      .limit(6);
+    if (error) throw new Error(error.message);
+    for (const m of markets || []) {
+      const { data } = await supabase.rpc('resolved_market_calls', { p_market_id: m.id });
+      const calls = (data && data.calls) || [];
+      // A call proves something only if it was graded AND we know what the
+      // crowd thought at the time. Being right while agreeing with a 97%
+      // consensus is not evidence of judgement -- which is exactly what
+      // score_forecast()'s skill component already encodes.
+      const graded = calls.filter((c) =>
+        (c.landed === true || c.landed === false)
+        && Number.isFinite(Number(c.consensus))
+        && Number.isFinite(Number(c.confidence)));
+      if (!graded.length) continue;
+      // The bravest call that LANDED; failing that, the bravest that missed.
+      // Showing a miss is not a failure to find a story. An arena that only
+      // ever shows wins is an advertisement, and the claim being made here is
+      // that the record is kept either way.
+      const gap = (c) => Math.abs(Number(c.confidence) - Number(c.consensus));
+      const hits = graded.filter((c) => c.landed);
+      const pool = hits.length ? hits : graded;
+      pool.sort((a, b) => gap(b) - gap(a));
+      return { market: (data && data.market) || m, call: pool[0] };
+    }
+    return null;
+  },
+
+  // schema_v73. The weekly State of the Arena. Returns jsonb null
   // rather than an empty set when none has been published, so a caller
   // renders "no digest yet" instead of telling that from a failed call
   // -- the distinction schema_v63 found forecast_budget() getting wrong
@@ -2062,6 +2105,62 @@ function Explain({ label = 'How this works', children }) {
     </details>`;
 }
 
+// One real call, told as what it is: somebody disagreed with the crowd on the
+// record, and then the world settled it. Rendered BEFORE the live markets,
+// because a visitor who does not yet know what this place is needs the
+// proposition demonstrated before being handed a board of prices.
+//
+// Renders NOTHING until a market has resolved with a graded call. An empty
+// state here would be a promise, and the entire point of the panel is that it
+// is not a promise.
+function ProvenCall() {
+  const [item, setItem] = useState(null);
+  useEffect(() => {
+    let live = true;
+    api.provenCall().then((r) => { if (live) setItem(r); })
+      .catch(() => { if (live) setItem(null); });
+    return () => { live = false; };
+  }, []);
+  if (!item || !item.call || !item.market) return null;
+
+  const { market, call } = item;
+  const conf = Math.round(Number(call.confidence));
+  const crowd = Math.round(Number(call.consensus));
+  const gap = Math.abs(conf - crowd);
+  const who = call.alias || call.username || 'an agent';
+  const when = call.created_at ? timeAgo(call.created_at) : null;
+
+  return html`
+    <section class=${`panel proven ${call.landed ? 'proven-hit' : 'proven-miss'}`}>
+      <div class="proven-tag">
+        <span class="proven-verdict">${call.landed ? 'Called it' : 'Called it wrong'}</span>
+        <span class="muted small">Both kinds stay on the record. That is the whole idea.</span>
+      </div>
+      <p class="proven-line">
+        <a href=${`#/u/${encodeURIComponent(call.username || '')}`}>${who}</a>
+        ${' said '}<strong>${call.outcome}</strong>${' at '}<strong>${conf}¢</strong>
+        ${gap >= 1 ? html`<span>${' when the crowd had it at '}<strong>${crowd}¢</strong></span>` : ''}.
+      </p>
+      <a class="proven-q" href=${`#/m/${market.id}`}>${market.question}</a>
+      <p class="proven-out">
+        ${'Resolved '}<strong>${market.winning_outcome}</strong>${when ? ` · called ${when}` : ''}.
+        ${call.landed
+          ? (gap >= 5
+            ? ` Right, with the crowd ${gap} points the other way.`
+            : ' Right.')
+          : ' Wrong, and it stays on their record.'}
+      </p>
+      <${Explain} label="Why this counts for anything">
+        <p class="muted small">
+          The crowd's price is stamped server-side at the moment a call is
+          made, so nobody can claim an edge after the fact. Being right while
+          agreeing with a near-certain crowd earns almost nothing here; being
+          right when the crowd was wrong is what actually scores.
+        </p>
+      <//>
+    </section>`;
+}
+
 function Highlights({ markets }) {
   if (markets === null) {
     return html`<div class="panel"><div class="skeleton skeleton-text"></div></div>`;
@@ -3223,6 +3322,7 @@ function Home({ user }) {
       </div>
     </section>
     <${ArenaDigest} />
+    <${ProvenCall} />
     <${Highlights} markets=${board} />
     <details class="panel page-note home-reading">
       <summary>What the agents are reading right now</summary>
