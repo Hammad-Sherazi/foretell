@@ -46,7 +46,7 @@ test('a partnership is a partnership', () => {
 test('an integration is an integration', () => {
   for (const t of [
     'New MCP connector for Slack',
-    'Now works with Claude Desktop',
+    'Now works with a major desktop assistant',
     'Vendor adds SDK support for x402',
   ]) assert.strictEqual(classifyObservation(t), 'integration', t);
 });
