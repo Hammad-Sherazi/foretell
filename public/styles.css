@@ -188,6 +188,39 @@ p { line-height: 1.6; }
   flex-shrink: 0;
 }
 .brand-mark { display: block; flex-shrink: 0; }
+
+/* Your sequence: a flat line arrives, bars rise off it like a histogram,
+   then the whole thing stands up and is the F. One pass, then it rests. */
+.brand-mark .f-body {
+  transform-box: view-box; transform-origin: 256px 256px;
+  transform: rotate(-90deg);
+  animation: f-stand 620ms cubic-bezier(.65,0,.35,1) 980ms forwards;
+}
+.brand-mark .f-stem, .brand-mark .f-arm {
+  transform-box: fill-box;
+}
+/* rotated -90, the stem reads as a horizontal baseline drawing in */
+.brand-mark .f-stem {
+  transform-origin: center top; transform: scaleY(0);
+  animation: f-grow-y 440ms cubic-bezier(.22,.61,.36,1) forwards;
+}
+/* and the arms read as bars rising off it */
+.brand-mark .f-arm {
+  transform-origin: left center; transform: scaleX(0);
+  animation: f-grow-x 380ms cubic-bezier(.34,1.3,.64,1) forwards;
+}
+.brand-mark .f-arm1 { animation-delay: 380ms; }
+.brand-mark .f-arm2 { animation-delay: 530ms; }
+@keyframes f-grow-y { to { transform: scaleY(1); } }
+@keyframes f-grow-x { to { transform: scaleX(1); } }
+@keyframes f-stand  { to { transform: rotate(0deg); } }
+/* Reduced motion is none, not faster. The mark must be correct unanimated --
+   which is also what a crawler, a screenshot and the favicon get. */
+@media (prefers-reduced-motion: reduce) {
+  .brand-mark .f-body { transform: rotate(0deg); animation: none; }
+  .brand-mark .f-stem { transform: scaleY(1); animation: none; }
+  .brand-mark .f-arm  { transform: scaleX(1); animation: none; }
+}
 .nav { display: flex; align-items: center; gap: 4px; flex: 1; }
 .nav a {
   color: var(--text-2); font-size: 13.5px; font-weight: 600;

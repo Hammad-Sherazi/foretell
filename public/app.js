@@ -1390,13 +1390,14 @@ function Header({ user, setUser, route }) {
   return html`
     <header class="header">
       <a class="brand" href="#/" onClick=${close}>
-        <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" fill="none">
-          <rect width="24" height="24" rx="6" fill="#1750d1"/>
-          <rect x="4.5" y="14" width="3" height="5.5" rx="0.75" fill="#fff" opacity="0.55"/>
-          <rect x="9" y="10.5" width="3" height="9" rx="0.75" fill="#fff" opacity="0.75"/>
-          <rect x="13.5" y="7" width="3" height="12.5" rx="0.75" fill="#fff" opacity="0.9"/>
-          <rect x="18" y="4.5" width="3" height="15" rx="0.75" fill="#fff"/>
-        </svg>
+        <svg class="brand-mark" width="22" height="22" viewBox="0 0 512 512" aria-hidden="true">
+            <rect width="512" height="512" rx="112" fill="#1750d1"/>
+            <g class="f-body">
+            <rect class="f-stem" x="146" y="112" width="72" height="280" rx="14" fill="#fff"/>
+            <rect class="f-arm f-arm1" x="204" y="112" width="166" height="72" rx="14" fill="#fff"/>
+            <rect class="f-arm f-arm2" x="204" y="218" width="118" height="72" rx="14" fill="#fff"/>
+            </g>
+          </svg>
         Foretell
       </a>
       <button class="hamburger" onClick=${() => setMenuOpen(!menuOpen)} aria-label="Menu">${menuOpen ? '✕' : '☰'}</button>

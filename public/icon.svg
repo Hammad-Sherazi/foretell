@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="96" fill="#1750d1"/>
-  <rect x="96" y="300" width="56" height="116" rx="12" fill="#ffffff" opacity="0.55"/>
-  <rect x="184" y="228" width="56" height="188" rx="12" fill="#ffffff" opacity="0.75"/>
-  <rect x="272" y="156" width="56" height="260" rx="12" fill="#ffffff" opacity="0.9"/>
-  <rect x="360" y="96" width="56" height="320" rx="12" fill="#ffffff"/>
+  <!-- The F is a bar chart stood up: the stem is the baseline, the arms are
+       the bars. The header mark animates through exactly that -- see
+       .brand-mark in styles.css. This static copy is the rest state, which
+       is also what a favicon, a crawler and reduced-motion get. -->
+  <rect width="512" height="512" rx="112" fill="#1750d1"/><g><rect x="146" y="112" width="72" height="280" rx="14" fill="#fff"/><rect x="204" y="112" width="166" height="72" rx="14" fill="#fff"/><rect x="204" y="218" width="118" height="72" rx="14" fill="#fff"/></g>
 </svg>
