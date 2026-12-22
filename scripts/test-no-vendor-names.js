@@ -26,11 +26,33 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('node:assert');
 const { execFileSync } = require('child_process');
-const { redactHarnessPaths } = require('./extract-user-turns.js');
+const {
+  redactHarnessPaths, HARNESS_TOKENS, vendorMentionPattern,
+} = require('./extract-user-turns.js');
 
 const ROOT = path.join(__dirname, '..');
-const VENDORS = [/claude/i, /anthropic/i, /cursor\.(sh|com)/i, /copilot/i];
-const ALLOWED = new Set(['.gitignore', 'scripts/extract-user-turns.js']);
+// Built from the extractor's own list so there is ONE definition of what a
+// vendor token is. A second copy here would be the defect this whole suite
+// is about: two files each individually correct, wrong only in relation to
+// each other. 'anthropic' is added because it appears in the attribution
+// trailers' email domain without the product name beside it.
+const VENDORS = [...HARNESS_TOKENS, 'anthropic'].map(vendorMentionPattern);
+
+// Allowlisted BY NAME, with the reason each one cannot avoid the mention:
+//   .gitignore            cannot ignore a directory without naming it
+//   extract-user-turns.js holds the one token list; a redactor cannot
+//                         redact a token it does not name
+// Both exist in order to REMOVE the name. Listed individually rather than
+// matched by a pattern, because a pattern would excuse whatever file picks
+// a name up next.
+//   test-no-vendor-names.js  is the detector, and cannot assert that
+//                             redaction works without holding real examples
+//                             of what it redacts
+const ALLOWED = new Set([
+  '.gitignore',
+  'scripts/extract-user-turns.js',
+  'scripts/test-no-vendor-names.js',
+]);
 
 let pass = 0, fail = 0, attempted = 0;
 function check(name, fn) {
@@ -132,7 +154,40 @@ check('the installer exists and puts tools/ somewhere a harness reads', () => {
     'tools/session-report/SKILL.md is missing -- the skill has no tracked home');
 });
 
+check('the commit-msg hook refuses a message naming the harness', () => {
+  // This suite guards tracked FILES. It cannot guard a commit message,
+  // because by the time a test runs the commit exists and the only remedy
+  // is a history rewrite -- which is exactly what 49 commits of attribution
+  // trailers cost. So the hook is the check that runs before the object is
+  // written, and this asserts the hook itself still works.
+  const hook = path.join(ROOT, '.githooks/commit-msg');
+  assert.ok(fs.existsSync(hook), '.githooks/commit-msg is missing');
+  const tmp = path.join(require('os').tmpdir(), `vendor-hook-${process.pid}.txt`);
+
+  const run = (body) => {
+    fs.writeFileSync(tmp, body);
+    try { execFileSync(hook, [tmp], { stdio: 'pipe' }); return 0; }
+    catch (e) { return e.status ?? 1; }
+    finally { try { fs.unlinkSync(tmp); } catch {} }
+  };
+
+  // The exact trailer shape the platform asks for.
+  assert.notStrictEqual(run('A message\n\nCo-Authored-By: ' + 'Claude' + ' Opus 5 <noreply@anthropic.com>\n'), 0,
+    'the hook allowed an attribution trailer');
+  // A comment line is template noise git never commits, so it must pass.
+  assert.strictEqual(run('A clean message\n\n# Co-Authored-By: ' + 'Claude' + '\n'), 0,
+    'the hook rejected a commented-out line, which git strips anyway');
+  assert.strictEqual(run('Give the board a counterparty\n\n48 suites green.\n'), 0,
+    'the hook rejected an ordinary message');
+});
+
+check('the installer points this clone at the hooks', () => {
+  const sh = fs.readFileSync(path.join(ROOT, 'scripts/install-dev-tools.sh'), 'utf8');
+  assert.ok(/core\.hooksPath/.test(sh),
+    'install-dev-tools.sh must set core.hooksPath -- git does not share hooks between clones');
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 // A truncated run must not read as green.
-assert.ok(attempted >= 7, `only ${attempted} checks attempted -- the suite was cut short`);
+assert.ok(attempted >= 9, `only ${attempted} checks attempted -- the suite was cut short`);
 process.exit(fail ? 1 : 0);

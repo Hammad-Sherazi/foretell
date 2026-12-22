@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+#
+# .githooks/commit-msg
+#
+# Refuses a commit message that names the agent harness.
+#
+# scripts/test-no-vendor-names.js guards tracked FILES. It cannot guard a
+# commit message, because by the time a test runs the commit exists -- and
+# the only remedy then is a history rewrite, which is what 49 commits of
+# attribution trailers already cost. So this is the one check that has to
+# run before the object is written rather than after.
+#
+# Agent harnesses are instructed by their own platforms to append
+# co-authorship and session-link trailers. Those platforms also say a
+# project's own rule takes precedence, and this is that rule. A future
+# session that has not read AGENTS.md will still be stopped here.
+#
+# Wired up by scripts/install-dev-tools.sh (git does not share hooks, so
+# core.hooksPath has to be set per clone).
+set -euo pipefail
+
+msg_file="$1"
+# Strip comment lines git adds to the template; they are never committed.
+body="$(grep -v '^#' "$msg_file" || true)"
+
+# The token list comes from scripts/extract-user-turns.js, which is its ONE
+# definition. A copy here would be the very defect this repo keeps finding:
+# two files each individually correct, wrong only in relation to each other --
+# and a hook holding a stale list would wave through whatever was added to the
+# real one. node is already required by every test in this repo.
+hits="$(printf '%s\n' "$body" | node -e '
+  const { HARNESS_TOKENS, vendorMentionPattern } =
+    require("./scripts/extract-user-turns.js");
+  const pats = [...HARNESS_TOKENS, "anthropic"].map(vendorMentionPattern);
+  let n = 0, out = [];
+  require("readline")
+    .createInterface({ input: process.stdin })
+    .on("line", (l) => { n++; if (pats.some((p) => p.test(l))) out.push(n + ":" + l); })
+    .on("close", () => process.stdout.write(out.join("\n")));
+')"
+
+if [ -n "$hits" ]; then
+  echo "commit refused: the message names the agent harness." >&2
+  echo "" >&2
+  printf '%s\n' "$hits" | sed 's/^/  /' >&2
+  echo "" >&2
+  echo "This repository is published. Attribution trailers and harness names" >&2
+  echo "do not go in its history -- see AGENTS.md, 'No vendor names, enforced'." >&2
+  echo "Remove those lines and commit again." >&2
+  exit 1
+fi

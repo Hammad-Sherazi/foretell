@@ -64,6 +64,31 @@ const NOT_THE_OPERATOR = [
 const HARNESS_TOKENS = ['claude', 'cursor', 'aider', 'copilot', 'codex', 'grok'];
 const REDACTION = '[harness]';
 
+// Some harness names are also ordinary words. `cursor` is a pagination term
+// in api/v1/[resource].js and an editing position everywhere; `codex` and
+// `grok` are plain English. Matching those bare over the whole repository
+// reports working code as a branding leak, which is how a check earns a
+// reputation for crying wolf and then gets ignored -- the one failure mode a
+// check cannot survive.
+//
+// So a token carries its own precision. Redaction is unaffected: it already
+// matches path and branch shapes, where the context disambiguates.
+const AMBIGUOUS_TOKENS = new Set(['cursor', 'codex', 'grok', 'aider']);
+
+// The pattern that means "this names a harness", for a scan with no
+// surrounding context to lean on. One definition, used by the content scan
+// and by the commit-msg hook.
+function vendorMentionPattern(token) {
+  const t = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!AMBIGUOUS_TOKENS.has(token)) return new RegExp(t, 'i');
+  // Only the forms that can only be the product: a dot-directory, a branch
+  // namespace, or the name with a product word beside it.
+  // The dot form needs a trailing SLASH. Without it `\.cursor\b` matches
+  // `req.query.cursor` in api/v1/[resource].js -- a property access reported
+  // as a branding leak, found by this very scan on its first run.
+  return new RegExp(`\\.${t}/|\\b${t}/[\\w.-]|\\b${t}[ -](code|desktop|cli|ai)\\b`, 'i');
+}
+
 function redactHarnessPaths(text) {
   let out = text;
   for (const tok of HARNESS_TOKENS) {
@@ -190,7 +215,10 @@ async function main() {
 // Exported so the redaction has exactly one definition. A one-off pass over
 // docs/ and the test suite both require it from here rather than carrying a
 // copy -- two implementations of one rule is this repo's signature defect.
-module.exports = { redactHarnessPaths, HARNESS_TOKENS, REDACTION };
+module.exports = {
+  redactHarnessPaths, HARNESS_TOKENS, REDACTION,
+  AMBIGUOUS_TOKENS, vendorMentionPattern,
+};
 
 // Only run when invoked directly, so a require() above does not execute it.
 if (require.main === module) {

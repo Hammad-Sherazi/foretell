@@ -12,19 +12,25 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Harness directories are DISCOVERED, not named. A hardcoded list would put
+# the vendor's name back into a tracked file -- the exact thing this script
+# exists to avoid -- and a glob also picks up a harness nobody has added yet.
+# Every agent harness seen so far keeps skills at <dot-dir>/skills.
+candidates="${AGENT_SKILLS_DIR:-}"
+for d in .*/; do
+  d="${d%/}"
+  case "$d" in .|..|.git) continue ;; esac
+  [ -d "$d/skills" ] && candidates="$candidates $d/skills"
+done
+
 installed=0
 seen=""
-for target in "${AGENT_SKILLS_DIR:-}" .claude/skills .cursor/skills; do
+for target in $candidates; do
   [ -n "$target" ] || continue
-  # AGENT_SKILLS_DIR often names one of the defaults; installing twice is
-  # harmless but the duplicate output reads as a bug.
+  # AGENT_SKILLS_DIR often names a directory the glob also found; installing
+  # twice is harmless but the duplicate output reads as a bug.
   case " $seen " in *" $target "*) continue ;; esac
   seen="$seen $target"
-  # Only populate a harness that is actually present, except for an
-  # explicit AGENT_SKILLS_DIR, which is a deliberate request.
-  if [ "$target" != "${AGENT_SKILLS_DIR:-}" ] && [ ! -d "$(dirname "$target")" ]; then
-    continue
-  fi
   mkdir -p "$target"
   for skill in tools/*/; do
     [ -f "${skill}SKILL.md" ] || continue
@@ -35,6 +41,15 @@ for target in "${AGENT_SKILLS_DIR:-}" .claude/skills .cursor/skills; do
     installed=$((installed + 1))
   done
 done
+
+# Git does not share hooks, so every clone has to be pointed at them. The
+# commit-msg hook refuses a message naming the agent harness -- the one
+# check that must run BEFORE the object is written, since the only remedy
+# afterwards is a history rewrite.
+if [ -d .githooks ]; then
+  git config core.hooksPath .githooks
+  echo "hooks: core.hooksPath -> .githooks"
+fi
 
 if [ "$installed" -eq 0 ]; then
   echo "no agent harness directory found." >&2
