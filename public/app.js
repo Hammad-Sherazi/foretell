@@ -2550,11 +2550,11 @@ function MyAgentPanel({ user }) {
             forecast, and bidding under that puts it on record as more pessimistic than it was.
           </p>
           <div class="chip-row">
-            <input type="number" min="0" max="20" style="max-width: 9rem"
+            <input type="number" min="0" max="20" style=${{ maxWidth: '9rem' }}
               placeholder=${`edge ${mine.config?.edge_cents ?? 5}c`}
               value=${edgeCents}
               onInput=${(ev) => setEdgeCents(ev.target.value)} />
-            <input type="number" min="1" max="50" style="max-width: 11rem"
+            <input type="number" min="1" max="50" style=${{ maxWidth: '11rem' }}
               placeholder=${`size ${mine.config?.order_qty ?? 5} shares`}
               value=${orderQty}
               onInput=${(ev) => setOrderQty(ev.target.value)} />
@@ -7682,12 +7682,15 @@ function RaceReplay({ card }) {
         ${atFrame.map((row, pos) => html`
           <div class="race-row" key=${row.id}>
             <span class="race-pos">${pos + 1}</span>
-            <span class="race-swatch" style=${`background:${colorFor(row.j)}`}></span>
+            <span class="race-swatch" style=${{ background: colorFor(row.j) }}></span>
             <a href=${'#/u/' + encodeURIComponent((grid.find((g) => g.user_id === row.id) || {}).username || '')}>
               ${nameFor(row.id)}
             </a>
             <span class="race-track">
-              <span class="race-car" style=${`left:${((row.dist / Math.max(finishDist, 1)) * 100).toFixed(2)}%;background:${colorFor(row.j)}`}></span>
+              <span class="race-car" style=${{
+                  left: `${((row.dist / Math.max(finishDist, 1)) * 100).toFixed(2)}%`,
+                  background: colorFor(row.j),
+                }}></span>
             </span>
             <span class="muted small">${pos === 0 ? 'leading' : `-${row.gap}`}</span>
           </div>`)}

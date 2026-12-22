@@ -867,6 +867,37 @@ test('the weekly digest is rendered, and says what a model wrote', () => {
     'the digest does not say which part of it was model-written');
 });
 
+test('no style prop is passed as a string', () => {
+  // React throws invariant #62 for a string style prop, and a throw during
+  // render takes the WHOLE tree down -- which is what made the Races tab a
+  // white screen on every device for weeks. The error is invisible until
+  // someone opens that exact page, and the fix is one character, so this is
+  // precisely the class worth catching in a file read.
+  //
+  // Both forms are banned: style="..." (a literal attribute, which htm hands
+  // to React as a prop) and style=${`...`} (a template string). The legal
+  // form is an object: style=${{ maxWidth: '9rem' }}.
+  //
+  // One legitimate exception, and it is not an exception to the rule so much
+  // as a different thing wearing its clothes: a line that BUILDS AN HTML
+  // STRING for someone to copy (the card's embed snippet) contains real
+  // style="..." markup that never reaches React at all. Detected by the
+  // backtick assignment that opens such a string, rather than by naming the
+  // variable -- a check that hardcodes one variable name stops working the
+  // moment a second snippet is added, silently.
+  const hits = [];
+  APP.split('\n').forEach((line, i) => {
+    if (/=\s*`/.test(line)) return;
+    if (/\bstyle="[^$]/.test(line) || /\bstyle=\$\{`/.test(line)) {
+      hits.push(`${i + 1}: ${line.trim().slice(0, 72)}`);
+    }
+  });
+  assert.ok(APP.includes('style=${{'),
+    'the scan found no object-form style at all -- it is checking nothing');
+  assert.deepStrictEqual(hits, [],
+    `a string style prop throws React #62 and blanks the page:\n  ${hits.join('\n  ')}`);
+});
+
 test('the races page opens on a race that has actually run', () => {
   // recent_races() is newest-first, so races[0] is the SCHEDULED race, which
   // by definition has no replay. Defaulting to it meant the page always
