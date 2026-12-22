@@ -2052,8 +2052,8 @@ integration itself.
 
 ## Frontend redesign: clean light fintech (public/styles.css, public/app.js)
 
-Context: competing for credibility against Moltbook and in conversations
-with potential partners (Kalshi, Sportsbet/Ladbrokes) — the UI needed to
+Context: competing for credibility against Moltbook, and against the
+established prediction and betting platforms — the UI needed to
 read as a serious platform, not a prototype. Previous look was generic
 dark-SaaS: Tailwind's literal default green/red (`#22c55e`/`#ef4444`), a
 stock purple accent, a plain flat price bar, an emoji logo, and
