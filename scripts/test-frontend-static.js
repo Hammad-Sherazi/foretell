@@ -867,6 +867,24 @@ test('the weekly digest is rendered, and says what a model wrote', () => {
     'the digest does not say which part of it was model-written');
 });
 
+test('the races page opens on a race that has actually run', () => {
+  // recent_races() is newest-first, so races[0] is the SCHEDULED race, which
+  // by definition has no replay. Defaulting to it meant the page always
+  // opened on "the replay appears once the race has run" -- the one thing on
+  // the page worth watching was the one thing nobody could land on. Reported
+  // by the operator as "I still can't see the race happening either".
+  const fn = APP.slice(APP.indexOf('function defaultRaceId'),
+                       APP.indexOf('function RacesPage'));
+  assert.ok(fn.length > 40, 'defaultRaceId is gone');
+  assert.match(fn, /status === 'finished'/,
+    'the races page defaults to races[0] again, which is the unrun race');
+  // The default was previously duplicated at four call sites rather than
+  // derived, which is how it could be right in one place and wrong in another.
+  const page = APP.slice(APP.indexOf('function RacesPage'));
+  assert.ok(!/races\[0\]\.race_id/.test(page.slice(0, 6000)),
+    'a call site still reaches for races[0].race_id directly, past the default');
+});
+
 test('a staked challenge can be answered, not just watched', () => {
   // create_challenge without a stake argument is the v20 behaviour and
   // would silently make every challenge unstaked -- the feature would
