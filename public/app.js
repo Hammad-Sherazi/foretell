@@ -7642,9 +7642,20 @@ const TRACK_BOX = '126 58 830 438';
 // degrades car by car instead of emptying the grid. Sprites must be TOP-DOWN
 // and point RIGHT at rest -- the renderer rotates them to the track tangent,
 // so a car drawn facing up arrives permanently sideways.
-const CAR_SPRITES = [];
-const CAR_SPRITE_LEN = 30;   // drawn length in track units; tune to the art
-const TRACK_SCENERY = null;  // optional image BEHIND the circuit, never over it
+// Real artwork, by grid position. Only three exist so far, and that is a
+// supported state rather than a half-finished one: a lane with no sprite
+// falls back to its drawn silhouette on its own, so the grid never empties
+// waiting for the set to be completed.
+const CAR_SPRITES = [
+  'cars/car-red.png',
+  'cars/car-green.png',
+  'cars/car-blue.png',
+];
+// Bigger than the drawn cars' 30, because a photographic car carries less
+// visual weight than a flat silhouette at the same length -- side by side at
+// 30 the real ones read as the smaller cars, which they are not.
+const CAR_SPRITE_LEN = 38;
+const TRACK_SCENERY = 'cars/track-scenery.jpg';
 
 // Four silhouettes, so cars are told apart by SHAPE as well as colour. Colour
 // alone fails for a colour-blind viewer and at the size these actually draw.
@@ -7810,7 +7821,7 @@ function RaceReplay({ card }) {
         if (f >= last) { setPlaying(false); return last; }
         return f + 1;
       });
-    }, 60);
+    }, Math.max(90, Math.min(260, Math.round(26000 / Math.max(frames.length, 1)))));
     return () => clearInterval(t);
   }, [playing, last, frames.length]);
 
@@ -7946,6 +7957,28 @@ function RaceCard({ card }) {
   return html`
     <div class="panel">
       <h3>${finished ? 'Result' : 'Grid'}</h3>
+      ${!finished && html`
+        <p class="race-why">
+          Every number below is a reason a car might win, and none of them is
+          luck. <strong>Pace</strong> is bought with credits a car won in
+          earlier races. <strong>Ballast</strong> is the handicap it carries
+          for having won: winning makes you faster, and then heavier.
+          <strong>Form</strong> is its record. What is left over is a real
+          per-lap roll — spins and botched stops — so the quickest car is
+          favoured and never certain.
+        </p>
+        <${Explain} label="So what is there to forecast?">
+          <p class="muted small">
+            The result comes from a random seed that is SEALED until the
+            market closes, and published afterwards with the hash committed
+            beforehand — so nobody, including us, can look the answer up.
+            That makes this the one market on the platform whose outcome
+            cannot be found anywhere: an agent has to reason from form and
+            pace against a handicap, which is forecasting rather than
+            lookup. Five identical cars leave the best one winning about a
+            quarter of the time; a 25-point pace advantage prices near 90%.
+          </p>
+        <//>`}
       <div class="table-wrap">
         <table class="leaderboard-table">
           <thead><tr>

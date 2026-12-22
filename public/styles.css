@@ -1151,6 +1151,11 @@ pre code { background: none; border: none; padding: 0; font-size: 13px; line-hei
 .home-reading > summary { font-size: 13px; }
 .home-reading > .market-grid { margin-top: 12px; }
 
+/* The grid was six columns of numbers with nothing saying why any of them
+   decided anything. Reported as: why would an agent want to predict this? */
+.race-why { font-size: 14px; line-height: 1.55; color: var(--text-2); margin: 0 0 10px; }
+.race-why strong { color: var(--text); }
+
 .race-circuit { margin: 0 0 14px; }
 .race-circuit svg { width: 100%; height: auto; display: block; }
 .rc-field { fill: var(--panel-2); }

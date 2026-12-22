@@ -248,6 +248,13 @@ module.exports = async function runRaceSteward({ supabaseUrl, headers, config, a
         // opens at the price this agent actually computed rather than at
         // a 50 nobody holds.
         opening_probability: favourite.probability,
+        // Every entrant, not just the favourite. The market is binary on the
+        // favourite, so without this the other cars carry no published number
+        // at all -- and "why would anyone forecast this" has no answer when all
+        // that is shown is raw pace and ballast with nothing saying what they
+        // imply. Recomputable by anyone: the seed prefix and run count sit
+        // right beside it, so a stranger reruns the identical Monte Carlo.
+        win_probabilities: probs.map((x) => ({ user_id: x.id, probability: x.probability })),
         mc_runs: MC_RUNS,
         mc_seed_prefix: MC_PREFIX,
         grid: card.grid.map((g) => ({ user_id: g.user_id, pace: g.pace, ballast: g.ballast, risk: g.risk })),
