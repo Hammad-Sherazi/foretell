@@ -7636,6 +7636,14 @@ const TRACK_PATH = [
 // verge stroke and a car. The old box was the drawing area I happened to lay
 // it out in, which left the circuit small inside its own panel.
 const TRACK_BOX = '126 58 830 438';
+// Scattered by hand rather than randomly, so the circuit is never obscured
+// and the picture is identical on every load -- a layout that reshuffles on
+// each render reads as a glitch rather than as scenery.
+const TRACK_TREES = [
+  [250, 140, 13], [330, 105, 18], [430, 160, 23], [620, 130, 13],
+  [900, 150, 18], [760, 420, 23], [880, 460, 13], [200, 420, 18],
+  [300, 180, 9], [700, 440, 9], [160, 370, 9],
+];
 
 // Drop-in slot for real artwork. Each entry is a URL for that grid position;
 // anything missing falls back to the drawn silhouette, so a half-finished set
@@ -7655,7 +7663,11 @@ const CAR_SPRITES = [
 // visual weight than a flat silhouette at the same length -- side by side at
 // 30 the real ones read as the smaller cars, which they are not.
 const CAR_SPRITE_LEN = 38;
-const TRACK_SCENERY = 'cars/track-scenery.jpg';
+// Drawn, not photographed. A photoreal aerial under flat vector cars reads as
+// a collage however good the photo is -- the eye can tell the two halves came
+// from different worlds, and no better photograph fixes that. Same subject,
+// same visual language as the cars, and it costs no bytes.
+const TRACK_SCENERY = null;
 
 // Four silhouettes, so cars are told apart by SHAPE as well as colour. Colour
 // alone fails for a colour-blind viewer and at the size these actually draw.
@@ -7687,6 +7699,83 @@ function CarShape({ variant, color }) {
 // the path by arc length -- not a second animation that could drift from the
 // result. getPointAtLength needs a measured DOM path, so the length is taken
 // once on mount and the cars render on the pass after it.
+// The same gaps, read as DEPTH instead of as position on a map. The circuit
+// answers "where is everyone"; this answers "what does the lead look like",
+// which is the question a map is worst at -- two cars a second apart and two
+// cars half a lap apart sit in visibly different places here and look nearly
+// identical on a track map.
+//
+// The camera trails the field, so the leader is FURTHEST away: small, near the
+// horizon. My first mock had it the other way round, which is prettier and
+// wrong -- a car ahead of you is further from you, and putting the leader
+// nearest the camera means the picture is telling you the opposite of the
+// race. Position numbers carry the identification the size then costs.
+//
+// It deliberately cannot show the lap, the corner or the circuit. It is not a
+// replacement for the map below it, the way an onboard camera is not a
+// replacement for a timing screen.
+const CHASE_H = { horizon: 96, floor: 404, centre: 541 };
+
+function RaceChase({ card, frames, order, frame, colorFor }) {
+  const grid = (card && card.grid) || [];
+  const byId = new Map(grid.map((g) => [g.user_id, g]));
+  const standings = standingsAtFrame(frames, order, frame);
+  if (!standings.length) return null;
+
+  const lead = standings[0].distance;
+  const gaps = standings.map((r) => Math.max(0, lead - r.distance));
+  // Scaled to the FIELD rather than to a fixed distance: early on everyone is
+  // nose to tail and a fixed scale would stack them into one blob, while late
+  // in a spread-out race it would push the backmarkers off the bottom.
+  const span = Math.max(1, ...gaps);
+  const { horizon, floor, centre } = CHASE_H;
+
+  // Painted far-to-near so a near car correctly overlaps one behind it.
+  const cars = standings.map((row, pos) => {
+    const d = 1 - gaps[pos] / span;          // 1 = leader, furthest away
+    const y = floor - d * (floor - horizon);
+    const w = 150 * (1 - d * 0.78);
+    const spread = 300 * (1 - d * 0.72);
+    const off = [0, -0.34, 0.3, -0.18, 0.26, -0.4][pos % 6];
+    const who = byId.get(row.id);
+    return {
+      id: row.id, pos, y, w, h: w * 0.34, x: centre + off * spread,
+      lane: row.lane, color: colorFor(row.lane),
+      name: (who && (who.alias || who.username)) || 'car',
+      fade: (1 - d * 0.28).toFixed(2),
+    };
+  }).reverse();
+
+  return html`
+    <div class="race-chase">
+      <svg viewBox=${TRACK_BOX} role="img" aria-label="The field, seen from behind">
+        <rect x="126" y="58" width="830" height="438" rx="18" class="rch-sky"/>
+        <rect x="126" y=${horizon} width="830" height=${496 - horizon} class="rch-ground"/>
+        <path class="rch-road"
+              d=${`M 486 ${horizon} L 596 ${horizon} L 900 496 L 182 496 Z`}/>
+        <path class="rch-edge" d=${`M 486 ${horizon} L 182 496`}/>
+        <path class="rch-edge" d=${`M 596 ${horizon} L 900 496`}/>
+        ${[0.07, 0.2, 0.38, 0.62, 0.9].map((t, i) => {
+          const y = horizon + t * (496 - horizon);
+          const half = 55 + t * 305;
+          return html`<rect key=${i} class="rch-dash" x=${centre - half * 0.045}
+                            y=${y} width=${half * 0.09} height=${4 + t * 12} rx="2"/>`;
+        })}
+        ${cars.map((c) => html`
+          <g key=${c.id} opacity=${c.fade}>
+            ${CAR_SPRITES[c.lane]
+              ? html`<image href=${CAR_SPRITES[c.lane]} x=${c.x - c.w / 2} y=${c.y - c.h}
+                            width=${c.w} height=${c.h} preserveAspectRatio="xMidYMid meet"/>`
+              : html`<g transform=${`translate(${c.x},${c.y - c.h / 2}) rotate(-90) scale(${c.w / 38})`}>
+                       <${CarShape} variant=${c.lane} color=${c.color} />
+                     </g>`}
+            <text class="rch-pos" x=${c.x} y=${c.y + 13} text-anchor="middle"
+                  font-size=${Math.max(9, c.w * 0.1)}>${c.pos + 1}</text>
+          </g>`)}
+      </svg>
+    </div>`;
+}
+
 function RaceCircuit({ card, frames, order, frame, colorFor }) {
   const pathRef = useRef(null);
   const [len, setLen] = useState(0);
@@ -7725,6 +7814,10 @@ function RaceCircuit({ card, frames, order, frame, colorFor }) {
       <svg viewBox=${TRACK_BOX} role="img"
            aria-label="Cars on the circuit at this moment of the race">
         <rect x="126" y="58" width="830" height="438" rx="18" class="rc-field"/>
+        <path class="rc-water" d="M126 300 C 300 250, 420 360, 560 330
+              C 700 300, 800 390, 956 350 L 956 496 L 126 496 Z"/>
+        ${TRACK_TREES.map(([cx, cy, r], i) => html`
+          <circle key=${i} class="rc-tree" cx=${cx} cy=${cy} r=${r}/>`)}
         ${TRACK_SCENERY && html`
           <image href=${TRACK_SCENERY} x="126" y="58" width="830" height="438"
                  preserveAspectRatio="xMidYMid slice" class="rc-scenery"/>`}
@@ -7886,6 +7979,8 @@ function RaceReplay({ card }) {
         crossing is an overtake, a step down is a spin or a pit stop.
       </p>
 
+      <${RaceChase} card=${card} frames=${frames} order=${order}
+                    frame=${frame} colorFor=${colorFor} />
       <${RaceCircuit} card=${card} frames=${frames} order=${order}
                       frame=${frame} colorFor=${colorFor} />
       <${RaceLanes} card=${card} frames=${frames} order=${order}

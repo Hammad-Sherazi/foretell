@@ -12,6 +12,12 @@
   --bg: #f5f6f8;
   --bg-2: #eef0f3;
   --panel: #ffffff;
+  /* Parkland behind the circuit. Held well back: scenery that competes with
+     the cars is worse than no scenery, which is what the photograph did. */
+  --sky: #dce7f4;
+  --grass: #e9f0e7;
+  --water: #d6e4f0;
+  --foliage: #cfdfc8;
   --panel-2: #f7f8fa;
   --border: #e4e7ec;
   --border-strong: #d0d5dd;
@@ -96,6 +102,12 @@
    because on dark they carry almost no weight and borders do the work.
    ========================================================================= */
 :root[data-theme="dark"] {
+  /* Parkland at night: the same three shapes, dropped to where they read
+     as ground rather than as panels sitting on top of the page. */
+  --sky: #0f1726;
+  --grass: #161d26;
+  --water: #15202e;
+  --foliage: #1d2a24;
   --bg: #0d1017;
   --bg-2: #141922;
   --panel: #161b25;
@@ -1156,9 +1168,22 @@ pre code { background: none; border: none; padding: 0; font-size: 13px; line-hei
 .race-why { font-size: 14px; line-height: 1.55; color: var(--text-2); margin: 0 0 10px; }
 .race-why strong { color: var(--text); }
 
+/* The chase view. Sits above the map because it carries the drama; the map
+   stays because it carries the facts. Neither does the other job. */
+.race-chase { margin: 0 0 10px; }
+.race-chase svg { width: 100%; height: auto; display: block; }
+.rch-sky { fill: var(--sky, #dce7f4); }
+.rch-ground { fill: var(--grass, #e9f0e7); }
+.rch-road { fill: var(--panel); }
+.rch-edge { stroke: var(--border); stroke-width: 3; fill: none; }
+.rch-dash { fill: var(--border); }
+.rch-pos { fill: var(--muted); font-weight: 700; }
+
 .race-circuit { margin: 0 0 14px; }
 .race-circuit svg { width: 100%; height: auto; display: block; }
-.rc-field { fill: var(--panel-2); }
+.rc-field { fill: var(--grass, #e8efe6); }
+.rc-water { fill: var(--water, #cfe0ef); }
+.rc-tree { fill: var(--foliage, #c3d6bc); }
 .rc-verge { fill: none; stroke: var(--border); stroke-width: 30; stroke-linejoin: round; }
 .rc-asphalt { fill: none; stroke: var(--panel); stroke-width: 22; stroke-linejoin: round; }
 .rc-centre {
