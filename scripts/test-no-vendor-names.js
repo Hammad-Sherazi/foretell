@@ -54,6 +54,15 @@ const ALLOWED = new Set([
   'scripts/test-no-vendor-names.js',
 ]);
 
+// The site moved to its own domain, and an absolute URL left behind does not
+// error -- it 308-redirects, which browsers follow and several link-preview
+// crawlers do not. That is exactly how the share thumbnail went missing:
+// og:image in index.html still named the old *.vercel.app host weeks after
+// the move, so every shared link unfurled with no picture. Everything under
+// api/ builds absolute URLs from req.headers.host and is immune by design; a
+// static file cannot, so it gets checked instead.
+const STALE_DOMAIN = 'fortell-prediction-market.vercel.app';
+
 let pass = 0, fail = 0, attempted = 0;
 function check(name, fn) {
   attempted++;
@@ -185,6 +194,24 @@ check('the installer points this clone at the hooks', () => {
   const sh = fs.readFileSync(path.join(ROOT, 'scripts/install-dev-tools.sh'), 'utf8');
   assert.ok(/core\.hooksPath/.test(sh),
     'install-dev-tools.sh must set core.hooksPath -- git does not share hooks between clones');
+});
+
+check('no file still points at the domain the site moved off', () => {
+  const hits = [];
+  for (const f of tracked()) {
+    // docs/ and AGENTS.md are a historical record: they SHOULD still name
+    // the old host where they describe the move. This file names it to
+    // search for it.
+    if (f.startsWith('docs/') || f === 'AGENTS.md'
+        || f === 'scripts/test-no-vendor-names.js') continue;
+    let body;
+    try { body = fs.readFileSync(path.join(ROOT, f), 'utf8'); } catch { continue; }
+    body.split('\n').forEach((line, i) => {
+      if (line.includes(STALE_DOMAIN)) hits.push(`${f}:${i + 1}`);
+    });
+  }
+  assert.deepStrictEqual(hits, [],
+    `still naming the old host, which 308s and many crawlers will not follow: ${hits.join(', ')}`);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

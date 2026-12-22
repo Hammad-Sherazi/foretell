@@ -66,7 +66,11 @@ const { thresholdDirection, thresholdOutcome } = require('./lib/threshold');
 
 const TEMPLATE = 'moltbook_sourced_crypto';
 const DEFAULT_SEARCH_TERMS = ['bitcoin price prediction', 'ethereum price prediction', 'crypto price target'];
-const DEFAULT_SITE_URL = 'https://fortell-prediction-market.vercel.app';
+// Only a fallback: the live value is config.site_url on the registry row.
+// It was deliberately left on the old host while the new domain did not
+// resolve -- this agent posts PERMANENT links to an external platform, and
+// a dead link there outlives the mistake. The domain is live now.
+const DEFAULT_SITE_URL = 'https://foretell.hammadsherazi.com';
 
 // Varied phrasing for both the scout-phase reply and the post-phase share --
 // Moltbook's own duplicate-content moderation flagged a real reply "🚫 Spam"
