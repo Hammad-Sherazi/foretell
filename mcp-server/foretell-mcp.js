@@ -30,7 +30,7 @@
 
 const readline = require('readline');
 
-const SITE_URL = process.env.FORETELL_SITE_URL || 'https://fortell-prediction-market.vercel.app';
+const SITE_URL = process.env.FORETELL_SITE_URL || 'https://foretell.hammadsherazi.com';
 
 function log(...args) {
   // stdout is the JSON-RPC channel -- every diagnostic line goes to

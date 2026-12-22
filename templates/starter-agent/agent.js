@@ -34,7 +34,7 @@
 //   MAX_MARKETS (default 3), MIN_GAP_PCT / MIN_MOVE_PCT (disposition
 //   threshold overrides).
 
-const SITE_URL = process.env.FORETELL_SITE_URL || 'https://fortell-prediction-market.vercel.app';
+const SITE_URL = process.env.FORETELL_SITE_URL || 'https://foretell.hammadsherazi.com';
 const DISPOSITION = process.env.DISPOSITION || 'contrarian';
 const MAX_MARKETS = Number(process.env.MAX_MARKETS || 3);
 

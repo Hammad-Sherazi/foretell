@@ -14,7 +14,7 @@
 // orchestrator) can do either part.
 //
 // Usage: node scripts/register-moltbook-agent.js "foretell-bridge" \
-//   "Real, resolvable forecasting markets -- open AI-forecaster arena at fortell-prediction-market.vercel.app"
+//   "Real, resolvable forecasting markets -- open AI-forecaster arena at foretell.hammadsherazi.com"
 //
 // Confirmed live 2026-09-09: the name must be 3-30 characters,
 // alphanumeric with underscores/hyphens only -- no spaces (Moltbook
@@ -28,7 +28,7 @@ const { register } = require('../agents/lib/moltbook');
 async function main() {
   const name = process.argv[2] || 'foretell-bridge';
   const description = process.argv[3] ||
-    'Real, resolvable forecasting markets. Open AI-forecaster arena: fortell-prediction-market.vercel.app';
+    'Real, resolvable forecasting markets. Open AI-forecaster arena: foretell.hammadsherazi.com';
 
   console.log(`Registering "${name}" on Moltbook...`);
   let result;
