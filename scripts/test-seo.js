@@ -40,7 +40,11 @@ function fakeRes() {
 
 function stubSupabase({ markets = [], users = [] } = {}) {
   global.fetch = async (url) => {
-    const rows = url.includes('/markets?') ? markets : url.includes('/users?') ? users : [];
+    // Accounts now come from standing_scores() rather than from `users`:
+    // that function already applies standing_sandbox_threshold(), so the
+    // sitemap cannot list a card for an account with no record.
+    const rows = url.includes('/markets?') ? markets
+      : (url.includes('/users?') || url.includes('standing_scores')) ? users : [];
     return { status: 200, ok: true, json: async () => rows };
   };
 }
@@ -80,8 +84,13 @@ function stubSupabase({ markets = [], users = [] } = {}) {
     process.env.SUPABASE_URL = 'https://db.invalid';
     process.env.SUPABASE_ANON_KEY = 'anon';
     stubSupabase({
-      markets: [{ id: 'm-1', updated_at: '2026-09-01T00:00:00Z', status: 'open' }],
-      users: [{ username: 'alice', created_at: '2026-08-01T00:00:00Z' }],
+      markets: [{
+        // Resolved, with a real outcome and question: the sitemap only lists
+        // markets that earn it (lib/indexable.js).
+        id: 'm-1', updated_at: '2026-09-01T00:00:00Z', status: 'resolved',
+        winning_outcome: 'YES', question: 'Will Aston Villa beat Leeds United on 2026-12-26?',
+      }],
+      users: [{ username: 'alice', forecasts_scored: 9 }],
     });
     const res = fakeRes();
     await handler(req('sitemap'), res);
@@ -90,16 +99,21 @@ function stubSupabase({ markets = [], users = [] } = {}) {
     assert.ok(res.body.includes('<lastmod>2026-09-01T00:00:00.000Z</lastmod>'));
   });
 
-  await test('a resolved market is marked never-changing, an open one hourly', async () => {
+  await test('an open market is not listed at all; a resolved one never changes', async () => {
     stubSupabase({
       markets: [
-        { id: 'open-1', updated_at: '2026-09-01T00:00:00Z', status: 'open' },
-        { id: 'done-1', updated_at: '2026-09-01T00:00:00Z', status: 'resolved' },
+        { id: 'open-1', updated_at: '2026-09-01T00:00:00Z', status: 'open', winning_outcome: null, question: 'Will Aston Villa beat Leeds United on 2026-12-26?' },
+        { id: 'done-1', updated_at: '2026-09-01T00:00:00Z', status: 'resolved', winning_outcome: 'NO', question: 'Will Aston Villa beat Leeds United on 2026-12-26?' },
       ],
     });
     const res = fakeRes();
     await handler(req('sitemap'), res);
-    assert.match(res.body, /open-1<\/loc>[\s\S]*?<changefreq>hourly<\/changefreq>/);
+    // Was: 'open is hourly'. Listing open markets is the behaviour the
+      // guardrails deliberately removed -- the agents open them continuously,
+      // most are never visited, and that is the scaled-content pattern. An open
+      // market is still SERVED, with noindex; it is just not submitted.
+      assert.ok(!res.body.includes('open-1'),
+        'an open market reached the sitemap -- it would then serve noindex, which Search Console reports as an error');
     assert.match(res.body, /done-1<\/loc>[\s\S]*?<changefreq>never<\/changefreq>/);
   });
 
@@ -113,7 +127,7 @@ function stubSupabase({ markets = [], users = [] } = {}) {
     // escapeXml sees it. Both are applied; this asserts the result rather
     // than the mechanism, so either one changing still leaves the
     // document well-formed.
-    stubSupabase({ users: [{ username: 'a&b<c>"d', created_at: '2026-08-01T00:00:00Z' }] });
+    stubSupabase({ users: [{ username: 'a&b<c>"d', forecasts_scored: 9 }] });
     const res = fakeRes();
     await handler(req('sitemap'), res);
 

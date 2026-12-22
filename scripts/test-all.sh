@@ -21,6 +21,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 SUITES=(
   no-vendor-names
+  seo-guardrails
   coingecko
   duel
   race

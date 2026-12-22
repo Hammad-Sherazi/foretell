@@ -72,6 +72,8 @@
 // worse than one that says so. A failed read renders as a stated absence.
 // The market row itself is the only hard dependency: no market, 404.
 
+const { robotsMetaFor } = require('../../lib/indexable');
+
 function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -307,6 +309,13 @@ module.exports = async (req, res) => {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<!-- Default is noindex. A market earns indexing by resolving: only then
+     does this page carry a real outcome and the calls made against it.
+     Uses follow rather than nofollow -- a thin page still links to resolved
+     markets and real cards, and cutting crawlers off from those would cost
+     discovery for no gain. lib/indexable.js is the one definition, and the
+     sitemap filters on the same function. -->
+<meta name="robots" content="${robotsMetaFor(market)}" />
 <title>${escapeHtml(market.question)} — Foretell</title>
 <meta name="description" content="${escapeHtml(description)}" />
 <meta property="og:type" content="article" />

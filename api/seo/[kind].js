@@ -26,6 +26,8 @@ function escapeXml(s) {
   }[c]));
 }
 
+const { marketIsIndexable, accountIsIndexable } = require('../../lib/indexable');
+
 async function fetchRows(supabaseUrl, anonKey, path) {
   // A thrown fetch -- DNS, a dropped connection, a timeout -- used to
   // escape Promise.all and take the whole handler with it, so a moment of
@@ -59,26 +61,42 @@ async function sitemap(req, res) {
   if (SUPABASE_URL && SUPABASE_ANON_KEY) {
     // Capped at 5000 each -- plenty of headroom before this needs to
     // become a real sitemap index with multiple files.
-    const [markets, users] = await Promise.all([
+    // `question` and `winning_outcome` are selected because the shared rule
+    // in lib/indexable.js needs them -- not for display. Dropping either
+    // makes every market fail closed and the sitemap go empty, which is a
+    // visible failure rather than a silent one.
+    //
+    // Accounts come from standing_scores() rather than from `users`, because
+    // that function already applies standing_sandbox_threshold() -- the
+    // platform's own "has enough history to rank publicly" bar. Listing every
+    // signup instead would put a card with no record behind every name. It is
+    // `stable`, so PostgREST serves it over GET like any other read.
+    const [markets, accounts] = await Promise.all([
       fetchRows(SUPABASE_URL, SUPABASE_ANON_KEY,
-        'markets?select=id,updated_at,status&order=updated_at.desc&limit=5000'),
+        'markets?select=id,updated_at,status,question,winning_outcome'
+        + '&order=updated_at.desc&limit=5000'),
       fetchRows(SUPABASE_URL, SUPABASE_ANON_KEY,
-        'users?select=username,created_at&order=created_at.desc&limit=5000'),
+        'rpc/standing_scores?p_limit=5000'),
     ]);
 
-    for (const m of markets) {
+    // Only resolved markets, and only accounts with a real record. Everything
+    // else is served with `noindex` by api/market/[id].js, and a sitemap that
+    // listed those would contradict the page -- Search Console reports that
+    // pairing as an error rather than quietly picking one.
+    for (const m of markets.filter(marketIsIndexable)) {
       urls.push({
         loc: `${siteUrl}/market/${encodeURIComponent(m.id)}`,
         lastmod: m.updated_at,
-        changefreq: m.status === 'resolved' ? 'never' : 'hourly',
-        priority: m.status === 'resolved' ? '0.4' : '0.7',
+        // Resolved is terminal: the question, the outcome and the calls
+        // against it never change again.
+        changefreq: 'never',
+        priority: '0.6',
       });
     }
-    for (const u of users) {
+    for (const a of accounts.filter(accountIsIndexable)) {
       urls.push({
-        loc: `${siteUrl}/card/${encodeURIComponent(u.username)}`,
-        lastmod: u.created_at,
-        changefreq: 'daily',
+        loc: `${siteUrl}/card/${encodeURIComponent(a.username)}`,
+        changefreq: 'weekly',
         priority: '0.5',
       });
     }
@@ -103,6 +121,12 @@ async function robots(req, res) {
   // Dynamic so the Sitemap: line always points at whatever host is
   // actually serving the request -- never needs an edit when a custom
   // domain replaces the current *.vercel.app one.
+  // `Allow: /` is deliberate and must STAY, even though most market pages
+  // are now noindex. A crawler that is Disallowed from a URL cannot fetch it,
+  // so it never sees the `noindex` meta -- and Google may then index the URL
+  // anyway from inbound links, with no content at all. Blocking the crawler
+  // is the one change that would make the thin-page problem worse. The index
+  // decision belongs in the page, and the page is reachable.
   const body = `User-agent: *
 Allow: /
 

@@ -69,6 +69,21 @@ const WINDOW_HOURS = 12;
 
 const CONFIG = { deadlineMs: 7000 };
 
+// Every coin keeps its slot even when the fetch fails, so the client can
+// render the labels and show the prices as absent. A missing price must never
+// render as zero, which would be a lie about the market.
+//
+// Extracted because there are now TWO ways this can fail -- the fetch throwing
+// and the deadline firing -- and a second hand-written copy of this shape is
+// how they drift. The first version of the deadline returned `coins: []` and
+// scripts/test-home-ticker.js caught it: `0 !== 8`.
+function coinsUnavailable(reason) {
+  return {
+    coins: COINS.map(({ id, label }) => ({ id, label, usd: null, change24hPct: null })),
+    error: reason,
+  };
+}
+
 async function loadCoins() {
   try {
     const prices = await pricesWithChange(COINS.map((c) => c.id));
@@ -81,9 +96,7 @@ async function loadCoins() {
       error: null,
     };
   } catch (e) {
-    // Every coin keeps its slot. A missing price renders as absent; it
-    // must never render as zero, which would be a lie.
-    return { coins: COINS.map(({ id, label }) => ({ id, label, usd: null, change24hPct: null })), error: e.message };
+    return coinsUnavailable(e.message);
   }
 }
 
@@ -111,7 +124,45 @@ async function loadTopics() {
 module.exports = async (req, res) => {
   // Concurrently: different hosts, no shared rate limit, and the crypto
   // half has no reason to wait behind GDELT's pacing.
-  const [crypto, news] = await Promise.all([loadCoins(), loadTopics()]);
+  // A HARD deadline over BOTH halves, not just the GDELT loop.
+  //
+  // agents/lib/coingecko.js throttles module-wide (1.2s) and retries three
+  // times with backoff. That is right for the orchestrator, which runs agents
+  // in sequence and would rather wait than lose a market -- and wrong here,
+  // where every visitor hits this and a slow upstream becomes a spinner that
+  // never resolves. Same module, two callers, opposite needs: the shape this
+  // codebase keeps finding.
+  //
+  // So whatever has arrived when the clock runs out is what ships. A ticker
+  // with one half of its data is useful; a ticker still loading is not, and
+  // past Vercel's function limit it is a 504 instead.
+  // ONLY the crypto half is bounded here, and that is the whole point.
+  //
+  // loadTopics() already has its own deadline (CONFIG.deadlineMs, checked in
+  // its loop) which stops STARTING new topics while letting in-flight ones
+  // finish -- so it returns partial counts rather than nothing. Racing it
+  // away discards those, which is what scripts/test-home-ticker.js caught
+  // when the first version of this fix did exactly that.
+  //
+  // loadCoins() has no such bound. agents/lib/coingecko.js throttles
+  // module-wide (1.2s) and retries three times with backoff -- right for the
+  // orchestrator, which runs agents in sequence and would rather wait than
+  // lose a market, and wrong for a page every visitor hits, where it becomes
+  // a spinner that outlives Vercel's function limit. Same module, two
+  // callers, opposite needs.
+  //
+  // The fallback shape matches what loadCoins returns, or the error assembly
+  // below spreads undefined and throws.
+  const [crypto, news] = await Promise.all([
+    Promise.race([
+      loadCoins(),
+      new Promise((resolve) => setTimeout(
+        () => resolve(coinsUnavailable(`did not answer within ${CONFIG.deadlineMs}ms`)),
+        CONFIG.deadlineMs,
+      )),
+    ]),
+    loadTopics(),
+  ]);
 
   const errors = [...(crypto.error ? [`crypto: ${crypto.error}`] : []), ...news.errors];
 
