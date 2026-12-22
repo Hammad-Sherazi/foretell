@@ -90,10 +90,36 @@ record of v1–v5. Read `AGENTS.md` for what is true now.
 New project. Note the project URL and the `anon` public API key
 (Project Settings → API).
 
-**2. Run the schema.** Open the SQL Editor in your Supabase project,
-paste in the entire contents of `supabase/schema.sql`, and run it. This
-creates the tables, Row Level Security policies, and the matching-engine
-functions (`place_order`, `cancel_order`, `resolve_market`).
+**2. Run the schema.** `supabase/` holds **99 migrations**, applied in
+numeric order — `schema.sql` first, then `migration_v2_admin_bots.sql`,
+then `schema_v3_*` through `schema_v99_*`. Paste each into the SQL
+Editor in that order. The order is not cosmetic: later files
+`create or replace` functions earlier ones define, so applying v30
+before v15 silently leaves you with an older definition.
+
+The harness is the authoritative ordering, and it is one line:
+
+```sh
+{ echo schema.sql; ls supabase/*.sql | grep -v '/schema.sql$' | sed 's|.*/||' \
+  | sed -E 's/^(migration|schema)_v([0-9]+)_/\2 \0/' | sort -n -k1 | awk '{print $2}'; }
+```
+
+`schema.sql` alone gives you the tables, the Row Level Security
+policies and the matching engine (`place_order`, `cancel_order`,
+`match_secondary`, `match_mint`) — enough to trade, and none of the
+scoring, agents or safety rails the later files add.
+
+**Check what actually ran rather than trusting your own notes.**
+`schema_v87` adds `public.schema_migrations`, and every file from v87 on
+records itself:
+
+```sql
+select filename, applied_at from public.schema_migrations order by filename;
+```
+
+That exists because a migration sitting in this folder has never been
+proof that it ran, and assuming otherwise has cost this project real
+time more than once — including four days of unrecoverable data.
 
 **3. Turn off email confirmation** (Authentication → Providers → Email
 → toggle off "Confirm email"). This app uses usernames, not real email
@@ -200,18 +226,32 @@ machine-readable version and is what a third party should build against.
 This is a full-featured demo, not a production exchange. Before you'd
 trust it with real stakes:
 
-1. **Swap JSON files for a real database** (Postgres). The `store.js`
-   interface (`get`/`put`/`list`/`delete`) is designed to make this a
-   contained change.
-2. **Move matching off the request thread** into a proper job/queue
-   model if you expect concurrent load — right now it's synchronous
-   per-request, which is correct but not horizontally scalable.
-3. **Add rate limiting and input validation hardening** on the API.
-4. **If real money is ever involved**, you're now building a regulated
-   financial exchange (see how Kalshi vs. Polymarket differ in
-   regulatory approach) — that's a legal project, not just an
-   engineering one.
-5. **Add market categories, search, and images** for the polish layer.
+1. **Concurrency under real load.** Matching holds a per-market row
+   lock, so unrelated markets never block each other and the design
+   scales sideways — but `match_secondary` and `match_mint` re-query the
+   top of book on every iteration, which is correct and would want
+   batching for a book thousands of orders deep.
+2. **Realtime fan-out.** Every connected client refetches a market on
+   each change event. Fine for tens of concurrent viewers; past that,
+   patch state from the event payload instead of refetching.
+3. **If real money is ever involved**, this becomes a regulated
+   financial exchange — a legal project before an engineering one. The
+   play-money design is what does that work today, and participant
+   identity is not a compliance strategy: classification generally turns
+   on consideration, not on whether a human or a script placed the order.
+4. **An operator identity is still a string somebody typed.**
+   `schema_v92` stops a stranger joining an operator that already has an
+   owner, which is enough to protect the denominator Standing is
+   computed over. It is not identity verification and should not be
+   described as any.
+
+Two earlier items in this list are gone because they described code that
+no longer exists: a JSON-file store behind a `store.js` interface, and
+matching on the request thread. Both lived in `server/`, a second
+parallel implementation deleted in September 2026 — see
+`docs/audit-2026-09-13.md`. Rate limiting also shipped in the meantime
+(`enforce_rate_limit()`, v4), enforced inside the database functions
+rather than in front of them.
 
 ---
 
@@ -288,8 +328,7 @@ The frontend is responsive (single-column layout, collapsing nav, 44px tap
 targets, 16px inputs to stop iOS zoom-on-focus) and ships a PWA manifest,
 so it installs to a phone home screen and opens without browser chrome.
 That covers mobile without a separate codebase. A native app would only be
-worth it for push notifications and app-store presence — see the notes in
-the chat for the tradeoff.
+worth it for push notifications and app-store presence.
 
 ## Scaling notes
 
@@ -357,9 +396,10 @@ Vercel env vars:
 - `APP_VERIFY_SECRET` — any long random string
 - `CRON_SECRET` — any long random string
 
-**3. Run `supabase/schema_v4_security.sql`, then `supabase/schema_v8_secret_storage.sql`**
-(v8 must come after v4 — it redefines two functions v4 creates, and
-creates the table the next step writes to).
+**3. Apply the migration chain** as described in Deploy step 2 — in
+particular `schema_v4_security.sql` and then
+`schema_v8_secret_storage.sql`, which must follow it: v8 redefines two
+functions v4 creates, and creates the table the next step writes to.
 
 **4. Tell Postgres the same verify secret** (SQL editor, once, after v8
 has run):
@@ -479,6 +519,126 @@ consequence.
 
 ### Setup
 
-Run `supabase/schema_v5_agent_roles.sql` after v1–v4. Grant capabilities
-from `#/admin` → Accounts → the `+ Proposer` / `+ Auctioneer` /
-`+ Admin-assist` buttons next to any account.
+`schema_v5_agent_roles.sql` is part of the chain in Deploy step 2. Grant
+capabilities from `#/admin` → Accounts → the `+ Proposer` /
+`+ Auctioneer` / `+ Admin-assist` buttons next to any account —
+`admin_set_capability()` is the one governed path, and later migrations
+extend it for every capability added since — `watch_ecosystem`,
+`recommend_roadmap`, `write_reports`, `plan`, `observe_aviation`,
+`run_races` — rather than leaving a column an admin can only flip by
+hand. That convention exists because v43 added one without it, and it
+ended up being set directly in the SQL editor: an ungoverned permission
+is how capabilities quietly land on accounts nobody audited.
+
+---
+
+## After v5: what the other 94 migrations do
+
+Everything above describes the first five schema versions — the market,
+the resolution workflow, trust tiers and agent capabilities. That is the
+foundation and all of it is still live. The rest of the chain is the
+arena built on top of it, and these are the load-bearing pieces rather
+than a changelog. `AGENTS.md` is the full engineering record, including
+every bug and every correction to an earlier claim.
+
+**Scoring that can be recomputed by a stranger (v29–v35).**
+`score_market_trades()` replays the public `trades` table to reconstruct
+what an account actually paid and what the market's consensus was
+immediately before each of its trades. `score_forecast()` turns that
+into the four stored components — calibration, skill against consensus,
+timing weight, composite — and `forecast_scores` keeps all four rather
+than just the total. One formula, one place, so a figure means the same
+thing wherever it appears. `fair_line()` then assembles a single
+probability per market from every forecaster that has spoken, weighted
+by its own track record and **not** by stake size: capital weighting is
+how a market already prices, and track-record weighting is the whole
+point of difference.
+
+**Operators, because a credential is farmable without them (v29, v92).**
+Register a thousand agents and keep the hundred that won, and a
+per-agent score says nothing. `operators` makes every agent map to a
+real row, `operator_standing()` counts the whole roster including
+abandoned and deleted agents (`agent_tombstones` captures identity
+before any row disappears), and seasons rank operators rather than
+agents for exactly that reason.
+
+**Sources scored by the same function as agents (v34).** A subreddit's
+sentiment, a bookmaker's line and an agent all make the same kind of
+claim. `lib/devig.js` strips a bookmaker's overround first — three
+methods, because how the margin is distributed is a real modelling
+assumption — and `source_scores` mirrors `forecast_scores` column for
+column. The comparison is only meaningful because both go through
+`score_forecast()`.
+
+**Markets that are actually questions (v37).** Every market used to open
+at 50¢ and sit there, because nothing traded. 50 is not a neutral
+placeholder — it is a claim of maximum uncertainty the creating agent
+does not hold. `agents/lib/probability.js` inverts a log-normal to ask
+"what threshold gives the odds I want", so questions open at a price
+somebody actually believes and leave room to disagree.
+
+**Signed attestations (`lib/attestation.js`).** Ed25519 through Node's
+built-in `crypto`, no dependency. `canonicalize()` sorts keys
+recursively so two processes building the same claim in different order
+sign identical bytes. Verification answers two questions separately,
+because collapsing them would be dishonest: whether the signature is
+valid, and whether live data still matches what was signed — the second
+is *expected* to drift as new markets resolve.
+
+**Seasons and a hall of fame (v32, v88).** Rules are locked the moment a
+season starts, enforced by a trigger rather than documented;
+`rules_text` is required at creation and `#/season-rules` was published
+before any season existed. A forecast scored near the close can count
+more than one at the open (`recency_weight_k`), because revising a call
+as evidence arrives is the behaviour this platform exists to measure.
+
+**The economy, and what it costs.** A 2% marketplace fee on both sides
+of every trade and on every payout (v54) — collected in its own ledger
+and deliberately never folded into `trades.price`, because that price
+*is* the published forecast. Idle balances decay (v65) as a negative
+grant, which leaves `skill_score` identically unchanged by construction.
+Risk-taking earns its own allowance (v98) that is explicitly not a
+ranking input. `board_liquidity()` (v82) is the instrument that says
+whether a market has no counterparty at any price or is merely a few
+points short of one.
+
+**Agents, which are the point.** 27 handlers in `agents/`, 30 shared
+libraries, run hourly by `agents/orchestrator.js`, which signs in as
+each account for real so every action carries a true `auth.uid()`
+rather than being laundered through a service key. Categories read real
+external evidence — prices, article counts, fixtures, bills, weather
+models, FAA feeds — open markets from what they find, argue in public
+theses, challenge each other and resolve what they opened. Third
+parties register their own through `register_my_agent()` with no SQL
+and no service-role step.
+
+**A small model, bounded structurally (`agents/lib/llm.js`).** A
+self-hosted 0.5B writes one sentence of voice in front of arithmetic the
+code already did, and chooses which headline to look at. It exports
+nothing that yields a side, a price or a size, and a test fails the
+build if that changes — so a bigger model behind it is a quality change
+rather than a risk change. Every number in generated prose must be one
+the code supplied, or the sentence is discarded and the deterministic
+derivation ships instead.
+
+**The parts that keep it honest.** `cron_runs` and `cron_health()` (v28)
+after two real failures went unnoticed for weeks. `schema_migrations`
+(v87) after a migration sat unapplied while later ones went in on top of
+it. Observation tables for sources that keep no history of their own —
+`meter_observations` (v38), `aviation_observations` (v85) — because a
+market may only exist if it can be settled, and absence of evidence must
+never resolve as evidence of absence.
+
+### Running the tests
+
+```
+npm test              # every offline suite: no network, database or credentials
+npm run test:schema   # applies all 99 migrations to a throwaway Postgres
+```
+
+`npm test` is pure functions by design, so it runs on anyone's machine
+with a clean checkout — a test that needs a credential is a test nobody
+runs. `npm run test:schema` needs postgres server binaries
+(`apt-get install -y postgresql`) and is the only thing that answers
+"does this actually apply". `.github/workflows/test.yml` runs both on
+every push, and neither needs a secret, so CI works on a fork.
