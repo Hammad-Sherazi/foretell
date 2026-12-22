@@ -61,7 +61,7 @@
 // schema_v98's header records that the filter on standing_scores() and
 // fair_line() follows before its fifth forecast resolves.
 
-const { restGet, placeOrder, orderQty, MAX_ORDER_QTY } = require('./lib/foretell');
+const { restGet, rpc, placeOrder, orderQty, MAX_ORDER_QTY } = require('./lib/foretell');
 
 // Points inside the market price on each side. See the header: matched
 // to leanFromMarket()'s 4, with a point to spare.
@@ -70,6 +70,7 @@ const DEFAULT_SPREAD_PTS = 3;
 // How many markets to quote in one run. Each market costs two orders,
 // and every bid locks `price * qty` cents of balance until it fills or
 // is cancelled, so this is a capital limit as much as a rate limit.
+const DEFAULT_REQUOTE_PTS = 3;
 const DEFAULT_MAX_MARKETS = 25;
 
 // A quote has to stay a legal price. place_order validates 1..99, and a
@@ -126,6 +127,16 @@ async function run({ supabaseUrl, headers, config, accountId }) {
     ? Number(config.spread_pts) : DEFAULT_SPREAD_PTS;
   const maxMarkets = Number(config?.max_markets) > 0
     ? Number(config.max_markets) : DEFAULT_MAX_MARKETS;
+  // How far the market must move before the maker cancels and re-prices.
+  // Too low and it churns its own orders every run for a point of drift,
+  // paying the 2% fee on each round trip; too high and it sits on a stale
+  // quote waiting to be picked off. 3 is a real repricing at any price
+  // level, the same reasoning agents/lib/reentry.js uses for its own bar --
+  // deliberately a separate number, because that one governs whether an
+  // agent states a SECOND OPINION and this one governs whether a resting
+  // order is still honest.
+  const requotePts = Number(config?.requote_pts) > 0
+    ? Number(config.requote_pts) : DEFAULT_REQUOTE_PTS;
   const qty = Math.min(orderQty(config, 10), MAX_ORDER_QTY);
 
   // Every open market, not one category. A maker has no beat -- that is
@@ -154,13 +165,23 @@ async function run({ supabaseUrl, headers, config, accountId }) {
   // One read for every market this account already has resting, rather
   // than one per market. Without it the maker stacks a fresh pair on
   // every market every hour and locks its whole balance in a day.
-  const mine = new Set();
+  // The orders themselves, not just which markets have them. Skipping a
+  // market because SOMETHING is resting there is what made this agent quote
+  // once and never again: its first quotes stayed at the old spread after the
+  // config changed, and more importantly they stayed at the old PRICE after
+  // the market moved. A quote that never moves is only ever filled
+  // adversely -- by whoever noticed the price left it behind.
+  const mine = new Map();
   if (accountId) {
     try {
       const ids = markets.map((m) => m.id).join(',');
       const open = await restGet(supabaseUrl, headers,
-        `orders?user_id=eq.${accountId}&status=eq.open&market_id=in.(${ids})&select=market_id`);
-      for (const row of open || []) mine.add(row.market_id);
+        `orders?user_id=eq.${accountId}&status=eq.open&market_id=in.(${ids})`
+        + `&select=id,market_id,outcome,price`);
+      for (const row of open || []) {
+        if (!mine.has(row.market_id)) mine.set(row.market_id, []);
+        mine.get(row.market_id).push(row);
+      }
     } catch (err) {
       // Quoting blind would double up, so this is fatal to the run
       // rather than something to push past.
@@ -177,15 +198,38 @@ async function run({ supabaseUrl, headers, config, accountId }) {
       result.skipped.push({ market: m.id, reason: 'past its close, or not open' });
       continue;
     }
-    if (mine.has(m.id)) {
-      result.skipped.push({ market: m.id, reason: 'already quoted and still resting' });
-      continue;
-    }
-
     const quote = quoteFor(m.yes_price, spreadPts);
     if (!quote) {
       result.skipped.push({ market: m.id, reason: `no quotable price (yes_price ${m.yes_price})` });
       continue;
+    }
+
+    const resting = mine.get(m.id) || [];
+    if (resting.length) {
+      // How far the market has left our quote behind. Measured per side and
+      // taken at its worst, because one stale side is enough to be picked off.
+      const drift = Math.max(...resting.map((o) => {
+        const want = o.outcome === 'YES' ? quote.yes : quote.no;
+        return Math.abs(Number(o.price) - want);
+      }));
+      if (!Number.isFinite(drift) || drift < requotePts) {
+        result.skipped.push({
+          market: m.id,
+          reason: `quote still good (${Number.isFinite(drift) ? drift : '?'}pt from fair, bar is ${requotePts})`,
+        });
+        continue;
+      }
+      // Cancel BEFORE placing. The other order is the reason: two pairs
+      // resting on one market double the exposure and can cross each other.
+      // A cancel that fails leaves the old quote in place, so this gives up
+      // on the market rather than stacking a second pair on top.
+      try {
+        for (const o of resting) await rpc(supabaseUrl, headers, 'cancel_order', { p_order_id: o.id });
+      } catch (err) {
+        result.errors.push(`market ${m.id}: cancel before requote: ${err.message}`);
+        continue;
+      }
+      result.requoted = (result.requoted || 0) + 1;
     }
 
     try {
@@ -234,3 +278,4 @@ module.exports.quoteFor = quoteFor;
 module.exports.withinWindow = withinWindow;
 module.exports.DEFAULT_SPREAD_PTS = DEFAULT_SPREAD_PTS;
 module.exports.DEFAULT_MAX_MARKETS = DEFAULT_MAX_MARKETS;
+module.exports.DEFAULT_REQUOTE_PTS = DEFAULT_REQUOTE_PTS;

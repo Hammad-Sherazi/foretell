@@ -1060,3 +1060,51 @@ pre code { background: none; border: none; padding: 0; font-size: 13px; line-hei
    this stylesheet instead of inlining its own palette is that it had drifted
    a full redesign behind the product. */
 .mkt-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+
+/* ---- the race as an event, not a chart ----------------------------------
+   The gap chart below the track is the analytical view: it answers "who
+   closed on whom, and when". It is not what makes a race worth watching.
+   These lanes are the hero -- a car moving along a track, a position that
+   changes under it, and a leader you can pick out at a glance. */
+.race-lanes { display: flex; flex-direction: column; gap: 10px; margin: 14px 0 6px; }
+.race-lane {
+  display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px;
+  align-items: center; min-width: 0;
+}
+.race-lane-pos {
+  font-size: 18px; font-weight: 700; text-align: right;
+  font-variant-numeric: tabular-nums; color: var(--muted);
+}
+.race-lane.race-leader .race-lane-pos { color: var(--accent); }
+.race-lane-body { min-width: 0; }
+.race-lane-name {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 13px; font-weight: 600; margin-bottom: 4px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.race-lane-track {
+  position: relative; height: 12px; border-radius: 6px;
+  background: var(--border);
+}
+.race-lane-car {
+  position: absolute; top: -3px; width: 18px; height: 18px;
+  border-radius: 50%; transform: translateX(-50%);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  transition: left 120ms linear;
+}
+.race-lane.race-leader .race-lane-car { box-shadow: 0 0 0 3px var(--accent-bg); }
+/* A spin or a pit stop is the moment a race turns. Without a marker the
+   car simply slows and the reason is invisible. */
+.race-lane-ev {
+  position: absolute; top: -6px; width: 2px; height: 24px;
+  background: var(--no); opacity: 0.55; transform: translateX(-50%);
+}
+.race-countdown {
+  font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+.race-live {
+  display: inline-block; padding: 2px 8px; border-radius: 999px;
+  background: var(--no); color: #fff; font-size: 11px; font-weight: 700;
+  letter-spacing: 0.04em;
+}

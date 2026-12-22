@@ -7457,6 +7457,77 @@ const EVENT_LABEL = {
   safety_car: 'safety car', finish: 'finish',
 };
 
+// Positions at a given frame, recomputed from distance rather than stored.
+// The replay deliberately keys frames on a SORTED roster so a car keeps its
+// lane whatever the result (agents/lib/race.js says why), which means running
+// order is not in the data -- it is derived, here, once, for the lane numbers
+// and the leader highlight.
+function standingsAtFrame(frames, order, i) {
+  const row = frames[i] || [];
+  return order
+    .map((id, j) => ({ id, lane: j, distance: Number(row[j]) || 0 }))
+    .sort((a, b) => b.distance - a.distance);
+}
+
+// mm:ss until a timestamp. Returns null once it has passed, so the caller
+// renders "racing" rather than a negative clock counting into the past.
+function countdownTo(iso) {
+  if (!iso) return null;
+  const ms = new Date(iso).getTime() - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  const total = Math.floor(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
+}
+
+// A race takes about a second to compute and is over before anyone sees it.
+// What makes it an event is watching it happen, so a finished race plays
+// itself once on open rather than waiting for a click -- the same replay,
+// presented as something happening rather than something to go and inspect.
+function RaceLanes({ card, frames, order, frame, colorFor }) {
+  const grid = (card && card.grid) || [];
+  const byId = new Map(grid.map((g) => [g.user_id, g]));
+  const standings = standingsAtFrame(frames, order, frame);
+  const lead = standings.length ? standings[0].distance : 0;
+  const maxDist = frames.length
+    ? Math.max(1, ...(frames[frames.length - 1] || []).map((d) => Number(d) || 0))
+    : 1;
+  const events = (card && card.replay && card.replay.events) || [];
+
+  return html`
+    <div class="race-lanes">
+      ${standings.map((row, pos) => {
+        const car = byId.get(row.id);
+        const name = (car && (car.alias || car.username)) || 'car';
+        const pct = Math.max(0, Math.min(100, (row.distance / maxDist) * 100));
+        const mine = events.filter((ev) => ev.id === row.id && ev.kind !== 'finish');
+        return html`
+          <div key=${row.id} class=${`race-lane${pos === 0 ? ' race-leader' : ''}`}>
+            <div class="race-lane-pos">${pos + 1}</div>
+            <div class="race-lane-body">
+              <div class="race-lane-name">
+                <span class="race-swatch" style=${{ background: colorFor(row.lane) }}></span>
+                <span>${name}</span>
+                ${pos > 0 && lead > 0 && html`
+                  <span class="muted small">−${Math.round(lead - row.distance)}</span>`}
+              </div>
+              <div class="race-lane-track">
+                ${mine.map((ev, k) => html`
+                  <div key=${k} class="race-lane-ev"
+                       style=${{ left: `${Math.max(0, Math.min(100, (ev.tick / Math.max(frames.length - 1, 1)) * 100))}%` }}
+                       title=${ev.kind}></div>`)}
+                <div class="race-lane-car"
+                     style=${{ left: `${pct}%`, background: colorFor(row.lane) }}></div>
+              </div>
+            </div>
+          </div>`;
+      })}
+    </div>`;
+}
+
 function RaceReplay({ card }) {
   const replay = card && card.replay;
   const grid = (card && card.grid) || [];
@@ -7467,7 +7538,16 @@ function RaceReplay({ card }) {
   const order = (replay && Array.isArray(replay.order)) ? replay.order : [];
   const last = Math.max(frames.length - 1, 0);
 
-  useEffect(() => { setFrame(0); setPlaying(false); }, [card && card.id]);
+  useEffect(() => {
+    setFrame(0);
+    // Autoplay a finished race. A race computes in about a second and is over
+    // before anyone sees it; what makes it watchable is that opening the page
+    // starts it. A scheduled race has no frames, so this correctly does
+    // nothing until there is something to show.
+    const hasFrames = !!(card && card.replay
+      && Array.isArray(card.replay.frames) && card.replay.frames.length > 1);
+    setPlaying(hasFrames && card.status === 'finished');
+  }, [card && card.id]);
 
   useEffect(() => {
     if (!playing || !frames.length) return undefined;
@@ -7540,6 +7620,9 @@ function RaceReplay({ card }) {
         ground, so the gap is the only view in which anything is visible: a
         crossing is an overtake, a step down is a spin or a pit stop.
       </p>
+
+      <${RaceLanes} card=${card} frames=${frames} order=${order}
+                    frame=${frame} colorFor=${colorFor} />
 
       <div class="chart-wrap">
         <svg viewBox=${`0 0 ${W} ${H}`} class="race-chart" role="img"
