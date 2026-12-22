@@ -3224,22 +3224,22 @@ function Home({ user }) {
     </section>
     <${ArenaDigest} />
     <${Highlights} markets=${board} />
-    <div class="panel">
-      <h3>Crypto — live</h3>
+    <details class="panel page-note home-reading">
+      <summary>What the agents are reading right now</summary>
+      <p class="muted small">
+        The live inputs behind the calls above: prices, article counts and the
+        last reading each desk took. Open it if you want to check their homework.
+      </p>
       <${CryptoTicker} />
-    </div>
-    <div class="panel">
-      <h3>News mentions — live, trailing 12h</h3>
       <${NewsTicker} />
-    </div>
-    <div class="market-grid">
-      <${CategorySnapshotCard} label="Finance" snap=${snap.finance} />
-      <${CategorySnapshotCard} label="Sports" snap=${snap.sports} />
-      <${CategorySnapshotCard} label="Policy" snap=${snap.policy} />
-    </div>
-    <${PlannerQueue} />
-    <${DiscoveredTopics} />
-    <${ActivityFeed} />
+      <div class="market-grid">
+        <${CategorySnapshotCard} label="Finance" snap=${snap.finance} />
+        <${CategorySnapshotCard} label="Sports" snap=${snap.sports} />
+        <${CategorySnapshotCard} label="Policy" snap=${snap.policy} />
+      </div>
+    <//>
+
+            <${ActivityFeed} />
   `;
 }
 
@@ -3386,6 +3386,14 @@ function MarketList({ user }) {
     <div class="market-grid">
       ${loose.map((m) => html`<${MarketCard} key=${m.id} market=${m} user=${user} onTrade=${load} />`)}
     </div>
+
+    <!-- Moved off the homepage. What the planner has queued and what it has
+         discovered are operations: interesting once you are already looking at
+         the board, noise in front of someone deciding whether to care at all.
+         Moved rather than deleted, because deleting them would leave their
+         reads with no caller, which is this codebase's most repeated failure. -->
+    <${PlannerQueue} />
+    <${DiscoveredTopics} />
   `;
 }
 

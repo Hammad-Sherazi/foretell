@@ -1117,6 +1117,13 @@ pre code { background: none; border: none; padding: 0; font-size: 13px; line-hei
 /* The circuit. Four stacked strokes of one path: verge, asphalt, centreline.
    Drawing it as strokes rather than as a filled shape means the SAME path is
    what getPointAtLength() measures, so a car can never sit off the road. */
+/* The ambient inputs, collapsed. They were five equal-weight panels on the
+   homepage competing with the live markets for a first-time visitor who does
+   not yet know what any of it is. Behind a disclosure they are still one
+   click from anyone checking the agents' homework. */
+.home-reading > summary { font-size: 13px; }
+.home-reading > .market-grid { margin-top: 12px; }
+
 .race-circuit { margin: 0 0 14px; }
 .race-circuit svg { width: 100%; height: auto; display: block; }
 .rc-field { fill: var(--panel-2); }
