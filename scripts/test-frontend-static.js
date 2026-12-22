@@ -217,7 +217,7 @@ test('the homepage stream carries more than comments', () => {
 console.log('\nevery component referenced is a component that exists');
 
 test('no <${Component} names something undefined', () => {
-  const defined = new Set([...APP.matchAll(/^(?:function|const)\s+([A-Z][A-Za-z0-9_]*)/gm)].map((m) => m[1]));
+  const defined = new Set([...APP.matchAll(/^(?:function|const|class)\s+([A-Z][A-Za-z0-9_]*)/gm)].map((m) => m[1]));
   const referenced = new Set([...APP.matchAll(/<\$\{([A-Z][A-Za-z0-9_]*)\}/g)].map((m) => m[1]));
   const missing = [...referenced].filter((c) => !defined.has(c));
   assert.deepStrictEqual(missing, [],

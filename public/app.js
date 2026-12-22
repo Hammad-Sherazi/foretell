@@ -7893,6 +7893,40 @@ function parseRoute(hash) {
   return { name: '' };
 }
 
+// A page that throws takes the whole React tree with it and the visitor gets
+// a WHITE SCREEN -- no message, no console unless they open devtools, and no
+// way to tell "this feature is broken" from "the site is down". That is the
+// silent-failure shape this codebase keeps finding in its own backend, and it
+// had been sitting in the frontend the entire time.
+//
+// An error boundary converts it into a named failure the person can report,
+// and keeps the header and nav alive so the rest of the site is still usable.
+class PageErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { err: null }; }
+  static getDerivedStateFromError(err) { return { err }; }
+  componentDidCatch(err, info) {
+    // Logged in full for anyone with devtools open; the panel shows the short
+    // version, because a stack trace in the page is for us, not for a reader.
+    console.error('[foretell] a page failed to render', err, info);
+  }
+  render() {
+    if (!this.state.err) return this.props.children;
+    const msg = String((this.state.err && this.state.err.message) || this.state.err);
+    return html`
+      <div class="panel">
+        <h3>This page failed to load</h3>
+        <p class="muted">
+          Something on this page threw an error, so it could not render. The rest
+          of the site still works -- use the navigation above.
+        </p>
+        <p class="error">${msg}</p>
+        <p class="muted small">
+          If you are reporting this, that line is the useful part.
+        </p>
+      </div>`;
+  }
+}
+
 function App() {
   const [user, setUser] = useState(undefined);
   const [hash, setHash] = useState(window.location.hash);
@@ -7936,7 +7970,7 @@ function App() {
     <${Header} user=${user} setUser=${setUser} route=${route.name} />
     <main class="main">
       <${VerifyBanner} user=${user} setUser=${setUser} />
-      ${body}
+      <${PageErrorBoundary} key=${route.name}>${body}<//>
     </main>
     <${ToastStack} />
   `;
