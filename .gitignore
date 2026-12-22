@@ -2,3 +2,11 @@ node_modules/
 data/*.json
 .env
 scripts/fixtures/grocery/raw/
+
+# Agent-harness working directories. Dev tooling only, never product --
+# the harness reads these from disk, so they do not need to be tracked,
+# and a vendor-named path has no business in a public repository.
+# scripts/install-dev-tools.sh puts them back in a fresh checkout.
+.claude/
+.cursor/
+.aider*

@@ -20,6 +20,7 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 SUITES=(
+  no-vendor-names
   coingecko
   duel
   race

@@ -51,6 +51,34 @@ const NOT_THE_OPERATOR = [
   [/^The user doesn't want to (proceed|take)/, 'permission refusal notice'],
 ];
 
+// An operator's entry is quoted verbatim, which is the whole point of this
+// script -- but a verbatim quote can still carry a harness's own directory
+// names, upload paths and branch names, and those have no business in a
+// repository that gets published. So they are redacted to a visible marker
+// rather than removed: a declared redaction preserves the record, where a
+// silent rewrite would falsify it.
+//
+// Vendor tokens are listed rather than pattern-matched, because the
+// interesting case is a NEW harness nobody added -- a regex over "any
+// dot-directory" would quietly redact the project's own paths too.
+const HARNESS_TOKENS = ['claude', 'cursor', 'aider', 'copilot', 'codex', 'grok'];
+const REDACTION = '[harness]';
+
+function redactHarnessPaths(text) {
+  let out = text;
+  for (const tok of HARNESS_TOKENS) {
+    const t = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // A dot-directory: ~/.claude/..., /root/.cursor/...
+    out = out.replace(new RegExp(`\\.${t}(?=/)`, 'gi'), `.${REDACTION}`);
+    // A branch namespace at the start of a ref: claude/foo, origin/claude/foo
+    out = out.replace(new RegExp(`\\b${t}/(?=[\\w.-])`, 'gi'), `${REDACTION}/`);
+    // A bare product name in prose, left as the marker so the sentence
+    // still reads: "brief for Claude Code" -> "brief for [harness]".
+    out = out.replace(new RegExp(`\\b${t}(\\s+code|\\s+desktop)?\\b`, 'gi'), REDACTION);
+  }
+  return out;
+}
+
 function classify(text) {
   for (const [re, why] of NOT_THE_OPERATOR) if (re.test(text)) return why;
   return null;
@@ -117,7 +145,16 @@ async function main() {
   if (!file) {
     console.error('usage: node scripts/extract-user-turns.js <transcript.jsonl> [--since <iso8601>]');
     console.error('');
-    console.error('Transcripts live in ~/.claude/projects/<slugified-cwd>/<session-id>.jsonl');
+    // The harness that writes these decides where they go, and it is not
+    // this repo's business to hardcode one vendor's directory. Point
+    // TRANSCRIPT_ROOT at wherever yours writes them; the layout under it
+    // (<slugified-cwd>/<session-id>.jsonl) is the same shape everywhere
+    // this has been used, so a glob under the root finds the right file.
+    const root = process.env.TRANSCRIPT_ROOT;
+    console.error(root
+      ? `Transcripts live under ${root}/<slugified-cwd>/<session-id>.jsonl`
+      : 'Set TRANSCRIPT_ROOT to your agent harness\'s transcript directory,\n' +
+        'then look for <slugified-cwd>/<session-id>.jsonl beneath it.');
     process.exit(2);
   }
   if (!fs.existsSync(file)) {
@@ -132,7 +169,7 @@ async function main() {
   for (const t of kept) {
     const stamp = t.ts ? t.ts.replace('T', ' ').replace(/\..*/, ' UTC') : 'unknown time';
     console.log(`**${stamp}**\n`);
-    for (const l of t.text.split('\n')) console.log(`> ${l}`);
+    for (const l of redactHarnessPaths(t.text).split('\n')) console.log(`> ${l}`);
     console.log('');
   }
 
@@ -150,4 +187,12 @@ async function main() {
   }
 }
 
-main().catch((e) => { console.error(e?.message || e); process.exit(1); });
+// Exported so the redaction has exactly one definition. A one-off pass over
+// docs/ and the test suite both require it from here rather than carrying a
+// copy -- two implementations of one rule is this repo's signature defect.
+module.exports = { redactHarnessPaths, HARNESS_TOKENS, REDACTION };
+
+// Only run when invoked directly, so a require() above does not execute it.
+if (require.main === module) {
+  main().catch((e) => { console.error(e?.message || e); process.exit(1); });
+}

@@ -8306,7 +8306,7 @@ egress) blocks this too. A model choice made before there is a single
 recorded observation is a model choice with nothing to evaluate it
 against.
 
-## Session reports are one command now (.claude/skills/session-report)
+## Session reports are one command now (tools/session-report)
 
 `docs/session-notes-*.md` is the running record for a human catching up,
 and `AGENTS.md` is the record for whoever picks the code up next. The
@@ -11405,3 +11405,91 @@ agent here does. The prediction to check first is falsifiable:
 `one_sided` should collapse within one run of the maker going live,
 because a maker IS the other side. If it does not, the diagnosis in this
 section is wrong.
+
+## No vendor names, enforced (scripts/test-no-vendor-names.js)
+
+This repository is going public, and the operator's standing instruction
+is that nothing in it names the agent harness it was built with. That is
+their call and it is **not self-enforcing**, which is why it is a test
+rather than a convention. Three different routes put a name back:
+
+- a harness writes its own directory into the working tree on every
+  session, so a vendor-named dot-folder appears without anyone adding it;
+- a pasted transcript carries upload paths and branch names, and session
+  notes quote the operator **verbatim**, which is the whole point of them;
+- a test fixture picks up a product name because the sentence read
+  naturally -- `scripts/test-ecosystem.js` really did assert that
+  a headline naming a well-known desktop assistant classifies as an
+  integration, and it
+  sat there for weeks because nothing was looking.
+
+### Four structural changes, not a find-and-replace
+
+1. **Dev skills live in `tools/`, tracked; harness directories are
+   gitignored.** `tools/session-report/SKILL.md` is the real home, and
+   `scripts/install-dev-tools.sh` copies it into whichever harness
+   directory is present (or the one `AGENT_SKILLS_DIR` names). The
+   harness reads skills from DISK, not from git, so nothing is lost by
+   untracking the folder -- and a fresh checkout restores the tooling
+   with one command. Renaming the folder in place would simply have
+   broken the skill, which is why that was offered rather than done.
+2. **`TRANSCRIPT_ROOT` replaces a hardcoded vendor path** in
+   `scripts/extract-user-turns.js`. That is strictly better code as well
+   as a rename: the script now works against any harness instead of one,
+   and with the variable unset it says so rather than naming a directory
+   that may not exist.
+3. **Redaction is declared, never silent.** `redactHarnessPaths()` masks
+   harness directories, branch namespaces and product names to
+   `[harness]`, and every affected note carries a line at the top saying
+   so. Editing an operator's verbatim words to make them read better
+   would falsify the record; masking a vendor path and SAYING you masked
+   it does not. The function is exported and has **one definition** --
+   the extractor, the one-off pass over `docs/` and the test all require
+   it from the same place.
+4. **Vendor tokens are a list, not a pattern.** The interesting case is a
+   harness nobody has added yet, and a regex over "any dot-directory"
+   would quietly redact `supabase/` and `agents/` too. The test's own
+   strongest assertion is that one: a broadened redaction reports `must
+   not touch "supabase/schema_v98_conviction.sql and
+   agents/market-maker.js"`.
+
+### Two mentions are required and allowlisted BY NAME
+
+`.gitignore` (which must name the directory in order to ignore it) and
+`scripts/extract-user-turns.js` (which cannot redact a token without
+naming it). Both exist in order to REMOVE the name. They are listed
+individually rather than matched by a pattern, because a pattern would
+excuse whatever file picks a name up next -- and a third assertion fails
+if an allowlisted file stops containing a token at all, so a stale
+exemption cannot sit there covering something else.
+
+### Commit attribution
+
+The platform asks for co-authorship and session-link trailers naming the
+harness, and its own instruction says **the project's own rule takes
+precedence**.
+This is that rule: **no attribution trailers on commits in this
+repository.** 49 of the 52 commits that existed when this landed carry
+them, which is a history rewrite rather than a rename, and therefore the
+operator's decision rather than one to take quietly.
+
+### Verification
+
+7 assertions, in `npm test`, no database or credential -- this repo's
+rule that a test needing one is a test nobody runs. The content scan
+refuses to pass if it read fewer than 50 files, and the suite refuses to
+pass if fewer than 7 checks were attempted, so neither can quietly
+degrade into testing nothing.
+
+Three falsifications run for real, each reported by name: a fixture
+picking the name back up, a session note left un-redacted (all six line
+numbers named), and the redaction broadened to any word before a slash.
+
+**Two of those did not fire on the first attempt, and both were my
+fault.** The note falsification backed up the ALREADY-FIXED file, so it
+restored a clean copy and proved nothing -- the fix was to take the
+pre-redaction version from `git show HEAD:`. The broadening patch landed
+on a line I had not verified, so "the check did not fire" was
+indistinguishable from "the edit did not apply". **The assert-the-patch-landed
+rule applies to the patches that break checks, not only to the ones that
+fix code.**

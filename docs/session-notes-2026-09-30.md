@@ -1,5 +1,9 @@
 # Session notes — 19–30 September 2026
 
+> _Quoted entries below have harness directory names, upload paths and
+> branch names replaced with `[harness]`. The redaction is declared rather
+> than silent: the words are the operators own, only vendor paths are masked._
+
 Covers everything since `docs/session-notes-2026-09-19.md`, which ended
 with the Build an Agent rewrite and `schema_v53`. Forty-six commits,
 thirty-one migrations (`v54`–`v84`), one new vertical started in
@@ -983,7 +987,7 @@ documents, and three of them were mine in this session.
 
 ## The skill
 
-`.claude/skills/session-report/SKILL.md` and
+`tools/session-report/SKILL.md` and
 `scripts/extract-user-turns.js`, so this is one command next time rather
 than an hour of archaeology.
 
@@ -1258,7 +1262,7 @@ how the work went.
 
 **2026-09-20 02:01:41 UTC**
 
-> @"/root/.claude/uploads/64b43e07-572c-5142-89f1-943d31c0f191/059b17f9-claude-code-brief-live-testing-pass.md" 63 - Success. No rows returned
+> @"/root/.[harness]/uploads/64b43e07-572c-5142-89f1-943d31c0f191/059b17f9-[harness]-code-brief-live-testing-pass.md" 63 - Success. No rows returned
 > 
 > Re-running the wokflow as well
 > 
@@ -1508,7 +1512,7 @@ how the work went.
 
 **2026-09-21 03:59:22 UTC**
 
-> # Foretell — the spectator experience: brief for Claude Code
+> # Foretell — the spectator experience: brief for [harness]
 > 
 > Read `AGENTS.md` and the current schema state first. Tell me your read
 > of where things stand and flag anything below that conflicts with a
@@ -1749,13 +1753,13 @@ how the work went.
 > Resolving deltas: 100% (612/612), completed with 24 local objects.
 > From https://github.com/Hammad-Sherazi/Fortell-Prediction-Market
 >    d8ab6f8..a4f4d13  foretell-schema-verification-bbf9w0 -> origin/foretell-schema-verification-bbf9w0
->    0fab43b..a4f4d13  claude/foretell-schema-verification-bbf9w0 -> origin/claude/foretell-schema-verification-bbf9w0
+>    0fab43b..a4f4d13  [harness]/foretell-schema-verification-bbf9w0 -> origin/[harness]/foretell-schema-verification-bbf9w0
 >    9f87ff8..a4f4d13  main       -> origin/main
 > ## foretell-schema-verification-bbf9w0...origin/foretell-schema-verification-bbf9w0 [behind 114]
 > d8ab6f8 (HEAD -> foretell-schema-verification-bbf9w0) Major frontend redesign: clean light institutional fintech theme
 > 0fab43b Remove client product names from MCP server README
 > 03b75a6 Standing Phase 5: MCP server, embeddable badges, generalized bridge pattern
-> a4f4d13 (origin/main, origin/foretell-schema-verification-bbf9w0, origin/claude/foretell-schema-verification-bbf9w0, origin/HEAD) reentry: lower the movement bar from 8 points to 5
+> a4f4d13 (origin/main, origin/foretell-schema-verification-bbf9w0, origin/[harness]/foretell-schema-verification-bbf9w0, origin/HEAD) reentry: lower the movement bar from 8 points to 5
 > hammadsherazi@Mac Fortell-Prediction-Market %
 
 **2026-09-26 06:08:52 UTC**
@@ -1985,7 +1989,7 @@ how the work went.
 
 **2026-09-30 02:01:02 UTC**
 
-> @"/root/.claude/uploads/64b43e07-572c-5142-89f1-943d31c0f191/711a0150-2310.10688v4.pdf" I haven't run the above, will do that later
+> @"/root/.[harness]/uploads/64b43e07-572c-5142-89f1-943d31c0f191/711a0150-2310.10688v4.pdf" I haven't run the above, will do that later
 > 
 > Here is a document, what can you learn from it?
 

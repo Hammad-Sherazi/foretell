@@ -69,12 +69,14 @@ applied and what is not, and where you cannot tell, say that.
 
 ```bash
 node scripts/extract-user-turns.js \
-  ~/.claude/projects/<slugified-cwd>/<session-id>.jsonl \
+  "$TRANSCRIPT_ROOT"/<slugified-cwd>/<session-id>.jsonl \
   --since "$TS"
 ```
 
-The directory is the working directory with `/` replaced by `-`; there is
-usually one `.jsonl` per session, and `ls -lt` finds the live one.
+`TRANSCRIPT_ROOT` is wherever your harness writes transcripts; run the
+script with no arguments and it tells you. Beneath it, the directory is
+the working directory with `/` replaced by `-`; there is usually one
+`.jsonl` per session, and `ls -lt` finds the live one.
 
 `docs/session-notes-2026-09-19.md` had to admit its own entries were
 "verbatim as recorded rather than certainly byte-exact", because they were
