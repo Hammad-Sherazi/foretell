@@ -664,5 +664,39 @@ const AGENT = {
       `${bare} bare fetch(es) left in the orchestrator -- each can wait forever with nothing logged`);
   });
 
+  test('every scheduled agent workflow is pinned to one fleet repo', () => {
+    // This history lives in two repos -- the public one and the private
+    // archive it was published from. Both carry the same workflow files, so
+    // the moment the archive's Actions quota resets, two schedules that
+    // cannot see each other would both run the fleet hourly: duplicate
+    // markets, and Alpha Vantage's 25-a-day budget spent twice.
+    //
+    // The guard is on SCHEDULED runs only, so a manual dispatch still works
+    // in any repo -- a rename must not silently leave the fleet with no way
+    // to run at all, which is the failure mode this codebase keeps finding.
+    const scheduled = fs.readdirSync(path.join(ROOT, '.github/workflows'))
+      .filter((f) => f.endsWith('.yml'))
+      .map((f) => [f, fs.readFileSync(path.join(ROOT, '.github/workflows', f), 'utf8')])
+      .filter(([, src]) => /^\s*schedule:/m.test(src));
+
+    assert.ok(scheduled.length >= 4,
+      `only ${scheduled.length} scheduled workflow(s) found -- the scan is reading nothing`);
+
+    const unguarded = scheduled
+      .filter(([, src]) => !/if:\s*github\.event_name\s*!=\s*'schedule'\s*\|\|\s*github\.repository\s*==/.test(src))
+      .map(([f]) => f);
+    assert.deepStrictEqual(unguarded, [],
+      `scheduled workflow(s) with no fleet guard: ${unguarded.join(', ')} -- `
+      + 'two repos would run the fleet on the same schedule');
+
+    // One fleet, so one name. Two spellings is two fleets, or none.
+    const named = [...new Set(scheduled.map(([, src]) =>
+      (src.match(/github\.repository\s*==\s*'([^']+)'/) || [])[1]))];
+    assert.strictEqual(named.length, 1,
+      `scheduled workflows name ${named.length} different fleet repos: ${named.join(', ')}`);
+    assert.match(named[0], /^[\w.-]+\/[\w.-]+$/,
+      `fleet repo '${named[0]}' is not an owner/name pair`);
+  });
+
   console.log(`\n${passed} passed${process.exitCode ? ', SOME FAILED' : ', all green'}\n`);
 })();
