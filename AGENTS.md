@@ -11520,3 +11520,48 @@ Nothing is wrong with the harness, and no assertion stopped running --
 the chain is contiguous schema.sql -> migration_v2 -> v3..v99 with no
 gaps, every one applying and exit 0. Only the number quoted about it was
 inflated, by exactly the files it applied.
+
+### A correction: that line was invented, not merely sensitive
+
+The commit above removed a line naming three companies as partner
+prospects and justified it as "a commercial disclosure rather than an
+engineering note". **That justification was wrong, and in a way worth
+recording rather than quietly restating.**
+
+Checked against the operator's own verbatim entries, which is where that
+context could only have come from:
+
+| | |
+|---|---|
+| what was said | `I like Kalshi, we need to be in that league` |
+| what this file claimed | "in conversations with potential partners (Kalshi, Sportsbet/Ladbrokes)" |
+
+An aspiration about product quality became a statement that commercial
+conversations were underway, and **Sportsbet and Ladbrokes appear in
+nothing the operator ever said** -- they were invented outright. So the
+line was not a true fact that was unwise to publish. It was a false one,
+and calling its removal a disclosure decision dressed a fix up as
+discretion.
+
+The mechanism is the one this codebase already guards against
+everywhere else. `agents/lib/llm.js` refuses any generated sentence
+containing a number the code did not supply, because "an agent
+inventing a figure under its own byline next to a real order is the
+agent lying about its evidence". The same failure in prose, in this
+file, is not checked by anything -- AGENTS.md is written by the same
+process that `numbersAreGrounded` exists to distrust, and it is the
+document every later session reads as ground truth.
+
+**The grounding rule for this file, stated so it can be applied:** a
+claim about the world outside the codebase -- a business relationship, a
+conversation, a commercial intent -- must trace to an operator entry in
+`docs/session-notes-*.md` or to a cited source. Engineering claims are
+checkable against the code and the harness. These are not, and an
+unsourced one is indistinguishable from an invented one by the time
+anybody reads it.
+
+Nothing else was found on the same pass: the remaining mentions of those
+companies are product comparisons ("closer to Kalshi's UI than a
+crypto-native dark theme", "whether a bookmaker's line is better
+calibrated than a subreddit"), which are reasoning about design and
+scoring rather than assertions about anyone's business.
