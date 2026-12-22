@@ -11493,3 +11493,30 @@ on a line I had not verified, so "the check did not fire" was
 indistinguishable from "the edit did not apply". **The assert-the-patch-landed
 rule applies to the patches that break checks, not only to the ones that
 fix code.**
+
+### The assertion count was the apply lines added in
+
+Counted from a real run while preparing to publish, because this file's
+own rule is that its paper trail is not evidence:
+
+```
+exact 'NOTICE:    ok':  568     <- real assertions
+lines with ' ok ':      671     <- what had been reported
+applied files:           99
+```
+
+**671 is 568 + the 99 `ok <filename>` apply lines + 4 harness status
+lines.** The honest figure is **568 assertions across 99 migrations**.
+
+This file already flagged the same error twice -- at schema_v71 ("a
+number in this file that does not reconcile") and again at schema_v84,
+where the fix was to count apply lines separately. Both corrections were
+made and then the combined grep was used again by the next section, so
+the figure drifted straight back. A rule recorded in prose is not a rule
+anyone applies; the count is the thing that should have been scripted,
+not written down.
+
+Nothing is wrong with the harness, and no assertion stopped running --
+the chain is contiguous schema.sql -> migration_v2 -> v3..v99 with no
+gaps, every one applying and exit 0. Only the number quoted about it was
+inflated, by exactly the files it applied.
