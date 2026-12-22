@@ -797,5 +797,35 @@ test('the benchmark thresholds match the dispositions that enforce them', () => 
     'contrarian no longer acts more readily than slow_updating');
 });
 
+test('every agent handler is callable the way the orchestrator calls it', () => {
+  // agents/orchestrator.js does:
+  //     handlerFn = require(path.join(__dirname, `${agent.handler}.js`));
+  //     await handlerFn({ supabaseUrl, headers, config, accountId, slug })
+  //
+  // so a handler that exports an OBJECT fails at run time with
+  // `handlerFn is not a function` -- which is exactly what market-maker did
+  // on its first live run, after its own suite had passed. That suite imports
+  // the named helpers directly and so never loads the module the way the
+  // orchestrator does: two files each individually correct, wrong only in
+  // relation to each other.
+  //
+  // Measured before this was made a rule: 25 of 26 handlers already exported
+  // a function, so the convention is universal rather than invented here.
+  const dir = path.join(ROOT, 'agents');
+  const files = fs.readdirSync(dir)
+    .filter((f) => f.endsWith('.js') && f !== 'orchestrator.js');
+  assert.ok(files.length >= 20, `only ${files.length} handler(s) found -- the scan is reading nothing`);
+
+  const bad = [];
+  for (const f of files) {
+    let mod;
+    try { mod = require(path.join(dir, f)); }
+    catch (e) { bad.push(`${f} (does not load: ${e.message})`); continue; }
+    if (typeof mod !== 'function') bad.push(`${f} (exports ${typeof mod})`);
+  }
+  assert.deepStrictEqual(bad, [],
+    `handler(s) the orchestrator cannot call: ${bad.join(', ')}`);
+});
+
 console.log(`\n${passed} passed${failed ? `, ${failed} FAILED` : ', all green'}`);
 process.exit(failed ? 1 : 0);

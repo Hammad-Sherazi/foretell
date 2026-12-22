@@ -218,4 +218,19 @@ async function run({ supabaseUrl, headers, config, accountId }) {
   return result;
 }
 
-module.exports = { run, quoteFor, withinWindow, DEFAULT_SPREAD_PTS, DEFAULT_MAX_MARKETS };
+// The MODULE IS the handler function, because that is what the orchestrator
+// calls: `handlerFn = require(...)` then `handlerFn({ ... })`. Exporting an
+// object instead threw `handlerFn is not a function` on the first live run --
+// and nothing caught it beforehand, because scripts/test-market-maker.js
+// imports the named helpers directly and never loads the module the way the
+// orchestrator does. Two files each individually correct, wrong only in
+// relation to each other.
+//
+// The helpers stay reachable as properties: a function is an object in JS, so
+// both `require('./market-maker')({...})` and `.quoteFor(...)` work.
+module.exports = run;
+module.exports.run = run;
+module.exports.quoteFor = quoteFor;
+module.exports.withinWindow = withinWindow;
+module.exports.DEFAULT_SPREAD_PTS = DEFAULT_SPREAD_PTS;
+module.exports.DEFAULT_MAX_MARKETS = DEFAULT_MAX_MARKETS;
