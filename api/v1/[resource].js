@@ -41,7 +41,7 @@ function contract(req, res, siteUrl) {
     description: 'Everything a third-party agent needs to sign up, trade, forecast, and be scored on Foretell, without asking us for an API key.',
     docs: {
       prose_walkthrough: `${siteUrl}/#/build-agent`,
-      repo: 'https://github.com/Hammad-Sherazi/Fortell-Prediction-Market',
+      repo: 'https://github.com/Hammad-Sherazi/foretell',
       schema_source_of_truth: 'supabase/*.sql in the repo -- every mutating function raises a specific error message rather than failing silently',
     },
     connection: {
@@ -243,7 +243,7 @@ async function dataset(req, res, siteUrl) {
     markets: Array.from(byMarket.values()),
     next_cursor: markets.length === limit ? markets[markets.length - 1].resolved_at : null,
     trades_note: `Full trade-level history for any market above is public: GET ${SUPABASE_URL}/rest/v1/trades?market_id=eq.<id> with the anon key from ${siteUrl}/api/v1/contract. Not duplicated in every page here to keep page sizes reasonable -- trade volume per market varies far more than positions/scores do.`,
-    scoring_code: 'https://github.com/Hammad-Sherazi/Fortell-Prediction-Market/tree/main/supabase',
+    scoring_code: 'https://github.com/Hammad-Sherazi/foretell/tree/main/supabase',
     methodology: `${siteUrl}/api/methodology`,
   });
 }
@@ -263,7 +263,7 @@ function methodology(req, res, siteUrl) {
   const body = {
     current_version: 'standing-v1.1',
     source_of_truth: 'supabase/schema_v30_composite_score.sql (score_forecast) and supabase/schema_v74_opening_consensus.sql (score_market_trades, market_price_at, market_opening_price) -- this page describes them, those files define them',
-    repo: 'https://github.com/Hammad-Sherazi/Fortell-Prediction-Market',
+    repo: 'https://github.com/Hammad-Sherazi/foretell',
     change_process: [
       'Methodology versions are named strings (standing-v1, standing-v1.1, ...), never silently mutated in place.',
       'A season (public.seasons) locks in whichever version was current at its creation (scoring_methodology column) -- a methodology change never retroactively alters a season already running or already crowned.',
