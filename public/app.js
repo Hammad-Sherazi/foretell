@@ -7578,7 +7578,16 @@ function IntakePage({ user }) {
 // defines resolves to nothing and silently leaves an element the colour
 // it inherited -- the Devanagari-six failure one layer up. Picked to stay
 // apart for the common forms of colour blindness.
-const CAR_COLORS = ['#1750d1', '#e07b00', '#118a6b', '#b5179e', '#8a6d00', '#0f7fa8', '#c1121f', '#5a4fcf'];
+// Sampled from the car artwork itself, not picked to sit near it. The swatch
+// beside a name in the lanes panel IS the car on the circuit, and the two
+// cannot drift apart because one is measured from the other.
+//
+// THREE, where eight existed before. Every surface wraps this same list, so a
+// six-car race shows blue, red, green, blue, red, green -- two cars sharing a
+// colour, which is worse for telling them apart and far better than what it
+// replaces: an orange swatch beside a green car, because the palette had
+// eight entries and the artwork had three.
+const CAR_COLORS = ['#1750d1', '#d81f1f', '#0a8f6d'];
 
 const EVENT_LABEL = {
   spin: 'spin', pit: 'pit stop', botched_pit: 'botched pit stop',
@@ -7654,10 +7663,20 @@ const TRACK_TREES = [
 // supported state rather than a half-finished one: a lane with no sprite
 // falls back to its drawn silhouette on its own, so the grid never empties
 // waiting for the set to be completed.
+// Lanes wrap the sprite list the same way colorFor() wraps the palette, so a
+// lane's colour and its car are always the same car. The fallbacks downstream
+// stay for the case the list is EMPTY, not for the case it is short.
+function spriteFor(list, lane) {
+  if (!list || !list.length) return null;
+  const i = Number(lane);
+  if (!Number.isFinite(i) || i < 0) return list[0];
+  return list[i % list.length];
+}
+
 const CAR_SPRITES = [
+  'cars/car-blue.png',
   'cars/car-red.png',
   'cars/car-green.png',
-  'cars/car-blue.png',
 ];
 // Bigger than the drawn cars' 30, because a photographic car carries less
 // visual weight than a flat silhouette at the same length -- side by side at
@@ -7669,11 +7688,14 @@ const CAR_SPRITE_LEN = 38;
 // and is not right, and "acceptable at a glance" is how a thing nobody ever
 // fixes gets shipped. About 2:1 rather than the top-down set's 2.9:1, so it
 // needs its own width or the cars draw as letterboxed slivers.
+// Same three, same order. rear-amber.png exists and is deliberately NOT
+// listed: it has no top-down twin, so a fourth lane would be amber from
+// behind and blue from above -- one car appearing as two. It goes in the day
+// car-amber.png does.
 const CAR_REAR_SPRITES = [
   'cars/rear-blue.png',
   'cars/rear-red.png',
   'cars/rear-green.png',
-  'cars/rear-amber.png',
 ];
 const CAR_REAR_W = 104;
 // Drawn, not photographed. A photoreal aerial under flat vector cars reads as
@@ -7689,7 +7711,7 @@ function CarShape({ variant, color }) {
   const body = [18, 20, 16, 19][variant % 4];
   const h = body / 2;
   const tyre = (x, y) => html`<rect key=${`${x}${y}`} x=${x} y=${y} width="4.6" height="3" rx="1" fill="#141821"/>`;
-  const sprite = CAR_SPRITES[variant];
+  const sprite = spriteFor(CAR_SPRITES, variant);
   if (sprite) {
     const w = CAR_SPRITE_LEN, hh = w / 2;
     return html`<image href=${sprite} x=${-hh} y=${-hh / 2} width=${w} height=${w / 2}
@@ -7780,8 +7802,8 @@ function RaceChase({ card, frames, order, frame, colorFor }) {
         })}
         ${cars.map((c) => html`
           <g key=${c.id} opacity=${c.fade}>
-            ${CAR_REAR_SPRITES[c.lane]
-              ? html`<image href=${CAR_REAR_SPRITES[c.lane]} x=${c.x - c.w / 2} y=${c.y - c.h}
+            ${spriteFor(CAR_REAR_SPRITES, c.lane)
+              ? html`<image href=${spriteFor(CAR_REAR_SPRITES, c.lane)} x=${c.x - c.w / 2} y=${c.y - c.h}
                             width=${c.w} height=${c.h} preserveAspectRatio="xMidYMid meet"/>`
               : html`<rect x=${c.x - c.w / 2} y=${c.y - c.h} width=${c.w} height=${c.h}
                            rx=${c.h / 5} fill=${c.color} opacity="0.85"/>`}
