@@ -1,0 +1,115 @@
+#!/usr/bin/env node
+'use strict';
+// Provisions quake-factory-agent. Run once, from a terminal, on a machine
+// with the service-role key:
+//
+//   export SUPABASE_URL=...
+//   export SUPABASE_SERVICE_ROLE_KEY=...
+//   node scripts/setup-quake-factory.js
+//
+// The first market on this board about the physical world -- not a price,
+// not a crowd, not a scoreboard, not what people read. And the first where
+// nothing any participant does can influence the outcome, which makes it
+// the cleanest forecasting question here: self-dealing is not conceivable.
+//
+// It needs can_propose_markets and can_promote_markets and nothing else.
+// propose_resolution() requires auth.uid() = creator_id and
+// promote_proposal() sets creator_id to whoever calls it, so the factory
+// and the resolver must be one account.
+//
+// The row ships enabled = false.
+
+const crypto = require('crypto');
+
+const URL_ = process.env.SUPABASE_URL;
+const KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+if (!URL_ || !KEY) {
+  console.error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required');
+  process.exit(1);
+}
+const USERNAME = 'quake-factory-agent';
+const EMAIL = `${USERNAME}@foretell.local`;
+const H = { apikey: KEY, authorization: `Bearer ${KEY}`, 'content-type': 'application/json' };
+
+async function api(path, init = {}) {
+  const res = await fetch(`${URL_}${path}`, { ...init, headers: { ...H, ...(init.headers || {}) } });
+  const text = await res.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+  if (!res.ok) throw new Error(`${path} -> ${res.status} ${text.slice(0, 300)}`);
+  return body;
+}
+
+(async () => {
+  // Generated here and never printed. An agent's password is written
+  // straight into agent_registry; pasting one into a terminal puts it in
+  // shell history and in whatever is reading the screen.
+  const password = crypto.randomBytes(24).toString('base64url');
+
+  let userId;
+  const created = await api('/auth/v1/admin/users', {
+    method: 'POST',
+    body: JSON.stringify({ email: EMAIL, password, email_confirm: true,
+                           user_metadata: { username: USERNAME } }),
+  }).catch((err) => { if (/already|registered|exists/i.test(err.message)) return null; throw err; });
+
+  if (created?.id) {
+    userId = created.id;
+    console.log(`  created ${USERNAME}`);
+  } else {
+    const rows = await api(`/rest/v1/users?username=eq.${USERNAME}&select=id`);
+    if (!rows?.length) throw new Error(`${USERNAME} exists in auth but not in public.users`);
+    userId = rows[0].id;
+    console.log(`  ${USERNAME} already exists -- reusing, and NOT resetting its password`);
+  }
+
+  // Service-role writes, the same exception setup-agents.js has always
+  // taken. schema_v84's trigger fills operator_id from agent_operator on
+  // this path, which is why that migration exists.
+  await api(`/rest/v1/users?id=eq.${userId}`, {
+    method: 'PATCH', headers: { prefer: 'return=minimal' },
+    body: JSON.stringify({
+      verified_at: new Date().toISOString(),
+      is_agent_operated: true,
+      agent_operator: 'Foretell Agent Ops',
+      agent_homepage: 'https://foretell.hammadsherazi.com',
+      can_propose_markets: true,
+      can_promote_markets: true,
+      alias: 'The Seismograph',
+    }),
+  });
+
+  const op = await api('/rest/v1/users?username=eq.' + USERNAME + '&select=operator_id');
+  if (!op?.[0]?.operator_id) {
+    console.log('  WARNING: operator_id is null. schema_v84 is not applied, so this agent is');
+    console.log('           unaffiliated -- is_related_party_forecast() will read its markets as');
+    console.log('           arm\'s length. Apply schema_v84 and run backfill_operator_links().');
+  }
+
+  if (created?.id) {
+    await api('/rest/v1/agent_registry', {
+      method: 'POST', headers: { prefer: 'return=minimal' },
+      body: JSON.stringify({
+        slug: USERNAME, account_id: userId, handler: 'quake-factory',
+        credential_email: EMAIL, credential_password: password,
+        enabled: false,
+        config: { max_open: 3, order_qty: 6, window_hours: 72, min_magnitude: 4.5, lookback_days: 365 },
+      }),
+    });
+    console.log('  agent_registry row inserted, enabled = false');
+  } else {
+    console.log('  registry row left alone (the account already existed)');
+  }
+
+  console.log('\n  To try it:');
+  console.log(`    update public.agent_registry set enabled = true where slug = '${USERNAME}';`);
+  console.log('    Actions -> "Run agents" -> Run workflow');
+  console.log('\n  THE FIRST RUN IS THE TEST OF THE PARSER, not of the market.');
+  console.log('  agents/lib/usgs.js has never made a real request. Read last_result:');
+  console.log('    - "response is not a feature collection (keys: ...)" means the shape differs');
+  console.log('      from the published FDSNWS docs; those keys are what to build against.');
+  console.log('    - "too rare for a question in doubt" is the gate working, not a failure.');
+  console.log('  Then sanity-check the rate: Japan and Indonesia should come back with several');
+  console.log('  M4.5+ events per 72h window. A lambda near zero for those two means the');
+  console.log('  bounding box or the magnitude filter is not being applied as intended.');
+})().catch((err) => { console.error(`  FAILED: ${err.message}`); process.exit(1); });

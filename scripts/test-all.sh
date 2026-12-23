@@ -44,6 +44,7 @@ SUITES=(
   manifold
   wikipedia
   sports
+  quake
   sports-odds
   migration-ledger
   aviation-observer

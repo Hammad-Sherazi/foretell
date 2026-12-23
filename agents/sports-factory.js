@@ -53,13 +53,22 @@ const TEMPLATE = 'sports_match_winner';
 // five sports misprices four of them.
 const DEFAULT_HOME_WIN_PRIOR = 0.45;
 
-const DEFAULT_LEAGUES = [
-  'English Premier League',
-  'NBA',
-  'MLB',
-  'AFL',
-  'Indian Premier League',
-];
+// Several leagues per sport, because a league is SEASONAL and a sport is
+// not. On the day this was written -- 23 December -- MLB, the AFL and the
+// IPL were all out of season, so a one-league-per-sport list would have
+// produced a board of soccer and basketball while cricket, baseball and
+// Australian rules looked broken. They were not broken; nobody was playing.
+//
+// Names rather than ids throughout: a name the catalogue does not know is
+// reported and skipped, so listing several costs nothing and a miss is
+// legible. A wrong id would silently return another competition.
+const DEFAULT_LEAGUES = {
+  soccer: ['English Premier League', 'Spanish La Liga', 'Italian Serie A', 'A-League'],
+  basketball: ['NBA', 'Australian NBL'],
+  baseball: ['MLB', 'Japanese Baseball League'],
+  afl: ['AFL'],
+  cricket: ['Big Bash League', 'Indian Premier League'],
+};
 
 module.exports = async function runSportsFactory({ supabaseUrl, headers, config, accountId, slug}) {
   const result = { resolved: [], created: null, skipped: null, errors: [] };
@@ -117,9 +126,11 @@ module.exports = async function runSportsFactory({ supabaseUrl, headers, config,
     // the catalogue. A league the catalogue does not know is reported by
     // name and skipped -- never silently replaced by a near match, which
     // would fill the board with another competition's fixtures.
+    // config.leagues may be a flat list of names (the sport is derived
+    // either way) or omitted, in which case every sport's list is used.
     const wanted = Array.isArray(config?.leagues) && config.leagues.length
       ? config.leagues
-      : (config?.league_id ? null : DEFAULT_LEAGUES);
+      : (config?.league_id ? null : Object.values(DEFAULT_LEAGUES).flat());
 
     const leagues = [];
     if (wanted === null) {
@@ -144,30 +155,53 @@ module.exports = async function runSportsFactory({ supabaseUrl, headers, config,
     }
     if (!leagues.length) { result.skipped = 'no usable league resolved'; return result; }
 
-    // Round-robin by how many open markets each league already has, so one
-    // busy competition cannot starve the other four. A fixed order plus a
-    // cap is a permanent prefix, which is the bug performance-reporter.js
-    // shipped and had to be fixed for.
-    const openByLeague = new Map();
+    // Round-robin by SPORT, not by league. Balancing on leagues would give
+    // soccer four slots to cricket's two purely because soccer has more
+    // competitions listed, which is a fact about the catalogue rather than
+    // about what the board should look like.
+    //
+    // A fixed order plus a cap is a permanent prefix -- the bug
+    // performance-reporter.js shipped and had to be fixed for -- so the
+    // sport with the fewest open markets goes first every run.
+    const openBySport = new Map();
     for (const m of open || []) {
-      const k = String(m?.params?.league_id || '');
-      openByLeague.set(k, (openByLeague.get(k) || 0) + 1);
+      const k = String(m?.params?.sport || 'soccer');
+      openBySport.set(k, (openBySport.get(k) || 0) + 1);
     }
-    leagues.sort((a, b) => (openByLeague.get(a.id) || 0) - (openByLeague.get(b.id) || 0));
+    const bySport = new Map();
+    for (const l of leagues) {
+      if (!bySport.has(l.sportKey)) bySport.set(l.sportKey, []);
+      bySport.get(l.sportKey).push(l);
+    }
+    const order = [...bySport.keys()]
+      .sort((a, b) => (openBySport.get(a) || 0) - (openBySport.get(b) || 0));
 
     let fixtures = [];
     let league = null;
-    const tried = [];
-    for (const l of leagues) {
-      try {
-        const rows = await nextFixtures(l.id, config.api_key);
-        if (rows.length) { fixtures = rows; league = l; break; }
-        tried.push(`${l.name}: no upcoming fixtures`);
-      } catch (err) {
-        tried.push(`${l.name}: ${err.message}`);
+    // Out of season and misconfigured are DIFFERENT facts and are reported
+    // separately. An empty fixture list in December is a sport nobody is
+    // playing, not a fault, and lumping the two together is how a working
+    // agent reads as a broken one.
+    const outOfSeason = [];
+    const failed = [];
+    outer: for (const sportKey of order) {
+      for (const l of bySport.get(sportKey)) {
+        try {
+          const rows = await nextFixtures(l.id, config.api_key);
+          if (rows.length) { fixtures = rows; league = l; break outer; }
+          outOfSeason.push(l.name);
+        } catch (err) {
+          failed.push(`${l.name}: ${err.message}`);
+        }
       }
     }
-    if (!league) { result.skipped = `no league had a fixture (${tried.join('; ')})`; return result; }
+    if (!league) {
+      result.skipped = `no league had an upcoming fixture`
+        + (outOfSeason.length ? ` -- nothing scheduled in ${outOfSeason.join(', ')}` : '')
+        + (failed.length ? ` (errors: ${failed.join('; ')})` : '');
+      return result;
+    }
+    if (outOfSeason.length) result.out_of_season = outOfSeason;
 
     // eventsnextleague.php returns the same upcoming fixtures every run
     // until they're played -- without this, raising max_open above 1

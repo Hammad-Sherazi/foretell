@@ -171,6 +171,13 @@ console.log('\nSTRUCTURAL: every market-creating agent sets an opening price');
 // forgetting to price it is a decision someone has to make in this file
 // rather than an omission nobody sees.
 const PRODUCERS = [
+  // Earthquakes CAN be priced, and this is the one place on the board
+  // where Poisson is genuinely the right model rather than a convenient
+  // one: mainshock timing is close to independent and the counts are
+  // small. The rate is measured from a year of USGS catalogue, not
+  // assumed. See agents/quake-factory.js, which argues the contrast with
+  // the pageview factory explicitly.
+  'agents/quake-factory.js',
   // Attention CAN be priced, and from a BETTER input than any other
   // factory has: the volatility is MEASURED from the article's own daily
   // series rather than inferred from one observation the way crypto's is.

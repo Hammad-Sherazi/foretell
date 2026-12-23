@@ -160,11 +160,48 @@ check('no league id is hardcoded for the new sports', () => {
   const ids = (FACTORY.match(/\b4\d{3}\b/g) || []).filter((n) => n !== '4328');
   assert.deepStrictEqual(ids, [], `hardcoded league ids: ${ids.join(', ')}`);
 });
+check('every sport has at least one league listed, and the busiest has several', () => {
+  // A league is seasonal and a sport is not. On 23 December, MLB, the AFL
+  // and the IPL were all out of season -- a one-league-per-sport list would
+  // have produced a board of soccer and basketball while three sports
+  // looked broken. They were not broken; nobody was playing.
+  const m = FACTORY.match(/const DEFAULT_LEAGUES = \{([\s\S]*?)\n\};/);
+  assert.ok(m, 'DEFAULT_LEAGUES is no longer a per-sport map');
+  for (const key of Object.keys(sports.SPORTS)) {
+    assert.ok(new RegExp(`\\b${key}:\\s*\\[`).test(m[1]), `${key} has no leagues listed`);
+  }
+  // The IPL runs about two months and the AFL about six; a sport whose
+  // only listed league has a short season is dark for most of the year.
+  // Counting the TOTAL was the first version of this assertion and it did
+  // not fire when cricket's alternate was removed, because the total
+  // stayed above any floor. The count that matters is per sport.
+  const leaguesIn = (key) => {
+    const block = m[1].match(new RegExp(`${key}:\\s*\\[([^\\]]*)\\]`));
+    return block ? (block[1].match(/'/g) || []).length / 2 : 0;
+  };
+  for (const key of ['cricket', 'soccer', 'basketball', 'baseball']) {
+    assert.ok(leaguesIn(key) >= 2,
+      `${key} lists only ${leaguesIn(key)} league, so it goes dark out of season`);
+  }
+});
+check('the board is balanced by sport, not by league', () => {
+  // Balancing on leagues hands soccer four slots to cricket's two purely
+  // because soccer has more competitions listed -- a fact about the
+  // catalogue rather than about what the board should look like.
+  assert.match(FACTORY, /openBySport/);
+  assert.ok(!/openByLeague/.test(FACTORY), 'still round-robins by league');
+});
+check('out of season is reported separately from misconfigured', () => {
+  // An empty fixture list in December is a sport nobody is playing, not a
+  // fault. Lumping the two together is how a working agent reads as broken.
+  assert.match(FACTORY, /outOfSeason/);
+  assert.match(FACTORY, /nothing scheduled in/);
+});
 check('the signal agent refuses a sample too thin to be a form read', () => {
   assert.match(SIGNAL, /too thin to call/);
 });
 
-if (attempted < 18) {
+if (attempted < 21) {
   console.log(`  FAIL  only ${attempted} checks attempted -- the suite was cut short`);
   process.exitCode = 1;
 }
