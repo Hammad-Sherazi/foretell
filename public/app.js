@@ -566,6 +566,20 @@ const api = {
   // order book, which anyone can already read directly. market_book_health()
   // is the row-level read behind it and is left unwrapped for the same reason
   // resolution_queue() is.
+  // schema_v102: which source is feeding the board, and which is only
+  // filling it. Two calls rather than one widened read -- source_coverage
+  // is a `returns table` function, so widening it means a DROP, which
+  // discards grants and defaults the recreation to EXECUTE TO PUBLIC.
+  async sourceCoverage(days = 30) {
+    await supabaseReady;
+    const [rows, totals] = await Promise.all([
+      supabase.rpc('source_coverage', { p_days: days }),
+      supabase.rpc('source_coverage_totals', { p_days: days }),
+    ]);
+    if (rows.error) throw new Error(rows.error.message);
+    if (totals.error) throw new Error(totals.error.message);
+    return { rows: rows.data || [], totals: (totals.data && totals.data[0]) || null };
+  },
   async boardLiquidity() {
     await supabaseReady;
     const { data, error } = await supabase.rpc('board_liquidity');
@@ -3475,6 +3489,82 @@ const SORTS = {
   movers:  { label: 'Biggest move', fn: (a, b) => Math.abs(b.change24h || 0) - Math.abs(a.change24h || 0) },
 };
 
+// Where the board's questions come from, and which sources are only
+// filling it up. schema_v102's own argument: a source that mints fifty
+// markets nobody trades is worse than one that mints five that do, so this
+// leads with the share that got a trade rather than with the count.
+function SourceCoverage() {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.sourceCoverage(30)
+      .then((d) => { if (!cancelled) setData(d); })
+      .catch((e) => { if (!cancelled) setErr(e.message); });
+    return () => { cancelled = true; };
+  }, []);
+
+  if (err) return null;
+  if (!data) return html`<p class="loading">Reading where these markets came from…</p>`;
+  if (!data.rows.length) {
+    return html`<p class="muted small">
+      No markets have been created in the last 30 days, so there is nothing
+      to attribute yet.
+    </p>`;
+  }
+
+  const t = data.totals;
+  const pct = (v) => (v == null ? '—' : `${Math.round(Number(v) * 100)}%`);
+
+  return html`
+    <div class="panel">
+      <h3>Where these markets come from</h3>
+      <p class="muted small">
+        Several templates feed this board. Counting what each one CREATES is
+        the wrong measure on its own: a source that mints fifty markets
+        nobody trades is worse than one that mints five that do, because it
+        spreads the same handful of forecasters across more questions. So
+        the column that matters is the share that got a trade.
+      </p>
+      ${t && html`
+        <div class="stat-row">
+          <span class="stat-label">${t.sources_active} source(s), ${t.markets_created} market(s) in 30 days</span>
+          <span class="stat-val">${pct(t.traded_share)} traded</span>
+        </div>
+        ${t.quietest_source && html`
+          <p class="muted small">
+            <strong>${t.quietest_source}</strong> is producing the most
+            markets nobody has traded — the one worth looking at first.
+          </p>`}`}
+      <div class="table-wrap">
+        <table class="leaderboard-table">
+          <thead><tr>
+            <th>Source</th><th>Category</th><th>Created</th>
+            <th>Open</th><th>Traded</th><th>Scored</th>
+          </tr></thead>
+          <tbody>
+            ${data.rows.map((r) => html`
+              <tr key=${r.source + r.category}
+                  class=${Number(r.traded_share) === 0 && r.markets_created > 2 ? 'unranked' : ''}>
+                <td>${r.source}</td>
+                <td class="muted">${r.category}</td>
+                <td>${r.markets_created}</td>
+                <td>${r.markets_open}</td>
+                <td>${r.markets_traded} <span class="muted small">(${pct(r.traded_share)})</span></td>
+                <td class="muted">${r.forecasts_scored}</td>
+              </tr>`)}
+          </tbody>
+        </table>
+      </div>
+      <p class="muted small">
+        A dimmed row is a source whose markets have never been traded. That
+        is a real finding rather than a fault in the table — most of this
+        board has one side of its book and nobody on the other.
+      </p>
+    </div>`;
+}
+
 function MarketList({ user }) {
   const [markets, setMarkets] = useState(null);
   const [q, setQ] = useState('');
@@ -3574,6 +3664,7 @@ function MarketList({ user }) {
          the board, noise in front of someone deciding whether to care at all.
          Moved rather than deleted, because deleting them would leave their
          reads with no caller, which is this codebase's most repeated failure. -->
+    <${SourceCoverage} />
     <${PlannerQueue} />
     <${DiscoveredTopics} />
   `;

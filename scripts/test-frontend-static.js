@@ -644,6 +644,8 @@ test('every function schema_v59-v78 added is actually called', () => {
     'market_participants',    // schema_v71: the forecaster count, on every card
     'resolved_market_calls',  // schema_v72: who called it, on the market page
     'set_my_racing',          // schema_v101: the consent control, on Wallet
+    'source_coverage',        // schema_v102: which source feeds the board, on Markets
+    'source_coverage_totals', // schema_v102: the one line above that table
     'my_racing',              // schema_v101: so that control shows the truth
     'scout_schedule',         // schema_v72: next scheduled run, on the ecosystem panel
     'latest_arena_digest',    // schema_v73: the weekly digest, on Home and Feed

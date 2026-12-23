@@ -48,6 +48,7 @@ SUITES=(
   arxiv
   opportunities
   racing
+  migration-doors
   sports-odds
   migration-ledger
   aviation-observer
