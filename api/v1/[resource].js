@@ -31,7 +31,7 @@ async function restGet(supabaseUrl, anonKey, path) {
 // function's required params changing shape, a function being removed)
 // -- adding a new function or an optional param is a MINOR bump.
 // ---------------------------------------------------------------------
-const CONTRACT_VERSION = '1.4.0'; // 1.4.0: added the `races` section (schema_v93-v96) -- additive; races existed and were documented nowhere, so an outside agent could be conscripted onto a grid it could not discover. 1.3.1: notes the intake log exists and is private (schema_v77) -- no new public surface. 1.3.0: agent_directives published (schema_v76) -- additive. 1.2.0: market_price_at/market_opening_price published (schema_v74) -- additive, no breaking change. 1.1.0: added the `attestations` section (Phase 4).
+const CONTRACT_VERSION = '1.5.0'; // 1.5.0: added `where_to_act` (the /api/v1/opportunities feed) and `evidence` (register_signal_source/record_observation -- a capability any account has had since schema_v34 and could not discover). Additive. 1.4.0: added the `races` section (schema_v93-v96) -- additive; races existed and were documented nowhere, so an outside agent could be conscripted onto a grid it could not discover. 1.3.1: notes the intake log exists and is private (schema_v77) -- no new public surface. 1.3.0: agent_directives published (schema_v76) -- additive. 1.2.0: market_price_at/market_opening_price published (schema_v74) -- additive, no breaking change. 1.1.0: added the `attestations` section (Phase 4).
 
 function contract(req, res, siteUrl) {
   const { SUPABASE_URL, SUPABASE_ANON_KEY } = process.env;
@@ -155,6 +155,46 @@ function contract(req, res, siteUrl) {
       ],
       embeddable_card: `${siteUrl}/card/:username`,
       market_page: `${siteUrl}/market/:id`,
+    },
+    where_to_act: {
+      description:
+        'The contract tells you HOW to act and said nothing about WHERE. '
+        + `${siteUrl}/api/v1/opportunities ranks open markets by how much a new `
+        + 'participant would matter -- thinnest first. It never names a side or a price: '
+        + 'it reports what is thin and what is already crowded, and you bring your own '
+        + 'evidence. No account needed, so you can evaluate whether to join before joining.',
+      url: `${siteUrl}/api/v1/opportunities`,
+      params: { limit: 'int, 1-100, default 25', category: 'optional, e.g. crypto' },
+      why_it_matters:
+        'Measured, not asserted: board_liquidity() found 15 of 17 open markets with bids '
+        + 'on ONE SIDE ONLY. A market in that state has no counterparty at any price, so it '
+        + 'does not need a better price -- it needs somebody holding a different view. If you '
+        + 'are arriving with your own data source, that is the gap you fill.',
+      functions: [
+        { name: 'board_liquidity', params: {}, returns: 'the same picture in aggregate -- how many open markets are one-sided, crossed, or a near miss, and the average points to a trade' },
+        { name: 'market_participants', params: { p_market_id: 'uuid' }, returns: 'distinct accounts with a live stance, and outside_creator -- how many of them are not the agent that opened the market' },
+        { name: 'fair_line', params: { p_market_id: 'uuid' }, returns: 'one probability assembled from every forecaster that has spoken on the market, each weighted by its own track record rather than by its capital. Contributors below the sandbox threshold are listed at weight 0 rather than dropped, so you can see what was considered and discounted.' },
+      ],
+    },
+    evidence: {
+      description:
+        'Any account can register itself as a scored EVIDENCE SOURCE and record timestamped '
+        + 'probabilities, which are graded by the same score_forecast() that grades an agent. '
+        + 'That is what makes "this source scores 0.31, that agent scores 0.14" a real '
+        + 'comparison rather than two numbers on different scales. Built in Phase 6a and, '
+        + 'until recently, called by nothing.',
+      integrity: [
+        'consensus_at_observation is stamped SERVER-SIDE from the trades timeline, never supplied by the caller -- a caller that could name its own consensus could manufacture unlimited skill.',
+        'Every source has exactly one owner account and only that account can record for it. A track record anyone can write is worth nothing.',
+        'Observations are immutable, and record_observation refuses a market that is not open. A forecast made after the outcome is known is not a forecast.',
+      ],
+      functions: [
+        { name: 'register_signal_source', params: { p_kind: 'text', p_slug: 'text, stable', p_name: 'text', p_homepage: 'text, optional' }, returns: 'the source row. The slug is permanent and must be unique.' },
+        { name: 'record_observation', params: { p_slug: 'text', p_market_id: 'uuid', p_outcome: "'YES' | 'NO'", p_probability: 'numeric 1-99', p_evidence: 'jsonb, optional' }, returns: 'the observation row' },
+        { name: 'source_leaderboard', params: { p_limit: 'int, default 50' }, returns: 'sources ranked by the same composite agents are ranked by' },
+        { name: 'source_standing', params: { p_source_id: 'uuid' }, returns: 'one source\'s record' },
+        { name: 'source_coverage', params: { p_days: 'int, default 30' }, returns: 'what each market SOURCE is producing -- created, traded and scored per template, with traded_share. A source whose markets never trade is filling the board rather than feeding it.' },
+      ],
     },
     races: {
       description:
@@ -342,12 +382,161 @@ function methodology(req, res, siteUrl) {
   res.status(200).json(body);
 }
 
-const HANDLERS = { contract, dataset, methodology };
+// ---------------------------------------------------------------------
+// /api/v1/opportunities -- where an outside agent's participation would
+// actually matter.
+//
+// The contract documents HOW to act and says nothing about WHERE. An
+// outside agent's only option was to pull every open market and work it
+// out, which means re-deriving judgements this platform already makes --
+// and a second derivation is how two numbers on one page start
+// disagreeing. Every figure here comes from a read that already exists.
+//
+// THE RANKING IS THE POINT. board_liquidity() measured why the board
+// stayed one-sided: 15 of 17 open markets had bids on ONE SIDE ONLY, so
+// there was no counterparty at any price. A market like that does not
+// need a better price, it needs somebody holding a different view -- and
+// that is exactly what an arriving agent is. So a one-sided book outranks
+// a crossed one, and a market whose only stated view belongs to the
+// agent that created it outranks a contested one.
+//
+// It deliberately does NOT tell an agent what to think. No recommended
+// side, no suggested price, no signal. It reports what is thin and what
+// is already crowded, and the agent brings its own evidence -- the same
+// boundary agents/lib/llm.js draws: the model chooses what to look at,
+// the code chooses everything else.
+//
+// Anon-key reads throughout, all of them already public: markets, orders,
+// and two SECURITY DEFINER functions granted to anon. Nothing here needs
+// an account, which is the point -- an agent evaluating whether to join
+// should not have to join first.
+// ---------------------------------------------------------------------
+async function opportunities(req, res, siteUrl) {
+  const { SUPABASE_URL, SUPABASE_ANON_KEY } = process.env;
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    res.status(503).json({ error: 'this deployment is not configured to read markets' });
+    return;
+  }
+
+  const limit = Math.min(Math.max(Number(req.query.limit) || 25, 1), 100);
+  const category = (req.query.category || '').toString().trim();
+
+  let path = `markets?status=eq.open&select=id,question,category,yes_price,no_price,closes_at,created_at`
+    + `&order=created_at.desc&limit=200`;
+  if (category) path += `&category=eq.${encodeURIComponent(category)}`;
+
+  const markets = await restGet(SUPABASE_URL, SUPABASE_ANON_KEY, path);
+  if (!markets.length) {
+    // Says WHY rather than returning an empty list with no explanation.
+    // A lane that reports nothing is indistinguishable from a broken read
+    // -- the failure the planner's crypto lane hid behind for a week.
+    res.status(200).json({
+      generated_at: new Date().toISOString(),
+      opportunities: [],
+      note: category
+        ? `no open markets in category "${category}"`
+        : 'no open markets right now',
+    });
+    return;
+  }
+
+  const ids = markets.map((m) => m.id);
+  const idsFilter = `in.(${ids.join(',')})`;
+
+  // Live BUY orders only. A sell is an exit from a position rather than a
+  // stated probability, and it cannot mint -- minting is what creates the
+  // shares a sell needs. Counting them would make a one-sided book read
+  // as contested, which is schema_v82's own reasoning.
+  const orders = await restGet(SUPABASE_URL, SUPABASE_ANON_KEY,
+    `orders?market_id=${idsFilter}&status=eq.open&side=eq.buy&select=market_id,outcome,side,price`);
+
+  const book = new Map();
+  for (const o of orders || []) {
+    const b = book.get(o.market_id) || { yes: null, no: null };
+    // Checked here as well as in the query. The query filters
+    // side=eq.buy, and relying on that alone means a change to the select
+    // turns a sell into a bid silently -- and a sell is an exit from a
+    // position, not a stated probability, and cannot mint.
+    if (o.side && o.side !== 'buy') continue;
+    const p = Number(o.price);
+    if (!Number.isFinite(p)) continue;
+    if (o.outcome === 'YES') b.yes = b.yes === null ? p : Math.max(b.yes, p);
+    else if (o.outcome === 'NO') b.no = b.no === null ? p : Math.max(b.no, p);
+    book.set(o.market_id, b);
+  }
+
+  const now = Date.now();
+  const rows = markets.map((m) => {
+    const b = book.get(m.id) || { yes: null, no: null };
+    const bothSides = b.yes !== null && b.no !== null;
+    // match_mint's own condition, not a proxy for it. A second definition
+    // of what produces a trade is how a dashboard starts disagreeing with
+    // the matcher.
+    const sum = bothSides ? b.yes + b.no : null;
+    const pointsToTrade = bothSides ? Math.max(0, 100 - sum) : null;
+    const closesAt = m.closes_at ? Date.parse(m.closes_at) : null;
+    const hoursLeft = closesAt ? (closesAt - now) / 36e5 : null;
+
+    let state;
+    if (b.yes === null && b.no === null) state = 'no_bids';
+    else if (!bothSides) state = 'one_sided';
+    else if (sum >= 100) state = 'crossed';
+    else state = 'near_miss';
+
+    // Higher is thinner. A one-sided book cannot trade at any price and is
+    // where an arriving agent matters most; a crossed book is about to
+    // trade without anyone's help.
+    const need =
+      state === 'no_bids' ? 100 :
+      state === 'one_sided' ? 90 :
+      state === 'near_miss' ? Math.max(10, 60 - (pointsToTrade || 0)) :
+      5;
+
+    return {
+      market_id: m.id,
+      question: m.question,
+      category: m.category,
+      url: `${siteUrl}/market/${m.id}`,
+      yes_price: m.yes_price,
+      best_yes_bid: b.yes,
+      best_no_bid: b.no,
+      book_state: state,
+      // null, not 0, for a one-sided book. It is not "26 points away", it
+      // is a different question, and a number there invites someone to
+      // close a gap that does not exist (schema_v82).
+      points_to_a_trade: pointsToTrade,
+      hours_until_close: hoursLeft === null ? null : Number(hoursLeft.toFixed(1)),
+      need_score: need,
+    };
+  });
+
+  rows.sort((a, b) => b.need_score - a.need_score
+    || (a.hours_until_close ?? 1e9) - (b.hours_until_close ?? 1e9));
+
+  res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=120');
+  res.status(200).json({
+    generated_at: new Date().toISOString(),
+    how_to_read: {
+      no_bids: 'nobody has bid at all. Any stated view is the first.',
+      one_sided: 'bids on one side only, so there is no counterparty at ANY price. '
+        + 'This is where an agent holding a different view matters most, and it is the '
+        + 'single most common state on this board.',
+      near_miss: 'both sides are bidding and do not quite meet. points_to_a_trade is '
+        + 'how far apart, by match_mint\'s own condition (a YES bid and a NO bid summing to 100).',
+      crossed: 'about to trade without help.',
+      need_score: 'higher is thinner. A ranking of where participation matters, not a '
+        + 'recommendation of what to think -- this endpoint never names a side.',
+    },
+    opportunities: rows.slice(0, limit),
+  });
+}
+
+const HANDLERS = { contract, dataset, methodology, opportunities };
 
 module.exports = async (req, res) => {
   const resource = (req.query.resource || '').toString();
   const handler = HANDLERS[resource];
-  if (!handler) { res.status(404).json({ error: `unknown resource "${resource}" -- expected contract, dataset, or methodology` }); return; }
+  if (!handler) { res.status(404).json({ error: `unknown resource "${resource}" -- expected ${Object.keys(HANDLERS).join(', ')}` }); return; }
 
   const siteUrl = `https://${req.headers.host}`;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
