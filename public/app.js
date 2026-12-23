@@ -7663,6 +7663,19 @@ const CAR_SPRITES = [
 // visual weight than a flat silhouette at the same length -- side by side at
 // 30 the real ones read as the smaller cars, which they are not.
 const CAR_SPRITE_LEN = 38;
+
+// Straight-on rear views, for the chase panel only. A separate set on purpose:
+// rotating a top-down car into a perspective view reads acceptably at a glance
+// and is not right, and "acceptable at a glance" is how a thing nobody ever
+// fixes gets shipped. About 2:1 rather than the top-down set's 2.9:1, so it
+// needs its own width or the cars draw as letterboxed slivers.
+const CAR_REAR_SPRITES = [
+  'cars/rear-blue.png',
+  'cars/rear-red.png',
+  'cars/rear-green.png',
+  'cars/rear-amber.png',
+];
+const CAR_REAR_W = 104;
 // Drawn, not photographed. A photoreal aerial under flat vector cars reads as
 // a collage however good the photo is -- the eye can tell the two halves came
 // from different worlds, and no better photograph fixes that. Same subject,
@@ -7733,13 +7746,17 @@ function RaceChase({ card, frames, order, frame, colorFor }) {
   // Painted far-to-near so a near car correctly overlaps one behind it.
   const cars = standings.map((row, pos) => {
     const d = 1 - gaps[pos] / span;          // 1 = leader, furthest away
-    const y = floor - d * (floor - horizon);
-    const w = 150 * (1 - d * 0.78);
-    const spread = 300 * (1 - d * 0.72);
+    // Stops 34 units short of the horizon and scales to 0.38 rather than to
+    // nothing. At the true vanishing point the leader was a few pixels tall
+    // and half in the sky, which makes the most important car the least
+    // readable one. Perspective is the effect here, not a rule to obey.
+    const y = floor - d * (floor - horizon - 34);
+    const w = CAR_REAR_W * (1 - d * 0.62);
+    const spread = 290 * (1 - d * 0.7);
     const off = [0, -0.34, 0.3, -0.18, 0.26, -0.4][pos % 6];
     const who = byId.get(row.id);
     return {
-      id: row.id, pos, y, w, h: w * 0.34, x: centre + off * spread,
+      id: row.id, pos, y, w, h: w * 0.5, x: centre + off * spread,
       lane: row.lane, color: colorFor(row.lane),
       name: (who && (who.alias || who.username)) || 'car',
       fade: (1 - d * 0.28).toFixed(2),
@@ -7763,12 +7780,11 @@ function RaceChase({ card, frames, order, frame, colorFor }) {
         })}
         ${cars.map((c) => html`
           <g key=${c.id} opacity=${c.fade}>
-            ${CAR_SPRITES[c.lane]
-              ? html`<image href=${CAR_SPRITES[c.lane]} x=${c.x - c.w / 2} y=${c.y - c.h}
+            ${CAR_REAR_SPRITES[c.lane]
+              ? html`<image href=${CAR_REAR_SPRITES[c.lane]} x=${c.x - c.w / 2} y=${c.y - c.h}
                             width=${c.w} height=${c.h} preserveAspectRatio="xMidYMid meet"/>`
-              : html`<g transform=${`translate(${c.x},${c.y - c.h / 2}) rotate(-90) scale(${c.w / 38})`}>
-                       <${CarShape} variant=${c.lane} color=${c.color} />
-                     </g>`}
+              : html`<rect x=${c.x - c.w / 2} y=${c.y - c.h} width=${c.w} height=${c.h}
+                           rx=${c.h / 5} fill=${c.color} opacity="0.85"/>`}
             <text class="rch-pos" x=${c.x} y=${c.y + 13} text-anchor="middle"
                   font-size=${Math.max(9, c.w * 0.1)}>${c.pos + 1}</text>
           </g>`)}
