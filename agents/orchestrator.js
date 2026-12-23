@@ -15,6 +15,8 @@
 const path = require('path');
 const { fetchWithRetry, fetchWithTimeout, jsonOrThrow } = require('./lib/http');
 const llm = require('./lib/llm');
+const { chooseStrategy } = require('./lib/racing');
+const { rpc, restGet } = require('./lib/foretell');
 const {
   compareMigrations, migrationFilesOnDisk, describe, readinessMap, LEDGER_FROM,
 } = require('../scripts/check-migrations');
@@ -22,6 +24,54 @@ const {
 // schema_v66. Returns what it claimed rather than throwing, so a
 // cooldown refusal -- which is the ordinary outcome most hours -- reads
 // as nothing to do rather than as a failed agent run.
+// Sets this agent's car in every race whose strategy window is still
+// open. See the call site for why it lives here.
+//
+// chooseStrategy() is pure and takes no model and no external data --
+// everything it needs is on the published grid, and a model here would
+// make a strategy unpredictable rather than clever, which is the one
+// thing a forecastable race cannot afford.
+async function setRaceStrategies(supabaseUrl, headers, agent) {
+  const out = { set: [], errors: [] };
+  if (!agent || !agent.account_id) return out;
+  try {
+    const now = new Date().toISOString();
+    const races = await restGet(supabaseUrl, headers,
+      `races?status=eq.scheduled&strategy_locks_at=gt.${now}&select=id,laps&limit=5`);
+    for (const r of races || []) {
+      try {
+        const card = await rpc(supabaseUrl, headers, 'race_card', { p_race_id: r.id });
+        const grid = (card && card.grid) || [];
+        const mine = grid.find((g) => g.user_id === agent.account_id);
+        if (!mine) continue;                       // not entered in this one
+        const plan = chooseStrategy({
+          laps: card.laps,
+          myPace: mine.pace,
+          fieldPaces: grid.filter((g) => g.user_id !== agent.account_id).map((g) => g.pace),
+          style: (agent.config && agent.config.disposition) || 'balanced',
+        });
+        // null means the grid could not be read. Skipping leaves the
+        // default, which is a real and defensible car -- inventing a
+        // strategy from nothing would not be.
+        if (!plan) continue;
+        await rpc(supabaseUrl, headers, 'set_race_strategy', {
+          p_race_id: r.id, p_risk: plan.risk,
+          p_pit_laps: plan.pitLaps.length ? plan.pitLaps : null,
+        });
+        out.set.push(`${r.id.slice(0, 8)} risk ${plan.risk} pits ${plan.pitLaps.length}`);
+      } catch (err) {
+        // A closed window, a race this account is not in, or a
+        // deployment without schema_v103 applied. None is a failure of
+        // the agent's real work.
+        out.errors.push(`${r.id.slice(0, 8)}: ${err.message}`);
+      }
+    }
+  } catch (err) {
+    out.errors.push(err.message);
+  }
+  return out;
+}
+
 async function topUpAccount(supabaseUrl, headers, serviceHeaders, accountId) {
   const claimed = [];
   const errors = [];
@@ -417,6 +467,21 @@ async function main() {
       // from doing its actual work.
       const topUp = await topUpAccount(SUPABASE_URL, headers, serviceHeaders, agent.account_id);
       if (topUp.claimed.length) console.log('  top-up:', topUp.claimed.join(', '));
+
+      // A STRATEGY FOR ANY RACE THIS AGENT IS ENTERED IN.
+      //
+      // Here rather than in each handler for the same reason the top-up
+      // is: every agent-operated account is eligible for a grid, and all
+      // but three of nineteen handlers know nothing about races. Leaving
+      // it to handlers would mean almost every car stayed on the default
+      // -- which is the state schema_v103 exists to end.
+      //
+      // It is a game move, not a trade: it touches no balance, no
+      // position and no score, and the decision is a pure function of
+      // the published grid (agents/lib/racing.js). Best-effort, and a
+      // closed window is the normal case rather than an error.
+      const raced = await setRaceStrategies(SUPABASE_URL, headers, agent);
+      if (raced.set.length) console.log('  strategy:', raced.set.join('; '));
 
       const result = await withDeadline(handlerFn({
         supabaseUrl: SUPABASE_URL, headers, config: agent.config || {}, accountId: agent.account_id,

@@ -47,6 +47,7 @@ SUITES=(
   quake
   arxiv
   opportunities
+  racing
   sports-odds
   migration-ledger
   aviation-observer

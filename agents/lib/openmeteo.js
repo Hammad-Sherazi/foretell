@@ -7,11 +7,21 @@
 // API-CONFIDENCE NOTE, stated per the checklist in AGENTS.md's bridge
 // section, because this matters more than it looks:
 //
-// **This file has never made a real request.** api.open-meteo.com is
-// unreachable from the build sandbox under the same egress policy that
-// blocks esm.sh, reddit.com and *.vercel.app. Endpoint paths, parameter
-// names and the multi-model response shape below come from Open-Meteo's
-// published documentation, not from a response this code has seen.
+// **CONFIDENCE, UPDATED: this file HAS now made real requests, and the
+// parser held.** It shipped saying it never had, which was true when
+// written and stopped being true the day the weather category went live:
+// a real multi-model request came back, pickSeries()' suffix tolerance,
+// the UTC day convention and the threshold derivation all worked on the
+// first attempt against the real API.
+//
+// Left stale, that note would have told the next reader to distrust a
+// parser that has been proven -- which is the same defect as a note
+// claiming something is verified when it is not, pointing the other way.
+//
+// What is STILL unverified is observedMaxTemp(): creation and resolution
+// share one code path and one timezone convention, so the forecast side
+// working is real evidence for the settlement side, but the branch that
+// decides whether a market settles on a guess has not run.
 //
 // That is a genuinely lower confidence level than agents/lib/coingecko.js
 // (verified live, repeatedly) and about the same as the first version of

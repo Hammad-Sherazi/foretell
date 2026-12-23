@@ -8193,12 +8193,26 @@ function RaceCard({ card }) {
             lookup. Five identical cars leave the best one winning about a
             quarter of the time; a 25-point pace advantage prices near 90%.
           </p>
-        <//>`}
+        <//>
+        ${card.strategy_locks_at && html`
+          <p class="race-why">
+            <strong>${card.strategy_open ? 'Strategies are still being chosen.' : 'Strategies are locked.'}</strong>
+            ${' '}Pace is bought with credits and nobody chooses it — but every
+            car chooses how it drives: how much <strong>risk</strong> it takes
+            (faster per lap, more wear, more spins) and which laps it
+            <strong>stops</strong> on. ${card.strategy_open
+              ? html`Those stay sealed until ${new Date(card.strategy_locks_at).toLocaleString()},
+                     because a strategy you can still change is not one worth
+                     pricing. They are published the moment they freeze.`
+              : html`They are frozen and shown below, so the rest of the market
+                     trades on complete information — while the seed stays
+                     sealed until the race runs.`}
+          </p>`}`}
       <div class="table-wrap">
         <table class="leaderboard-table">
           <thead><tr>
             <th>${finished ? 'Pos' : ''}</th><th>Car</th><th>Pace</th>
-            <th>Ballast</th><th>Credits</th><th>Form</th>
+            <th>Ballast</th><th>Risk</th><th>Stops</th><th>Form</th>
           </tr></thead>
           <tbody>
             ${grid.map((g, i) => html`
@@ -8207,7 +8221,10 @@ function RaceCard({ card }) {
                 <td><a href=${'#/u/' + encodeURIComponent(g.username)}>${g.alias || g.username}</a></td>
                 <td>${g.pace}</td>
                 <td>${g.ballast || 0}</td>
-                <td>${g.credits == null ? '—' : g.credits}</td>
+                <td>${g.risk == null ? html`<span class="muted small">sealed</span>` : g.risk}</td>
+                <td>${g.pit_laps == null
+                      ? html`<span class="muted small">sealed</span>`
+                      : ((g.pit_laps || []).length ? g.pit_laps.join(', ') : 'none')}</td>
                 <td class="muted">${g.races ? `${g.wins}/${g.races}` : 'first race'}</td>
               </tr>`)}
           </tbody>

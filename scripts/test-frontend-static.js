@@ -988,4 +988,27 @@ test('the intake page tells an idle model apart from a loading one', () => {
 });
 
 
+// A sealed strategy and an absent one are different facts. "—" is what
+// this app renders for a value that does not exist; a strategy that
+// exists and is deliberately hidden until the window shuts has to say so,
+// or the grid reports every car as having no strategy at all.
+test('the race grid distinguishes a sealed strategy from a missing one', () => {
+  const src = fs.readFileSync(`${__dirname}/../public/app.js`, 'utf8');
+  const i = src.indexOf('function RaceCard(');
+  assert.ok(i > 0, 'RaceCard is gone');
+  const body = src.slice(i, i + 5000);
+  // The CELL, not the panel. The first version looked for "sealed"
+  // anywhere in RaceCard and was satisfied by the explanatory paragraph
+  // two lines below, which says the word while the table rendered a bare
+  // dash. Found by falsifying, which is the only way that shows up.
+  const cell = body.match(/\$\{g\.risk == null[^}]*\}/);
+  assert.ok(cell, 'the grid does not handle a sealed risk at all');
+  assert.ok(/sealed/.test(cell[0]),
+    `a sealed strategy renders like a missing one -- every car reads as having none: ${cell[0]}`);
+  const pits = body.match(/\$\{g\.pit_laps == null[\s\S]{0,220}/);
+  assert.ok(pits && /sealed/.test(pits[0]), 'sealed pit laps render like none at all');
+  assert.ok(/strategy_locks_at/.test(body),
+    'the deadline is never shown, so a reader cannot tell when strategies appear');
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ', SOME FAILED' : ', all green'}\n`);
