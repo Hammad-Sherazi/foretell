@@ -26,7 +26,7 @@ const {
   probabilityToCents, VOL_BOUNDS,
 } = require('./lib/probability');
 const {
-  createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets,
+  createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling,
   proposeResolution, submitThesis, placeOrder, postComment, orderQty, restGet,
 } = require('./lib/foretell');
 const { explainThesis } = require('./lib/voice');
@@ -132,6 +132,15 @@ module.exports = async function runWikipediaFactory({ supabaseUrl, headers, conf
       result.skipped = `${open.length} open already, at the cap of ${cfg.max_open}`;
       return result;
     }
+
+      // A source materially below the board's own trading rate is
+      // producing questions people do not want relative to everything
+      // else. Relative, so a board where nothing trades gates nobody.
+      const fill = await sourceIsFilling(supabaseUrl, headers, TEMPLATE);
+      if (fill.filling) {
+        result.skipped = fill.reason;
+        return result;
+      }
 
     // Dedup against every market this template has ever made, not only the
     // open ones -- an article recurring while its own market is still open

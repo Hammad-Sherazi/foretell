@@ -113,6 +113,88 @@ async function dueTemplatedMarkets(supabaseUrl, headers, template) {
 // This agent's own currently-open templated markets of `template`,
 // window not yet elapsed -- used to cap how many a factory keeps open
 // at once instead of spawning a new one every single run.
+// Is this source feeding the board, or just filling it?
+//
+// schema_v102 made the question answerable and nothing acted on it. A
+// source that mints markets nobody trades is not neutral: it spreads the
+// same handful of forecasters across more questions, so every market gets
+// thinner and the board looks busier while trading less.
+//
+// THE RULE IS RELATIVE, NOT ABSOLUTE, and that is the whole design.
+//
+// An absolute bar -- "refuse if none of your last six markets traded" --
+// would fire on EVERY source right now, because board_liquidity() reports
+// 15 of 17 open markets with bids on one side only. That would freeze the
+// board: fewer markets with the same zero counterparties is still zero
+// trades, just fewer questions. The diagnosis there is ABSENCE of a
+// counterparty, not dilution, and a factory standing down helps nobody.
+//
+// So a source is measured against the platform's own trading rate. If
+// nothing anywhere is trading, no source is worse than average and
+// nothing is gated -- which is correct, because the problem is not this
+// source. Once trading exists, a source materially below the board's rate
+// is demonstrably producing questions people do not want relative to
+// everything else, and THAT is a real signal at any absolute level.
+//
+// Fails OPEN on every error. A read that cannot be made must never stop a
+// factory creating markets: that would turn a transient PostgREST hiccup
+// into a silent board-wide outage, which is the failure this codebase
+// keeps finding rather than one to add.
+async function sourceIsFilling(supabaseUrl, headers, template, opts = {}) {
+  const minSample = Number.isFinite(opts.minSample) ? opts.minSample : 6;
+  const ratio = Number.isFinite(opts.ratio) ? opts.ratio : 0.5;
+  const days = Number.isFinite(opts.days) ? opts.days : 30;
+
+  try {
+    const [rows, totals] = await Promise.all([
+      rpc(supabaseUrl, headers, 'source_coverage', { p_days: days }),
+      rpc(supabaseUrl, headers, 'source_coverage_totals', { p_days: days }),
+    ]);
+    const t = Array.isArray(totals) ? totals[0] : totals;
+    const boardShare = t ? Number(t.traded_share) : null;
+
+    // Nothing anywhere is trading. Not this source's fault, and standing
+    // down would leave a board with no new questions AND no trades.
+    //
+    // REDUNDANT TODAY, and said so rather than claimed to work: with
+    // boardShare at 0 the comparison below is `myShare < 0`, which no
+    // real share satisfies, so the arithmetic already fails open. Found
+    // by falsifying -- removing this branch changed nothing. It is kept
+    // because the redundancy is incidental to how the comparison happens
+    // to be written (a `<=`, or a ratio that admits zero, makes a dead
+    // board gate EVERY source at once), and the test asserts the
+    // invariant rather than this clause. Same treatment lending.js's dead
+    // borrower-refusal guard got.
+    if (!Number.isFinite(boardShare) || boardShare <= 0) {
+      return { filling: false, reason: 'nothing on the board is trading, so no source is below average' };
+    }
+
+    const mine = (Array.isArray(rows) ? rows : []).filter((r) => r.source === template);
+    const created = mine.reduce((a, r) => a + Number(r.markets_created || 0), 0);
+    const traded = mine.reduce((a, r) => a + Number(r.markets_traded || 0), 0);
+    if (created < minSample) {
+      return { filling: false, reason: `only ${created} market(s) in ${days} days -- too few to judge` };
+    }
+
+    const myShare = traded / created;
+    if (myShare < boardShare * ratio) {
+      return {
+        filling: true,
+        reason: `${traded}/${created} of this source's markets traded (${Math.round(myShare * 100)}%) `
+          + `against ${Math.round(boardShare * 100)}% across the board -- filling rather than feeding`,
+        myShare, boardShare, created, traded,
+      };
+    }
+    return { filling: false, myShare, boardShare, created, traded };
+  } catch (err) {
+    // Fail open, and SAY it failed open rather than reporting a healthy
+    // source. "We could not check" and "this source is fine" are
+    // different facts.
+    return { filling: false, reason: `coverage unreadable (${err.message}) -- not gating on it` };
+  }
+}
+
+
 async function openTemplatedMarkets(supabaseUrl, headers, template) {
   const rows = await restGet(supabaseUrl, headers,
     `templated_markets?template=eq.${template}&select=market_id,markets!inner(status)&markets.status=eq.open`);
@@ -487,6 +569,7 @@ async function marketsToReview(supabaseUrl, headers, { category, select, limit }
 }
 
 module.exports = {
+  sourceIsFilling,
   rpc, restGet, restInsert, createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets,
   openMarketsByCategory, submitThesis, placeOrder, proposeResolution, createChallenge,
   hasOwnThesis, hasOwnComment, opposingPublishedThesis, postComment, recentComment, banterTarget,

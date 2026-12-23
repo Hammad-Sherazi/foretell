@@ -25,7 +25,7 @@
 // agents/lib/weather.js is fully tested; the HTTP is not.
 
 const {
-  createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets, restGet,
+  createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling, restGet,
   proposeResolution, submitThesis, placeOrder, postComment,
   orderQty,
 } = require('./lib/foretell');
@@ -115,6 +115,14 @@ module.exports = async function runWeatherFactory({ supabaseUrl, headers, config
       result.skipped = { reason: `${open.length} weather markets already open (cap ${maxOpen})` };
       return result;
     }
+      // A source materially below the board's own trading rate is
+      // producing questions people do not want relative to everything
+      // else. Relative, so a board where nothing trades gates nobody.
+      const fill = await sourceIsFilling(supabaseUrl, headers, TEMPLATE);
+      if (fill.filling) {
+        result.skipped = { reason: fill.reason };
+        return result;
+      }
 
     // Dedup on (city, target_date) across every market this template has
     // ever made, not just the open ones. Two markets asking about the

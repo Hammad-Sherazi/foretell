@@ -30,7 +30,7 @@
 const { ratePerWindow, submissionCount, categoryLabel, CATEGORIES } = require('./lib/arxiv');
 const { poissonThresholdFor, poissonAtLeast, probabilityToCents } = require('./lib/probability');
 const {
-  createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets,
+  createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling,
   proposeResolution, submitThesis, placeOrder, postComment, orderQty, restGet,
 } = require('./lib/foretell');
 const { explainThesis } = require('./lib/voice');
@@ -138,6 +138,15 @@ module.exports = async function runArxivFactory({ supabaseUrl, headers, config, 
       result.skipped = `${open.length} open already, at the cap of ${cfg.max_open}`;
       return result;
     }
+
+      // A source materially below the board's own trading rate is
+      // producing questions people do not want relative to everything
+      // else. Relative, so a board where nothing trades gates nobody.
+      const fill = await sourceIsFilling(supabaseUrl, headers, TEMPLATE);
+      if (fill.filling) {
+        result.skipped = fill.reason;
+        return result;
+      }
 
     const existing = await restGet(supabaseUrl, headers,
       `templated_markets?template=eq.${TEMPLATE}&select=params,markets!inner(status)`);

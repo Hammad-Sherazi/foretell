@@ -25,7 +25,7 @@ const { nextFixtures, matchEvent, findLeague } = require('./lib/sportsdb');
 const { SPORTS, sportFor, sportKeyFromSportsdb, homeWinOutcome, decideWinner } = require('./lib/sports');
 const { probabilityToCents } = require('./lib/probability');
 const {
-  createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets,
+  createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling,
   restGet, proposeResolution, submitThesis, placeOrder, postComment,
   orderQty,
 } = require('./lib/foretell');
@@ -120,6 +120,14 @@ module.exports = async function runSportsFactory({ supabaseUrl, headers, config,
     result.skipped = `already at the ${maxOpen}-market cap`;
     return result;
   }
+    // A source materially below the board's own trading rate is
+    // producing questions people do not want relative to everything
+    // else. Relative, so a board where nothing trades gates nobody.
+    const fill = await sourceIsFilling(supabaseUrl, headers, TEMPLATE);
+    if (fill.filling) {
+      result.skipped = fill.reason;
+      return result;
+    }
 
   try {
     // Resolve every configured league to an id and a sport ONCE, through

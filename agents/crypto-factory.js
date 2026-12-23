@@ -16,7 +16,7 @@
 
 const { currentPrice, priceWithChange } = require('./lib/coingecko');
 const {
-  restGet, createTemplatedMarket, dueTemplatedMarkets,
+  restGet, createTemplatedMarket, dueTemplatedMarkets, sourceIsFilling,
   proposeResolution, submitThesis, placeOrder, postComment,
   claimDirective, completeDirective,
   orderQty,
@@ -87,6 +87,14 @@ module.exports = async function runCryptoFactory({ supabaseUrl, headers, config,
     `templated_markets?template=eq.${TEMPLATE}&select=params,markets!inner(status)&markets.status=eq.open`);
   if ((openRows || []).length >= maxOpen) {
     result.skipped = `already at the ${maxOpen}-market cap`;
+    return result;
+  }
+  // A source materially below the board's own trading rate is producing
+  // questions people do not want relative to everything else. Relative,
+  // so a board where nothing trades gates nobody.
+  const fill = await sourceIsFilling(supabaseUrl, headers, TEMPLATE);
+  if (fill.filling) {
+    result.skipped = fill.reason;
     return result;
   }
 

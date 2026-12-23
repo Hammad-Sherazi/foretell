@@ -50,6 +50,7 @@ SUITES=(
   racing
   migration-doors
   huggingface
+  source-gate
   sports-odds
   migration-ledger
   aviation-observer

@@ -32,7 +32,7 @@
 const { modelsCreatedSince } = require('./lib/huggingface');
 const { poissonThresholdFor, poissonAtLeast, probabilityToCents } = require('./lib/probability');
 const {
-  createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets,
+  createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling,
   proposeResolution, submitThesis, placeOrder, postComment, orderQty,
 } = require('./lib/foretell');
 const { explainThesis } = require('./lib/voice');
@@ -158,6 +158,15 @@ module.exports = async function runHuggingFaceFactory({ supabaseUrl, headers, co
       result.skipped = `${open.length} open already (cap ${cfg.max_open})`;
       return result;
     }
+
+      // A source materially below the board's own trading rate is
+      // producing questions people do not want relative to everything
+      // else. Relative, so a board where nothing trades gates nobody.
+      const fill = await sourceIsFilling(supabaseUrl, headers, TEMPLATE);
+      if (fill.filling) {
+        result.skipped = fill.reason;
+        return result;
+      }
     // Never two open markets on the same tag. Same dedup every factory
     // needed after crypto-factory shipped without one and spawned three
     // live markets on the identical question.

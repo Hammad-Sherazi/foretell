@@ -698,5 +698,56 @@ const AGENT = {
       `fleet repo '${named[0]}' is not an owner/name pair`);
   });
 
+  // Every status literal the orchestrator filters on must be one the
+  // schema actually allows. A typo is a SILENT no-op: PostgREST returns
+  // an empty list for a status nothing has, so the feature never fires
+  // and nothing anywhere errors. The race-strategy pass filters on
+  // `scheduled`, which is right -- and was verified by hand, which is
+  // exactly how two files drift apart.
+  await test('the statuses the orchestrator filters on exist in the schema', () => {
+    const orch = fs.readFileSync(path.join(__dirname, '../agents/orchestrator.js'), 'utf8')
+      .replace(/^\s*\/\/.*$/gm, '');
+    const sqlDir = path.join(__dirname, '../supabase');
+    const allSql = fs.readdirSync(sqlDir).filter((f) => f.endsWith('.sql'))
+      .map((f) => fs.readFileSync(path.join(sqlDir, f), 'utf8')).join('\n');
+
+    // PER TABLE. The first version pooled every status in the schema and
+    // did NOT fire when `races` was changed to `pending` -- because
+    // `pending` is legal on agent_recommendations. A check too coarse to
+    // catch the bug it exists for is the vacuous pass this repo keeps
+    // finding; only falsifying it showed that.
+    function statusesFor(table) {
+      const m = allSql.match(new RegExp(
+        `create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?public\\.${table}\\s*\\(([\\s\\S]*?)\\n\\);`, 'i'));
+      if (!m) return null;
+      const chk = m[1].match(/status\s+in\s*\(([^)]+)\)/i);
+      if (!chk) return null;
+      return new Set([...chk[1].matchAll(/'([^']+)'/g)].map((v) => v[1]));
+    }
+
+    const used = [...orch.matchAll(/(\w+)\?status=eq\.([a-z_]+)/g)]
+      .map((m) => ({ table: m[1], status: m[2] }));
+    assert.ok(used.length > 0, 'the orchestrator filters on no status at all -- the scan found nothing');
+
+    const bad = [];
+    let checked = 0;
+    for (const u of used) {
+      const allowed = statusesFor(u.table);
+      // A table whose CHECK cannot be found is reported rather than
+      // skipped: silently passing on an unparsed table is how this check
+      // would quietly stop covering anything.
+      if (!allowed) { bad.push(`${u.table}: no status CHECK found to compare against`); continue; }
+      checked += 1;
+      if (!allowed.has(u.status)) {
+        bad.push(`${u.table}.status = '${u.status}' is not one of ${[...allowed].join('/')}`);
+      }
+    }
+    assert.ok(checked > 0, 'no table\'s status CHECK was resolved -- the extractor is broken');
+    assert.deepStrictEqual(bad, [],
+      'the orchestrator filters on a status the table does not allow, which returns an empty '
+      + `list silently rather than erroring:\n        ${bad.join('\n        ')}`);
+  });
+
+
   console.log(`\n${passed} passed${process.exitCode ? ', SOME FAILED' : ', all green'}\n`);
 })();
