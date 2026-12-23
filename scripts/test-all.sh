@@ -43,6 +43,7 @@ SUITES=(
   faa
   manifold
   wikipedia
+  sports
   sports-odds
   migration-ledger
   aviation-observer

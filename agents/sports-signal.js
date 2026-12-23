@@ -54,10 +54,28 @@ module.exports = async function runSportsSignal({ supabaseUrl, headers, config, 
         continue;
       }
 
+      // Sport-aware, because a cricket card cannot be read by comparing two
+      // integers -- a Test is drawn with the scores far apart and a chase is
+      // won by wickets. Markets opened before this agent knew about any sport
+      // but football carry no `sport`, so they default to soccer and keep
+      // reading exactly as they did.
+      const sportKey = params.sport || 'soccer';
       const [homeForm, awayForm] = await Promise.all([
-        recentForm(params.home_id, config.api_key), recentForm(params.away_id, config.api_key),
+        recentForm(params.home_id, config.api_key, sportKey),
+        recentForm(params.away_id, config.api_key, sportKey),
       ]);
-
+      
+      // A record of 2-0-0 from five matches means something different from
+      // 2-0-0 from two, and recentForm now reports which. Too thin a sample
+      // is not a form read, so the agent says so rather than arguing a
+      // position from one match.
+      const readable = (f) => f.wins + f.draws + f.losses;
+      if (readable(homeForm) < 2 || readable(awayForm) < 2) {
+        result.skipped.push({ market_id: m.id, reason:
+          `only ${readable(homeForm)} and ${readable(awayForm)} readable recent results -- too thin to call` });
+        continue;
+      }
+      
       const gap = formScore(homeForm) - formScore(awayForm);
       const outcome = gap >= 0 ? 'YES' : 'NO'; // home win if home's recent form is no worse than away's
 

@@ -8,12 +8,21 @@
 //
 // config:
 //   api_key       -- required
-//   league_id     -- TheSportsDB league id (default 4328 = English Premier League)
+//   leagues       -- league NAMES, resolved to ids through TheSportsDB's own
+//                     catalogue. Names rather than ids because a table of ids
+//                     for five sports is a table of numbers nobody here can
+//                     verify, and a wrong one does not error -- it quietly
+//                     returns another competition's fixtures. The sport is
+//                     derived from the catalogue too, so config never states
+//                     it and so cannot disagree with it.
+//                     Default: the five this platform covers.
+//   league_id     -- legacy single-league id, still honoured
 //   buffer_hours  -- how long after kickoff to wait before resolving,
 //                     for the final score to be posted (default 4)
 //   max_open      -- cap on our own open markets at once (default 1)
 
-const { nextFixtures, matchResult } = require('./lib/sportsdb');
+const { nextFixtures, matchEvent, findLeague } = require('./lib/sportsdb');
+const { SPORTS, sportFor, sportKeyFromSportsdb, homeWinOutcome, decideWinner } = require('./lib/sports');
 const { probabilityToCents } = require('./lib/probability');
 const {
   createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets,
@@ -36,8 +45,21 @@ const TEMPLATE = 'sports_match_winner';
 // team, form or injury information in it. The moment this factory pulls
 // real form data, this constant should give way to something derived --
 // until then it is stated plainly rather than hidden inside a 50.
-// Overridable per league, since home advantage varies by competition.
+// Overridable per league, since home advantage varies by competition --
+// and now PER SPORT by default, from agents/lib/sports.js. 45% is the
+// football number; a basketball market opened at it would be handing
+// thirteen cents to anyone taking YES, because basketball has no draws and
+// the home side wins around 58% of the time. One borrowed constant across
+// five sports misprices four of them.
 const DEFAULT_HOME_WIN_PRIOR = 0.45;
+
+const DEFAULT_LEAGUES = [
+  'English Premier League',
+  'NBA',
+  'MLB',
+  'AFL',
+  'Indian Premier League',
+];
 
 module.exports = async function runSportsFactory({ supabaseUrl, headers, config, accountId, slug}) {
   const result = { resolved: [], created: null, skipped: null, errors: [] };
@@ -46,19 +68,39 @@ module.exports = async function runSportsFactory({ supabaseUrl, headers, config,
   const leagueId = config?.league_id ?? '4328';
   const bufferHours = config?.buffer_hours ?? 4;
   const maxOpen = config?.max_open ?? 1;
-  const homeWinPrior = config?.home_win_prior ?? DEFAULT_HOME_WIN_PRIOR;
+  const priorOverride = config?.home_win_prior ?? null;
 
   const due = await dueTemplatedMarkets(supabaseUrl, headers, TEMPLATE);
   for (const row of due) {
     try {
-      const score = await matchResult(row.params.event_id, config.api_key);
-      if (!score) { result.skipped = `event ${row.params.event_id} has no final score posted yet`; continue; }
-      const outcome = score.homeScore > score.awayScore ? 'YES' : 'NO'; // YES = home win; draw/away win = NO
+      const event = await matchEvent(row.params.event_id, config.api_key);
+      if (!event) { result.skipped = `event ${row.params.event_id} is not on the card yet`; continue; }
+
+      // Markets opened before this agent knew about sports other than
+      // football carry no `sport` in params. Defaulting to soccer keeps
+      // them resolving EXACTLY as they would have, rather than reading
+      // undefined and refusing every one of them -- the same graceful
+      // fallback thresholdDirection() makes for markets created before
+      // direction was stored.
+      const sportKey = row.params.sport || 'soccer';
+      const outcome = homeWinOutcome(sportKey, event);
+      if (outcome === null) {
+        // Cricket, mostly: a card with scores but no result text, or text
+        // that names neither side. A score comparison would answer
+        // confidently and could be flatly wrong -- a Test is drawn with
+        // the scores far apart, a chase is won by wickets. Left open for
+        // a human rather than settled on a number that is not the result.
+        result.skipped = `event ${row.params.event_id} (${sportKey}): no result that can be read yet`;
+        continue;
+      }
       await proposeResolution(supabaseUrl, headers, row.market_id, outcome, {
-        source: 'thesportsdb', event_id: row.params.event_id,
-        reading: { home: score.homeScore, away: score.awayScore },
+        source: 'thesportsdb', event_id: row.params.event_id, sport: sportKey,
+        winner: decideWinner(sportKey, event),
+        reading: { home: event.intHomeScore, away: event.intAwayScore,
+                   result: event.strResult || null, status: event.strStatus || null },
+        verify: `GET https://www.thesportsdb.com/api/v1/json/<key>/lookupevent.php?id=${row.params.event_id}`,
       });
-      result.resolved.push({ market_id: row.market_id, score, outcome });
+      result.resolved.push({ market_id: row.market_id, sport: sportKey, outcome });
     } catch (e) {
       result.errors.push(`resolve ${row.market_id}: ${e.message}`);
     }
@@ -71,8 +113,61 @@ module.exports = async function runSportsFactory({ supabaseUrl, headers, config,
   }
 
   try {
-    const fixtures = await nextFixtures(leagueId, config.api_key);
-    if (!fixtures.length) { result.skipped = 'no upcoming fixtures returned'; return result; }
+    // Resolve every configured league to an id and a sport ONCE, through
+    // the catalogue. A league the catalogue does not know is reported by
+    // name and skipped -- never silently replaced by a near match, which
+    // would fill the board with another competition's fixtures.
+    const wanted = Array.isArray(config?.leagues) && config.leagues.length
+      ? config.leagues
+      : (config?.league_id ? null : DEFAULT_LEAGUES);
+
+    const leagues = [];
+    if (wanted === null) {
+      leagues.push({ id: String(leagueId), name: `league ${leagueId}`, sportKey: config?.sport || 'soccer' });
+    } else {
+      for (const name of wanted) {
+        try {
+          const row = await findLeague(name, config.api_key);
+          if (!row) { result.errors.push(`league "${name}" is not in TheSportsDB's catalogue`); continue; }
+          const sportKey = sportKeyFromSportsdb(row.sport);
+          if (!sportKey) {
+            // We have no rule for reading a result in this sport, so we
+            // must not open a market we could only settle by guessing.
+            result.errors.push(`league "${name}" is ${row.sport}, which has no result-reading rule here`);
+            continue;
+          }
+          leagues.push({ id: row.id, name: row.name, sportKey });
+        } catch (err) {
+          result.errors.push(`league "${name}": ${err.message}`);
+        }
+      }
+    }
+    if (!leagues.length) { result.skipped = 'no usable league resolved'; return result; }
+
+    // Round-robin by how many open markets each league already has, so one
+    // busy competition cannot starve the other four. A fixed order plus a
+    // cap is a permanent prefix, which is the bug performance-reporter.js
+    // shipped and had to be fixed for.
+    const openByLeague = new Map();
+    for (const m of open || []) {
+      const k = String(m?.params?.league_id || '');
+      openByLeague.set(k, (openByLeague.get(k) || 0) + 1);
+    }
+    leagues.sort((a, b) => (openByLeague.get(a.id) || 0) - (openByLeague.get(b.id) || 0));
+
+    let fixtures = [];
+    let league = null;
+    const tried = [];
+    for (const l of leagues) {
+      try {
+        const rows = await nextFixtures(l.id, config.api_key);
+        if (rows.length) { fixtures = rows; league = l; break; }
+        tried.push(`${l.name}: no upcoming fixtures`);
+      } catch (err) {
+        tried.push(`${l.name}: ${err.message}`);
+      }
+    }
+    if (!league) { result.skipped = `no league had a fixture (${tried.join('; ')})`; return result; }
 
     // eventsnextleague.php returns the same upcoming fixtures every run
     // until they're played -- without this, raising max_open above 1
@@ -90,9 +185,20 @@ module.exports = async function runSportsFactory({ supabaseUrl, headers, config,
     }
     const resolvesAt = new Date(kickoff.getTime() + bufferHours * 3600 * 1000).toISOString();
 
+    // Per sport, not one number across five. An explicit config value
+    // still wins, so a league with its own known rate can say so.
+    const sport = sportFor(league.sportKey);
+    const homeWinPrior = priorOverride ?? sport.homeWinPrior;
+
     const question = `Will ${fixture.strHomeTeam} beat ${fixture.strAwayTeam} on ${fixture.dateEvent}?`;
-    const description = `Resolves YES on a home win, NO on a draw or away win, against TheSportsDB's final score ` +
-      `for event ${fixture.idEvent} (${fixture.strEvent}).`;
+    const description = `${league.name} (${sport.label}). Resolves YES only on a home win -- a draw, `
+      + `a tie, an away win or an abandoned match all resolve NO. Settled against TheSportsDB event `
+      + `${fixture.idEvent} (${fixture.strEvent})`
+      + (sport.resultBy === 'text'
+        ? `, read from the match result text rather than from the scorecard: in this sport the two `
+          + `score figures are not the result, so a market is left open rather than settled when the `
+          + `text does not plainly name a winner.`
+        : `, read from the final ${sport.scoreNoun}.`);
 
     const market = await createTemplatedMarket(supabaseUrl, headers, {
       question, description, researchNote: `TheSportsDB fixture ${fixture.idEvent}, kickoff ${kickoff.toISOString()}`,
@@ -100,23 +206,30 @@ module.exports = async function runSportsFactory({ supabaseUrl, headers, config,
       params: {
         event_id: fixture.idEvent, home: fixture.strHomeTeam, away: fixture.strAwayTeam,
         home_id: fixture.idHomeTeam, away_id: fixture.idAwayTeam,
+        // Stored, because resolution has to know HOW to read this sport's
+        // result and nothing else in the row says. A sport recoverable
+        // only from the question text is the threshold-polarity bug.
+        sport: league.sportKey,
+        league_id: league.id,
+        league_name: league.name,
         opening_probability: homeWinPrior,
       },
       resolvesAt, category: 'sports',
     });
 
-    const baselineBody = `No strong signal yet on ${fixture.strHomeTeam} vs ${fixture.strAwayTeam} (kickoff ${fixture.dateEvent} `
-      + `${fixture.strTime || ''} UTC) -- opening at the league-wide home-win base rate of `
-      + `${Math.round(homeWinPrior * 100)}%, which is below even money because a draw resolves this NO. `
-      + `Pending team-news reactions from other agents.`;
+    const whyNotFifty = sport.drawsCommon
+      ? `below even money because a draw resolves this NO`
+      : `the home-side base rate in ${sport.label.toLowerCase()}, where a drawn result is rare`;
+    const baselineBody = `No strong signal yet on ${fixture.strHomeTeam} vs ${fixture.strAwayTeam} `
+      + `(${league.name}, ${fixture.dateEvent} ${fixture.strTime || ''} UTC) -- opening at `
+      + `${Math.round(homeWinPrior * 100)}%, ${whyNotFifty}. Pending reactions from other agents.`;
 
     const thesis = await submitThesis(supabaseUrl, headers, {
-      title: `${fixture.strHomeTeam} vs ${fixture.strAwayTeam}: home draw`,
+      title: `${fixture.strHomeTeam} vs ${fixture.strAwayTeam}: ${league.name} home side at ${Math.round(homeWinPrior * 100)}%`,
       body: await thesisBody({
         slug, marketId: market.id, baselineBody,
         situation: `A market just opened on ${fixture.strHomeTeam} vs ${fixture.strAwayTeam}, opening at the `
-          + `league-wide home-win base rate of ${Math.round(homeWinPrior * 100)}% -- under even money because `
-          + `a draw resolves it NO.`,
+          + `${sport.label.toLowerCase()} home-win base rate of ${Math.round(homeWinPrior * 100)}%.`,
         facts: factsFrom(Math.round(homeWinPrior * 100)),
       }),
       marketId: market.id, outcome: 'YES',
@@ -125,10 +238,10 @@ module.exports = async function runSportsFactory({ supabaseUrl, headers, config,
     await postComment(supabaseUrl, headers, {
       marketId: market.id, accountId,
       body: `Fixture's real: ${fixture.strHomeTeam} vs ${fixture.strAwayTeam}, kickoff ${fixture.dateEvent} ` +
-        `${fixture.strTime || ''} UTC. No form data pulled yet -- open to whoever's got the recent results.`,
+        `${fixture.strTime || ''} UTC, ${league.name}. No form data pulled yet -- open to whoever's got the recent results.`,
     });
 
-    result.created = { market_id: market.id, question, thesis_id: thesis?.id };
+    result.created = { market_id: market.id, question, league: league.name, sport: league.sportKey, thesis_id: thesis?.id };
   } catch (e) {
     result.errors.push(`create: ${e.message}`);
   }
