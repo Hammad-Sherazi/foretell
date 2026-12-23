@@ -45,6 +45,7 @@ SUITES=(
   wikipedia
   sports
   quake
+  arxiv
   sports-odds
   migration-ledger
   aviation-observer

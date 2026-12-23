@@ -171,6 +171,12 @@ console.log('\nSTRUCTURAL: every market-creating agent sets an opening price');
 // forgetting to price it is a decision someone has to make in this file
 // rather than an omission nobody sees.
 const PRODUCERS = [
+  // AI CAN be priced, and the question is the one AI question that is
+  // actually settleable: arXiv answers for any past interval, for
+  // decades, with no key. Poisson, for the same reason quake-factory uses
+  // it and wikipedia-factory refuses it -- the regime, not the units.
+  // See docs/scope-ai-coverage.md for what was deliberately not built.
+  'agents/arxiv-factory.js',
   // Earthquakes CAN be priced, and this is the one place on the board
   // where Poisson is genuinely the right model rather than a convenient
   // one: mainshock timing is close to independent and the counts are
