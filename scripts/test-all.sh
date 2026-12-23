@@ -41,6 +41,7 @@ SUITES=(
   attestation-lockstep
   weather
   faa
+  manifold
   sports-odds
   migration-ledger
   aviation-observer

@@ -171,6 +171,13 @@ console.log('\nSTRUCTURAL: every market-creating agent sets an opening price');
 // forgetting to price it is a decision someone has to make in this file
 // rather than an omission nobody sees.
 const PRODUCERS = [
+  // The crowd CAN be priced, and from the one input on this board that is
+  // not derived from anything we read: a Manifold market's own crowd
+  // probability. Unlike every other factory's opening price, this is not a
+  // model output at all -- it is thousands of people's money, published,
+  // and re-derivable by anyone from the trader count and volume stored in
+  // params beside it. See agents/manifold-scout.js.
+  'agents/manifold-scout.js',
   'agents/crypto-factory.js',
   'agents/finance-factory.js',
   'agents/news-factory.js',
