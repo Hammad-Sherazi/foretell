@@ -49,6 +49,7 @@ SUITES=(
   opportunities
   racing
   migration-doors
+  huggingface
   sports-odds
   migration-ledger
   aviation-observer
