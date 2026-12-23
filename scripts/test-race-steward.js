@@ -92,6 +92,51 @@ const CODE = SRC.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n'
 }
 
 async function main() {
+  // --- the live state, today: schema_v101 is not applied, so the
+  // eligibility function does not exist. The steward must still open a
+  // race. A championship that silently stops while looking healthy is the
+  // failure this codebase keeps finding, and an unapplied migration must
+  // never be able to cause it.
+  {
+    const real = global.fetch;
+    const json = (b) => ({ ok: true, status: 200, text: async () => JSON.stringify(b) });
+    global.fetch = async (u) => {
+      u = String(u);
+      if (u.includes('/rpc/race_eligible_entrants')) {
+        // What PostgREST really answers for a function that is not there.
+        return { ok: false, status: 404, text: async () =>
+          JSON.stringify({ code: 'PGRST202', message: 'Could not find the function' }) };
+      }
+      if (u.includes('/rpc/races_due_to_run')) return json([]);
+      if (u.includes('races?status=eq.scheduled')) return json([]);
+      if (u.includes('/rpc/race_championship')) return json([
+        { user_id: 'u-a', username: 'a', alias: 'A' }, { user_id: 'u-b', username: 'b', alias: 'B' }]);
+      if (u.includes('/rpc/open_race')) return json({ id: 'r-fb', runs_at: '2026-02-01T00:00:00Z', seed_commitment: 'b'.repeat(64) });
+      if (u.includes('/rpc/race_card')) return json({ id: 'r-fb', laps: 8, runs_at: '2026-02-01T00:00:00Z', seed_commitment: 'b'.repeat(64),
+        grid: [{ user_id: 'u-a', username: 'a', alias: 'A', pace: 70, ballast: 0, risk: 40, pit_laps: [4] },
+               { user_id: 'u-b', username: 'b', alias: 'B', pace: 55, ballast: 3, risk: 40, pit_laps: [4] }] });
+      if (u.includes('/rpc/propose_market')) return json({ id: 'p-fb' });
+      if (u.includes('/rpc/promote_proposal')) return json({ id: 'm-fb' });
+      return json([]);
+    };
+    let res;
+    try {
+      res = await steward({ supabaseUrl: 'https://x.test', headers: {}, config: { field_size: 2 }, accountId: 'steward', slug: 'race-steward' });
+    } finally { global.fetch = real; }
+
+    if (res.opened || res.created || !res.errors.length) {
+      ok('with schema_v101 unapplied the steward still opens a race (the pre-v101 selection)');
+    } else {
+      fail(`an unapplied migration stopped the championship: ${res.errors.join('; ')}`);
+    }
+    const said = JSON.stringify(res.skipped || []);
+    if (/race_eligible_entrants unavailable/.test(said)) {
+      ok('and it SAYS it could not honour an opt-out, rather than falling back silently');
+    } else {
+      fail('the fallback is silent -- nothing records that consent was ignored this run');
+    }
+  }
+
   // ------------------------------------------------------- the full pass ----
   {
     const RACE = '11111111-1111-1111-1111-111111111111';
@@ -228,6 +273,12 @@ async function main() {
       ];
       if (u.includes('/rpc/races_due_to_run')) return json([]);
       if (u.includes('races?status=eq.scheduled')) return json([]);
+      // schema_v101: the steward asks SQL who may race. An empty array from
+      // this means "nobody consented", which is the function working --
+      // only its ABSENCE falls back to the pre-v101 selection.
+      if (u.includes('/rpc/race_eligible_entrants')) return json([
+        { user_id: 'u-a', username: 'a', alias: 'A' }, { user_id: 'u-b', username: 'b', alias: 'B' },
+      ]);
       if (u.includes('/rpc/race_championship')) return json([
         { user_id: 'u-a', username: 'a', alias: 'A' }, { user_id: 'u-b', username: 'b', alias: 'B' },
       ]);

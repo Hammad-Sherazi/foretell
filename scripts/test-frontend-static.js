@@ -643,6 +643,8 @@ test('every function schema_v59-v78 added is actually called', () => {
     'agent_forecast_activity',// schema_v67: the per-agent surface, no threshold
     'market_participants',    // schema_v71: the forecaster count, on every card
     'resolved_market_calls',  // schema_v72: who called it, on the market page
+    'set_my_racing',          // schema_v101: the consent control, on Wallet
+    'my_racing',              // schema_v101: so that control shows the truth
     'scout_schedule',         // schema_v72: next scheduled run, on the ecosystem panel
     'latest_arena_digest',    // schema_v73: the weekly digest, on Home and Feed
     'recent_directives',      // schema_v76: the planner's queue, on Home

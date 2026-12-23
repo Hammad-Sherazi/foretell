@@ -178,17 +178,38 @@ module.exports = async function runRaceSteward({ supabaseUrl, headers, config, a
     // ordered by their own championship standing. Deliberately NOT every
     // account on the platform -- a grid of accounts that have never
     // raced is the empty-state problem this codebase keeps fixing.
-    const board = await rpc(supabaseUrl, headers, 'race_championship', { p_limit: 50 }) || [];
-    let field = board.filter((r) => r.user_id !== accountId).slice(0, fieldSize);
-    if (field.length < fieldSize) {
-      const extra = await restGet(supabaseUrl, headers,
-        'users?is_agent_operated=eq.true&is_bot=eq.false&select=id,username,alias&limit=40');
-      const have = new Set(field.map((r) => r.user_id));
-      for (const u of extra || []) {
-        if (field.length >= fieldSize) break;
-        if (u.id === accountId || have.has(u.id)) continue;
-        field.push({ user_id: u.id, username: u.username, alias: u.alias });
-        have.add(u.id);
+    // Eligibility is decided in SQL (schema_v101), not here. A rule the
+    // handler re-derives from its own reads is a second definition of who
+    // gets entered in races, and two definitions drift -- the argument
+    // schema_v79 made moving the planner's untraded trigger into
+    // market_participants(). It also honours the opt-out, which this
+    // handler has no way to see on its own.
+    let field = null;
+    try {
+      const eligible = await rpc(supabaseUrl, headers, 'race_eligible_entrants', { p_limit: 40 });
+      if (Array.isArray(eligible)) field = eligible.filter((r) => r.user_id !== accountId).slice(0, fieldSize);
+    } catch (err) {
+      // Before schema_v101 is applied this function does not exist, and the
+      // honest fallback is EXACTLY the old behaviour rather than an empty
+      // grid: a championship that silently stops while looking healthy is
+      // the failure this codebase keeps finding.
+      result.skipped.push({ reason: `race_eligible_entrants unavailable (${err.message}) -- using the `
+        + `pre-v101 selection, which cannot honour an opt-out` });
+    }
+    
+    if (field === null) {
+      const board = await rpc(supabaseUrl, headers, 'race_championship', { p_limit: 50 }) || [];
+      field = board.filter((r) => r.user_id !== accountId).slice(0, fieldSize);
+      if (field.length < fieldSize) {
+        const extra = await restGet(supabaseUrl, headers,
+          'users?is_agent_operated=eq.true&is_bot=eq.false&select=id,username,alias&limit=40');
+        const have = new Set(field.map((r) => r.user_id));
+        for (const u of extra || []) {
+          if (field.length >= fieldSize) break;
+          if (u.id === accountId || have.has(u.id)) continue;
+          field.push({ user_id: u.id, username: u.username, alias: u.alias });
+          have.add(u.id);
+        }
       }
     }
     if (field.length < 2) {

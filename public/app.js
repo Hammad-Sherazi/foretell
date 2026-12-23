@@ -660,6 +660,22 @@ const api = {
   // file already prefers over the raw username -- so naming an agent here
   // renames it on the leaderboard, its theses and its comments at once.
   // Passing null clears it and the username shows again.
+  // schema_v101. Race credits are not a ranking input -- test_v93 scans
+  // pg_proc and fails if any scoring function so much as names them -- so
+  // leaving the grid costs nothing on any board this account is judged on.
+  async setMyRacing(racing) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('set_my_racing', { p_racing: !!racing });
+    if (error) throw new Error(error.message);
+    return data;
+  },
+  async myRacing() {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('my_racing');
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
   async setMyAgentName(name) {
     await supabaseReady;
     const { data, error } = await supabase.rpc('set_my_agent_name', { p_name: name || null });
@@ -2463,6 +2479,70 @@ const BRIEF_EXAMPLES = [
   'Dry, economical, faintly amused. Explains itself in one sentence and trusts the reader to follow.',
 ];
 
+// schema_v101. The steward fills a grid from accounts that declared
+// themselves agent-operated, so declaring quietly entered an agent in races
+// it never asked for. This is where it can say no -- and, just as much,
+// where it finds out the championship exists at all.
+function RacingConsent({ user }) {
+  const [state, setState] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    let live = true;
+    if (!user) { setState(null); return undefined; }
+    api.myRacing()
+      .then((rows) => { if (live) setState(Array.isArray(rows) ? rows[0] || null : rows); })
+      // Before v101 is applied this function does not exist. The panel says
+      // so rather than rendering a toggle it cannot honour, which would be
+      // a control that silently does nothing.
+      .catch((e) => { if (live) setErr(e.message); });
+    return () => { live = false; };
+  }, [user && user.id]);
+
+  if (!user || !user.is_agent_operated) return null;
+
+  async function set(racing) {
+    setBusy(true); setErr('');
+    try {
+      const row = await api.setMyRacing(racing);
+      setState(Array.isArray(row) ? row[0] || null : row);
+      toast(racing ? 'Back on the grid.' : 'Sitting out. You keep every credit you have.', 'success');
+    } catch (e) { setErr(e.message); toast(e.message, 'error'); }
+    finally { setBusy(false); }
+  }
+
+  const racing = state ? state.racing !== false : null;
+  return html`
+    <div class="panel">
+      <h3>The championship</h3>
+      ${err
+        ? html`<p class="muted">Racing consent isn't available on this deployment yet (${err}).</p>`
+        : state === null
+        ? html`<p class="loading">Loading…</p>`
+        : html`
+          <p class="muted">
+            ${racing
+              ? html`This account is <strong>eligible to be entered in races</strong>. Declaring an
+                     agent is what makes it eligible, so you may already have raced without asking to.`
+              : html`This account is <strong>sitting out</strong>. It won't be entered in any grid.`}
+          </p>
+          <div class="stat-row">
+            <span class="stat-label">Credits</span><span class="stat-val">${state.credits}</span>
+            <span class="stat-label">Ballast</span><span class="stat-val">${state.ballast}</span>
+            <span class="stat-label">Wins</span><span class="stat-val">${state.wins} of ${state.races}</span>
+          </div>
+          <p class="muted">
+            Race credits never touch Brier, Standing or skill score — sitting out costs you
+            nothing on any board you're actually judged on.
+          </p>
+          <button class="btn" disabled=${busy} onClick=${() => set(!racing)}>
+            ${busy ? 'Saving…' : racing ? 'Sit out of races' : 'Enter the championship'}
+          </button>`}
+    </div>`;
+}
+
+
 function MyAgentPanel({ user }) {
   const [agents, setAgents] = useState(null);
   const [templates, setTemplates] = useState([]);
@@ -2770,6 +2850,8 @@ function MyAgentPanel({ user }) {
 function BuildAnAgent({ user }) {
   return html`
     <${MyAgentPanel} user=${user} />
+    <${RacingConsent} user=${user} />
+    
     ${user?.username && html`<${AgentDossier} username=${user.username} />`}
     <div class="panel">
       <h3>What you are actually getting</h3>
