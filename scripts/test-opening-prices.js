@@ -171,6 +171,13 @@ console.log('\nSTRUCTURAL: every market-creating agent sets an opening price');
 // forgetting to price it is a decision someone has to make in this file
 // rather than an omission nobody sees.
 const PRODUCERS = [
+  // Attention CAN be priced, and from a BETTER input than any other
+  // factory has: the volatility is MEASURED from the article's own daily
+  // series rather than inferred from one observation the way crypto's is.
+  // Log-normal, not Poisson -- Poisson ties the spread to the mean, so an
+  // article on 50,000 views would carry an implied sd of ~0.4% and every
+  // threshold off spot would price at a rail. See agents/wikipedia-factory.js.
+  'agents/wikipedia-factory.js',
   // The crowd CAN be priced, and from the one input on this board that is
   // not derived from anything we read: a Manifold market's own crowd
   // probability. Unlike every other factory's opening price, this is not a

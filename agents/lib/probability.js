@@ -116,7 +116,54 @@ function dailyVolatilityFrom24hChange(changePct, options = {}) {
 const VOL_BOUNDS = {
   CRYPTO: { min: MIN_DAILY_VOL, max: MAX_DAILY_VOL },
   EQUITY: { min: 0.005, max: 0.05 },
+  // Attention is far wilder than any asset: an article nobody is reading
+  // can triple because one newspaper linked it. The floor is high because a
+  // genuinely steady article still wobbles several percent a day, and the
+  // ceiling is generous because a real news spike is not an error.
+  ATTENTION: { min: 0.06, max: 0.60 },
 };
+
+// Daily volatility measured from a REAL SERIES, rather than inferred from
+// a single observation.
+//
+// dailyVolatilityFrom24hChange() above is a method-of-moments read on ONE
+// sample, and its own comment says so: one observation is not a volatility
+// estimate, which is why it is clamped so hard. Where a source publishes
+// history -- Wikimedia gives daily pageviews per article going back years --
+// the honest thing is to measure it.
+//
+// Log returns, because the quantity is strictly positive and multiplicative:
+// a jump from 1,000 to 2,000 views is the same event as 100,000 to 200,000,
+// and an additive sd would call the second a hundred times the first.
+//
+// Returns null, never a number, when the series is too short or degenerate.
+// A sample of two fits exactly and leaves no residual, which is the same
+// reason recalibrate_meter() refuses to fit on two points -- and a rate with
+// no error bar cannot honestly price anything.
+function dailyVolatilityFromSeries(values, options = {}) {
+  const bounds = options.bounds || VOL_BOUNDS.ATTENTION;
+  const minPoints = options.minPoints ?? 8;
+  if (!Array.isArray(values)) return null;
+
+  // A zero or a missing day is dropped rather than read as a real zero:
+  // log(0) is -Infinity and Number(null) is 0, the trap persona.js and
+  // reentry.js each shipped. A day Wikimedia has not published is not a
+  // day nobody read the article.
+  const clean = values.filter((v) => Number.isFinite(Number(v)) && Number(v) > 0).map(Number);
+  if (clean.length < minPoints) return null;
+
+  const rets = [];
+  for (let i = 1; i < clean.length; i += 1) rets.push(Math.log(clean[i] / clean[i - 1]));
+  if (rets.length < 2) return null;
+
+  const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
+  // Sample variance (n-1), not population: n would understate the spread
+  // on exactly the short series this is most likely to be handed.
+  const varr = rets.reduce((a, r) => a + (r - mean) ** 2, 0) / (rets.length - 1);
+  const sigma = Math.sqrt(varr);
+  if (!Number.isFinite(sigma) || sigma <= 0) return null;
+  return Math.min(bounds.max, Math.max(bounds.min, sigma));
+}
 
 function horizonSigma(dailyVol, horizonHours) {
   // Volatility scales with the square root of time.
@@ -255,7 +302,7 @@ function probabilityToCents(probability) {
 module.exports = {
   poissonAtLeast, poissonThresholdFor,
   normalCdf, normalQuantile,
-  dailyVolatilityFrom24hChange, horizonSigma, VOL_BOUNDS,
+  dailyVolatilityFrom24hChange, dailyVolatilityFromSeries, horizonSigma, VOL_BOUNDS,
   probabilityAbove, probabilityYes,
   thresholdForProbability, probabilityToCents,
 };

@@ -42,6 +42,7 @@ SUITES=(
   weather
   faa
   manifold
+  wikipedia
   sports-odds
   migration-ledger
   aviation-observer
