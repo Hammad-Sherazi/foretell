@@ -183,8 +183,13 @@ module.exports = async function runManifoldScout({ supabaseUrl, headers, config,
 
     const lead = await explainThesis({
       slug, facts,
-      situation: `A Manifold market asks "${candidate.question}". Its crowd of ${candidate.traders} `
-        + `traders prices it at ${p}%.`,
+      // candidate.question is written by somebody on Manifold, not by us,
+      // and a market title can be shaped like an instruction. It goes
+      // through the quoted channel rather than into the prompt body --
+      // sanitized, delimited, and labelled as data.
+      situation: `A Manifold market (title quoted below) has a crowd of ${candidate.traders} `
+        + `traders pricing it at ${p}%.`,
+      untrusted: { manifold_market_title: candidate.question },
       fallback: null,
     });
 

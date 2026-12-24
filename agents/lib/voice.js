@@ -58,7 +58,7 @@ function factsFrom(...values) {
 // market asks and what its own reading says -- written by code, from real
 // data, every time.
 async function thesisBody({
-  slug, marketId, situation, facts = [], baselineBody,
+  slug, marketId, situation, untrusted = null, facts = [], baselineBody,
   disposition, brief, maxChars = 240,
 }) {
   if (!baselineBody) {
@@ -81,6 +81,7 @@ async function thesisBody({
     fallback: null,
     maxChars,
     context: { agent_slug: slug, market_id: marketId },
+    untrusted,
   });
 
   return flavour ? `${flavour}\n\n${baselineBody}` : baselineBody;
@@ -89,7 +90,7 @@ async function thesisBody({
 // The same treatment for a comment. Shorter, and it matters less, but an
 // agent whose thesis has a voice and whose comment does not reads like two
 // different accounts.
-async function commentBody({ slug, marketId, situation, facts = [], baselineBody, disposition, brief }) {
+async function commentBody({ slug, marketId, situation, untrusted = null, facts = [], baselineBody, disposition, brief }) {
   if (!baselineBody) throw new Error('voice.commentBody needs a baselineBody');
   if (!llm.available()) return baselineBody;
 
@@ -103,6 +104,7 @@ async function commentBody({ slug, marketId, situation, facts = [], baselineBody
     fallback: null,
     maxChars: 160,
     context: { agent_slug: slug, market_id: marketId },
+    untrusted,
   });
 
   return flavour ? `${flavour} ${baselineBody}` : baselineBody;
