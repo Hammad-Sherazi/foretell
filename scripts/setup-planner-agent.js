@@ -164,7 +164,7 @@ async function main() {
 
   console.log(`  done: account ${accountId}, handler ${HANDLER}, enabled = false`);
   console.log(
-    '\nThe row is disabled, as every new agent here is. The orchestrator only\n' +
+    '\nA NEW row ships disabled; an existing one keeps the state shown above.\nThe orchestrator only\n' +
     'reads rows where enabled = true, so there is no way to trial-run a\n' +
     'disabled agent -- enabling it IS the trial. What makes that safe here is\n' +
     'that you choose when the run happens, and that this account cannot trade:\n\n' +

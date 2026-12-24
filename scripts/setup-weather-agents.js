@@ -141,7 +141,7 @@ async function main() {
   for (const agent of AGENTS) await provision(agent);
 
   console.log(
-    '\nBoth rows are disabled, as every new agent here is. The orchestrator\n' +
+    '\nNEW rows ship disabled; existing ones keep the state shown above.\nThe orchestrator\n' +
     'only reads rows where enabled = true, so there is no way to trial-run a\n' +
     'disabled agent -- enabling it IS the trial. What makes that safe is\n' +
     'choosing when the run happens:\n\n' +

@@ -151,7 +151,47 @@ check('the registry insert is keyed on the registry row, not the account', () =>
   assert.deepStrictEqual(bad, [], `\n        ${bad.join('\n        ')}`);
 });
 
-if (attempted < 4) {
+check('no setup script asserts a row is disabled without knowing', () => {
+  // These closing notes print unconditionally, after a run that may have
+  // found an EXISTING row in any state. setup-market-maker printed
+  // "Disabled, as every new agent here ships" directly under its own
+  // line reading "enabled = true" -- twice, to a real operator, in one
+  // session. An instruction that contradicts its own output two lines up
+  // is worse than no instruction.
+  const dir = path.join(ROOT, 'scripts');
+  const bad = [];
+  let scanned = 0;
+  for (const f of fs.readdirSync(dir).filter((x) => /^setup-.*\.js$/.test(x))) {
+    const src = fs.readFileSync(path.join(dir, f), 'utf8');
+    if (!src.includes('agent_registry')) continue;
+    scanned += 1;
+    // A flat claim about the row's state. "A NEW row ships disabled" is
+    // fine -- it is a statement about new rows, true either way.
+    // No ^ anchor. The first version used /^Disabled,/m and did NOT fire
+    // when the exact production sentence was restored -- because in the
+    // source it sits after a `\n` INSIDE a JS string literal, so there is
+    // no real line break in front of it. A pattern that cannot match the
+    // text as it is actually written is the vacuous pass this repo keeps
+    // finding.
+    for (const m of src.matchAll(/(This row is disabled|The row is disabled|Both rows are disabled|Disabled, as every new agent)[^\\']*/gi)) {
+      bad.push(`${f}: "${m[0].trim().slice(0, 70)}"`);
+    }
+  }
+  assert.ok(scanned >= 8, `only ${scanned} setup scripts scanned -- the scan is reading nothing`);
+  // Controls, both ways: it must see the sentence as the source really
+  // writes it, and must NOT fire on the replacement.
+  const asWritten = "    '\\nDisabled, as every new agent here ships. The orchestrator reads only\\n' +";
+  assert.ok(/(Disabled, as every new agent)/i.test(asWritten),
+    'the matcher cannot see the sentence in the form the source writes it');
+  assert.ok(!/(This row is disabled|The row is disabled|Both rows are disabled|Disabled, as every new agent)/i
+    .test('A NEW row ships disabled; an existing one keeps the state shown above.'),
+    'the matcher fires on the corrected wording, so it can never pass');
+  assert.deepStrictEqual(bad, [],
+    `a closing note states the row is disabled, but the row may already exist and be enabled:\n        `
+    + bad.join('\n        '));
+});
+
+if (attempted < 5) {
   console.log(`  FAIL  only ${attempted} checks attempted`);
   process.exitCode = 1;
 }

@@ -213,7 +213,7 @@ async function main() {
 
 main().then(() => {
   console.log(
-    '\nBoth rows are disabled, as every new agent here is. The orchestrator only\n' +
+    '\nNEW rows ship disabled; existing ones keep the state shown above.\nThe orchestrator only\n' +
     'reads enabled = true, so there is no way to trial-run a disabled agent --\n' +
     'enabling it IS the trial, and what makes that safe is choosing when.\n\n' +
     'schema_v93, v94 and v95 must be applied first, in that order, or the\n' +

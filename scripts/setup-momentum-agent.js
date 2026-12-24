@@ -173,7 +173,7 @@ async function main() {
 
 main().then(() => {
   console.log(
-    '\nThis row is disabled, as every new agent here is. The orchestrator only\n' +
+    '\nA NEW row ships disabled; an existing one keeps the state shown above.\nThe orchestrator only\n' +
     'reads enabled = true, so there is no way to trial-run a disabled agent --\n' +
     'enabling it IS the trial, and what makes that safe is choosing when:\n\n' +
     "  1. update public.agent_registry set enabled = true\n" +

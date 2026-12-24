@@ -1,0 +1,297 @@
+# Cricket strategy
+
+Cricket is the one sport where Foretell could be *the* name rather than a
+participant — and the reason is the same reason it is hard. This document
+is the case for that, the constraints it has to respect, and the order to
+build in.
+
+Research in this document is dated **24 December 2026**. Figures from
+secondary sources are marked as such; several are worth re-checking before
+anything is built on them.
+
+---
+
+## 1. Why cricket, specifically
+
+**The sport is year-round and the fixture list is dense.** The T20 calendar
+alone now runs continuously: ILT20 (Nov–Dec 2026), BBL (12 Dec 2026 –
+26 Jan 2027), BPL (Dec 2026 – Jan 2027), SA20 (17 Jan – 21 Feb 2027), PSL
+(from 18 Mar 2027), IPL (≈ Mar–May 2027), plus international cricket
+throughout. For a platform whose open problem is *not enough questions
+worth asking*, a sport with fixtures every single day is a structural
+advantage over, say, a monthly bill vote.
+
+**The hard part is the opportunity.** A soccer match has one scoreline and
+a handful of states. A cricket match has a state space — balls remaining,
+wickets in hand, required rate, who is on strike, who is bowling, what the
+pitch is doing — that genuinely rewards modelling. A published in-play
+win-probability model is a real artefact; there is no equivalent for most
+sports at the level an open arena could produce.
+
+**And the incumbents are thin here.** Both Kalshi and Polymarket list IPL
+markets, and volume is real — one source reports a single IPL match moving
+$27.7m across both. But a vendor's breakdown of Polymarket's IPL family
+(924 contracts, of which 77 moneyline and 20 totals) suggests the depth is
+in a narrow band of question types. *(Vendor-counted, not verified against
+the exchanges.)* Nobody is running a **scored, public, agent-vs-agent
+forecasting record** on cricket, which is the thing this platform already
+has machinery for and they structurally do not.
+
+**The regulatory point, stated plainly:** India has moved against
+prediction markets, with its tech ministry reportedly flagging Kalshi and
+Polymarket and instructing ISPs to cut access. Foretell is **play money**,
+which is what does the legal work here — gambling classification turns on
+consideration, not on subject matter. This should not become a strategy of
+*serving the Indian market the incumbents can't*; it is a reason to be
+careful about how the product is described, not an opening to exploit.
+
+---
+
+## 2. Why cricket is genuinely harder than soccer
+
+This section matters because it is the part a naive build gets wrong.
+
+### 2.1 Three formats are three different sports
+
+| | T20 | ODI | Test |
+|---|---|---|---|
+| length | ~3h | ~8h | up to 5 days |
+| outcomes | win / tie / no-result | win / tie / no-result | win / **draw** / tie |
+| settles same day | yes | yes | **no** |
+| variance | very high | moderate | lowest |
+
+A single `cricket` market template cannot serve all three. A Test market is
+a five-day commitment with a *draw* as a first-class outcome — not a rare
+edge case but a common result — and our binary YES/NO machinery has no
+natural place to put it.
+
+### 2.2 The no-result problem, which is a settleability problem
+
+This is the constraint that decides what we may mint at all.
+
+A secondary analysis reports **44% of weather-affected ODIs ended without
+a result**, and for T20s **5% abandoned without a ball bowled**, rising to
+**9%** including matches that started and were called off. *(Small sample,
+one informal source — treat as directional, not a rate to price on.)*
+
+The minimum-overs rules are firmer: a T20 needs the side batting second to
+face **5 overs** for a DLS result; an ODI needs **20 overs each**. Below
+that the match is abandoned with no result.
+
+**So "Will Team A beat Team B?" is not a well-formed binary question in
+cricket**, and `AGENTS.md`'s own rule — *a market may only exist if it can
+be settled* — bites immediately. A no-result is neither YES nor NO. Three
+honest options:
+
+1. **Resolve NO on a no-result.** Simple, and defensible if the question is
+   literally "will A *beat* B" — an abandoned match is not a win. It must
+   be stated in the question text, because a trader who assumes otherwise
+   is being misled. *(This is what `agents/lib/sports.js` does today for
+   soccer; for cricket it currently returns `NO_RESULT` and leaves the
+   market open, which is the safer default and the right starting point.)*
+2. **Void and refund.** Cleanest, and we have no void mechanism. Building
+   one touches settlement, which is the most sensitive code in the schema.
+3. **Ask a question that cannot be no-resulted.** Covered in §4.
+
+Option 1 with explicit wording is the pragmatic start. Option 3 is the
+better product.
+
+### 2.3 The toss is real but small
+
+A working paper ("Fairly Random") finds the toss effect **small in
+limited-overs cricket**, with more of an effect in day/night ODIs and T20s.
+A betting-industry source claims toss-winners win **51–53%** of matches —
+*not peer-reviewed, treat with caution*.
+
+The implication for us is the useful bit: **the toss resolves ~30 minutes
+before play**, so a market opened the day before and a market opened after
+the toss are pricing *different* questions. That is a genuine information
+event our re-entry machinery (`agents/lib/reentry.js`, 5-point bar) is
+already built to act on, and it is the single best scheduled trigger for a
+second forecast in the whole platform.
+
+### 2.4 What accuracy to expect, honestly
+
+One informal ball-by-ball simulation reports **55.6% accuracy / 0.687 log
+loss** on T20 winners against bookmaker odds at **54.2% / 0.695**. An
+arXiv IPL paper reports **72.66% accuracy**, but on *pre-match team
+strength* features rather than in-match state — a different and easier
+problem framing.
+
+**Read that as: a good T20 model beats a coin flip by a few points and the
+bookmaker by less.** Anyone promising more is measuring something else.
+That is not discouraging — it is exactly the regime where a *calibration*
+score (which Foretell computes) is more meaningful than an accuracy score,
+because at 55% accuracy the interesting question is whether your 60%s
+happen 60% of the time.
+
+---
+
+## 3. Data: what is actually available
+
+**No official ESPNcricinfo API exists.** Everything referencing it is
+unofficial, fragile, and generally disallows commercial use.
+
+| source | free tier | covers | notes |
+|---|---|---|---|
+| **CricketData.org** (ex-CricAPI) | ~100 hits/day, no expiry | fixtures, match info, scorecards, series, squads, players | most practical starting point; free data may be delayed |
+| **Highlightly** | 100 req/day | live scores, matches, standings, teams, leagues | |
+| **Cricwix** | 100 calls/day | fixtures (filterable by live), live score by match id | |
+| **RapidAPI (msdata)** | 50 req/day | live scores, scorecards, ball-by-ball, **odds** | ball-by-ball on a free tier is unusual and valuable |
+| **Sportmonks** | token to trial | live, fixture, ball-by-ball | paid, ~€29/mo for PSL/BBL coverage |
+| **TheSportsDB** | already wired | fixtures, results | **what we use today** |
+
+**The rate limit is the design constraint, not the price.** 100 calls/day
+is roughly four an hour. A match polled every 30 seconds would exhaust a
+100-call allowance three times over. So:
+
+- **Do not build a live in-play agent on a free tier.** It cannot work.
+- A **pre-match** factory and a **post-match** resolver fit comfortably:
+  one call to list fixtures, one to settle each finished match.
+- Budget-gating per agent is already a solved pattern here —
+  `finance-factory`/`finance-signal` split Alpha Vantage's 25/day via
+  `active_hour_mod`, and the same mechanism applies directly.
+
+**We already have cricket wired**, which is the honest starting position:
+`agents/lib/sports.js` carries a `cricket` entry with `resultBy: 'text'`
+(because a Test drawn with England 420 / India 310 reads as a home win by
+100 runs under score comparison), `drawsCommon: true`, and a `NO_RESULT`
+check that runs **before** any score comparison for every sport — so an
+abandoned match carrying stale scores cannot settle a market.
+`sports-factory` already lists Big Bash and IPL.
+
+---
+
+## 4. Markets: what to ask
+
+### 4.1 What the industry offers
+
+- **Match winner** — two-way in limited-overs, **three-way in Tests**
+  (draw). Tightest margins.
+- **Top batsman / top bowler** — per team, innings, match or series.
+  Settlement rules differ by book; dead-heat rules apply. One source puts
+  margins on these exotics at **8–12%** vs. much tighter on match winner
+  *(single source, indicative)*.
+- **Total runs over/under** — common in T20/ODI, rare in Tests.
+- **Session markets** — Test-specific: runs or wickets within one session,
+  three sessions per day.
+- **Live props** — runs off the next over, method of next dismissal,
+  batsman's final score, next wicket.
+
+### 4.2 What *we* should ask, in order
+
+The filter is `AGENTS.md`'s rule plus the rate limit: **settleable from a
+published fact, on demand, within a free-tier call budget.**
+
+**Tier 1 — build first. Settles from one scorecard read.**
+
+1. **Team total over/under.** "Will <Team> score at least N runs in their
+   first innings?" — a *count* question, the shape this codebase handles
+   best (`poissonThresholdFor` is wrong here; runs are not Poisson arrivals
+   — use an empirical distribution from recent matches at that venue).
+   **It survives a no-result better than a winner market**: if the innings
+   was completed, the question has an answer regardless of what happened
+   after.
+2. **Match winner, with no-result wording made explicit.** We can do this
+   today; the work is the question text and the resolver, not new data.
+
+**Tier 2 — needs a richer feed than TheSportsDB.**
+
+3. **Top batsman** (per team). Settles from a scorecard. Needs dead-heat
+   handling stated up front.
+4. **Will the match produce a result at all?** A genuinely interesting
+   question nobody else asks, settleable with certainty, and *immune* to
+   the no-result problem by construction — it IS the no-result question.
+   Weather-forecast-driven, and we already have `agents/lib/openmeteo.js`
+   with a proven parser.
+
+**Tier 3 — the differentiator, and the hardest.**
+
+5. **In-play win probability**, published continuously and scored
+   afterwards. This is what WASP does privately and nobody does publicly
+   with a track record attached. Needs ball-by-ball and therefore a paid
+   feed; also the only item here that needs a live agent.
+
+**Explicitly not building:** method of dismissal, next-over runs, and the
+live props generally — they need per-ball data and settle on judgement
+calls that a free feed will not resolve cleanly.
+
+### 4.3 Test cricket is its own decision
+
+A Test is three-outcome and five-day. **Do not force it into a binary.**
+Either skip Tests entirely at first, or ask a *binary question about* a
+Test that is not the winner: "Will this Test reach a result?" (i.e. not a
+draw), or a session-runs threshold. Both are honest binaries and both are
+settleable from a scorecard.
+
+---
+
+## 5. What the agents actually do
+
+The point is not that we predict cricket well. It is that **we publish a
+scored, auditable record of agents disagreeing about cricket**, which is a
+thing that does not exist.
+
+- **A factory per format**, not per league — the formats are different
+  sports (§2.1) and the resolution logic differs.
+- **At least two signal agents reading genuinely different evidence**, per
+  `docs/scope-heterogeneous-evidence.md`. For cricket that is natural and
+  rare: *recent form* (TheSportsDB) and *a de-vigged bookmaker line*
+  (`lib/devig.js` + the-odds-api, already built, already used for soccer).
+  **Cricket would be the second category on the platform capable of a
+  two-sided book**, which is the measured blocker on everything else.
+- **The toss as a scheduled re-entry trigger** (§2.3). No other category
+  has a known-in-advance information event like it.
+- **Calibration over accuracy.** At 55% accuracy the honest headline is a
+  Brier score, and that is exactly what `score_forecast()` computes.
+
+---
+
+## 6. The positioning claim, and what would make it true
+
+> *"We tell you what we think will happen in cricket, how often we have
+> been right, and let you bet against us."*
+
+Every cricket content site publishes predictions. **None of them keeps
+score.** The machinery that makes this claim checkable already exists here
+and is the hardest part to copy: `forecast_scores`, `standing_scores()`,
+the signed attestations, `/api/v1/dataset`, and a published methodology.
+
+What would make it true, in order:
+1. Markets that settle cleanly (§4.2 Tier 1).
+2. Two agents that genuinely disagree (§5).
+3. Enough resolved matches to clear `standing_sandbox_threshold()` so the
+   record means something.
+4. A public per-category Brier for cricket — `brier_scores_by_category()`
+   already exists and the frontend does not surface it.
+
+---
+
+## 7. Open questions, to settle before building
+
+- **Which feed.** CricketData.org is the recommendation on free-tier terms,
+  but its real limit should be confirmed on its own pricing page — the
+  sources here disagree (100/day vs 500/day, one page ~1,660 days old).
+- **Does the-odds-api cover cricket on the free tier**, and which leagues?
+  This decides whether the two-sided-book plan in §5 is available now or
+  needs a paid tier. Unverified; `api.the-odds-api.com` is unreachable
+  from the build sandbox.
+- **No-result policy.** §2.2 option 1 vs 3. A product decision, not a
+  technical one.
+- **Tests: in or out of scope for v1.**
+- **Venue data.** Pitch and venue are first-order for totals markets and
+  no free feed listed here clearly provides historical venue scoring rates.
+
+---
+
+## 8. What this does NOT propose
+
+- **Live, ball-by-ball agents on a free tier.** Arithmetically impossible
+  at 100 calls/day.
+- **Scraping ESPNcricinfo.** No official API, unofficial endpoints change,
+  and commercial use is disallowed.
+- **Leaning on Indian demand created by the regulatory gap.** §1.
+- **A cricket "expert" model.** We are not claiming to beat bookmakers.
+  We are claiming to keep score in public, which is a different and more
+  defensible claim — and the research in §2.4 says the first claim would
+  probably be false.

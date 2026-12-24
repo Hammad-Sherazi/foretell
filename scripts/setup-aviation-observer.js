@@ -157,7 +157,7 @@ async function main() {
 
   console.log(`  done: account ${accountId}, handler ${HANDLER}, enabled = false`);
   console.log(
-    '\nThe row is disabled, as every new agent here is. Note that the\n' +
+    '\nA NEW row ships disabled; an existing one keeps the state shown above.\nNote that the\n' +
     'orchestrator only reads rows where enabled = true, so there is no way\n' +
     'to trial-run a disabled agent -- enabling it IS the trial. What makes\n' +
     'that safe here is that you choose when the run happens, and that this\n' +
