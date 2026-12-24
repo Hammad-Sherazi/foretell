@@ -454,6 +454,77 @@ the gate working.
 
 ---
 
+## 3e. The second provider, and what it is honestly for
+
+CricketData.org (api.cricapi.com) is now wired in, as a **settlement
+cross-check** and deliberately not as a feed. The distinction is the whole
+design, so it is worth being exact about.
+
+**Why it cannot be the signal's source.** The free plan is 100
+requests/day. `cricket-signal` builds a concession record from ~20
+historical fixtures per market across up to 4 markets -- **~80 calls in
+one hourly run**. That does not fit, and pretending it does would produce
+an agent that works for one run a day and reports a quota error for the
+other twenty-three.
+
+**What does fit is one call per resolution**: a handful a day, on the one
+operation where a wrong answer moves real balances and writes a permanent
+`forecast_scores` row. This codebase's worst bug was a resolver settling
+backwards for weeks, and what would have caught it is exactly this -- a
+second, independent read of the number being settled on.
+
+### Three states, and the third one is the design
+
+| state | what happens |
+|---|---|
+| `agree` | both providers read the same total; it settles, and the published evidence says it was confirmed |
+| `disagree` | **refuses to settle**, leaving the market open for a human |
+| `unavailable` | settles on Sportmonks alone |
+
+`unavailable` covers an outage, a spent daily quota, and a match the
+second provider could not identify unambiguously. **Treating it as a
+disagreement would let one provider's outage freeze every cricket market
+on the board** -- a cross-check that takes the platform down when it is
+absent is worse than no cross-check. A test asserts every failure path in
+`crossCheckTotal()` returns `unavailable` and nothing else.
+
+A disagreement refuses because the asymmetry is real: a market left open
+can still be settled once somebody has looked, and a wrong payout cannot
+be taken back.
+
+### Two things it was easy to get wrong
+
+**Identifying the match.** The two providers share no ids, so a
+cross-check has to find the match before it can compare a number -- and a
+*wrong* match compared confidently is worse than no cross-check at all.
+Both sides and the date must match, and two candidates returns null
+rather than a coin flip. The derby problem is as real here as in
+football: "Sydney Sixers" and "Sydney Thunder" share a token and play
+each other, and substring, token-overlap and longest-common-prefix
+matchers all pick either one happily.
+
+**A genuine nought.** `Number(null)` is 0 and 0 is finite, and a side
+really can be bowled out for nought -- so a blank, a missing key and an
+unreadable value all return null while a real 0 returns 0. Read the wrong
+way, a nought would either manufacture a disagreement against a correct
+primary, or be swallowed as "no data" while the evidence claimed
+confirmation.
+
+### What it does NOT do
+
+**It does not make cricket a two-sided category.** Both the factory's read
+and `cricket-signal`'s still come from Sportmonks, and
+`scripts/test-handler-lanes.js` is right to keep reporting cricket as one
+source. This closes a settlement risk, which is a different thing, and
+letting a cross-check be mistaken for independence would be the more
+expensive error of the two.
+
+**It is optional.** With no `CRICKETDATA_API_TOKEN`, every resolution
+records `cross_check: 'unavailable'` and settles exactly as it did before
+this existed -- a supported state, not a degradation.
+
+---
+
 ## 4. Markets: what to ask
 
 ### 4.1 What the industry offers

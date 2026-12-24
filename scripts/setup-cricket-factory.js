@@ -15,7 +15,8 @@
 
 const crypto = require('node:crypto');
 
-const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SPORTMONKS_API_TOKEN } = process.env;
+const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SPORTMONKS_API_TOKEN,
+        CRICKETDATA_API_TOKEN } = process.env;
 if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
   console.error('set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY');
   process.exit(1);
@@ -24,6 +25,15 @@ if (!SPORTMONKS_API_TOKEN) {
   console.error('set SPORTMONKS_API_TOKEN -- the free plan at sportmonks.com covers BBL, T20I');
   console.error('and CSA T20 Challenge, and the token goes into agent_registry.config.');
   process.exit(1);
+}
+
+if (!CRICKETDATA_API_TOKEN) {
+  console.warn('  NOTE: no CRICKETDATA_API_TOKEN -- every resolution will settle on');
+  console.warn('  Sportmonks alone and record cross_check: "unavailable". That is the');
+  console.warn('  pre-existing behaviour, not a fault. A free key at cricketdata.org');
+  console.warn('  (100 requests/day) adds an independent read of the number each market');
+  console.warn('  settles on, and a disagreement then leaves the market open for a human');
+  console.warn('  instead of paying out on a number one provider has wrong.\n');
 }
 
 const USERNAME = 'cricket-factory-agent';
@@ -93,6 +103,12 @@ async function api(path, init) {
         credential_password: PASSWORD, enabled: false,
         config: {
           sportmonks_api_key: SPORTMONKS_API_TOKEN,
+          // OPTIONAL second provider, used only as a settlement
+          // cross-check. Absent, every resolution reads
+          // cross_check: 'unavailable' and settles on Sportmonks alone --
+          // which is exactly what happened before this existed, so
+          // omitting it is a supported state rather than a degradation.
+          ...(CRICKETDATA_API_TOKEN ? { cricketdata_api_key: CRICKETDATA_API_TOKEN } : {}),
           max_open: 4, order_qty: 6,
           sample_size: 20, min_sample: 8,
           min_lead_hours: 2, max_lead_hours: 72,
@@ -131,6 +147,21 @@ async function api(path, init) {
       history_fixture_ids starts empty, so the first run has no sample and
       correctly refuses to mint. Fill it from the fixtures the first run
       reports, then the second run prices properly.
+
+  THE SETTLEMENT CROSS-CHECK, if CRICKETDATA_API_TOKEN is set:
+  each resolution reads the first-innings total from a SECOND provider and
+  compares. Three outcomes, and the third is the one that matters --
+    agree       -> settles, and says so in the published evidence
+    disagree    -> REFUSES, leaving the market open for a human
+    unavailable -> settles on Sportmonks alone (an outage, a spent daily
+                   quota, or a match it could not identify unambiguously)
+  Treating "unavailable" as a disagreement would let one provider's outage
+  freeze every cricket market, so it deliberately does not.
+
+  It does NOT make cricket a two-sided category. Both the factory's read
+  and cricket-signal's still come from Sportmonks, and
+  scripts/test-handler-lanes.js is right not to count it. This closes a
+  settlement risk, which is a different thing.
 
   WHY THIS MARKET AND NOT "WILL TEAM A BEAT TEAM B":
   a reported 5-9% of T20s end with NO RESULT, and a no-result is neither

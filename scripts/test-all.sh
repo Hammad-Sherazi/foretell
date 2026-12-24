@@ -53,6 +53,7 @@ SUITES=(
   source-gate
   setup-scripts
   cricket
+  cricketdata
   sports-odds
   migration-ledger
   aviation-observer

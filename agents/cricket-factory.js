@@ -32,6 +32,7 @@ const {
   upcomingFixtures, fixtureWithScores, firstInningsTotal, producedAResult,
 } = require('./lib/cricket');
 const { probabilityToCents } = require('./lib/probability');
+const cricketdata = require('./lib/cricketdata');
 const {
   createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling,
   proposeResolution, submitThesis, placeOrder, postComment, orderQty,
@@ -139,6 +140,42 @@ async function recentTotals({ apiKey, teamId, fixtureIds }) {
   return out;
 }
 
+// The cross-check, pulled out so it is testable without a network. The
+// side selection in cricket-signal taught this the hard way: a rule that
+// lives inside a fetch loop is a rule nothing can score, and the
+// falsification for it failed silently.
+//
+// Every failure path returns `unavailable`, never `disagree`. That
+// distinction is the whole design -- see the call site.
+let _matchListCache = null;
+async function crossCheckTotal(cfg, p, total) {
+  if (!cfg.cricketdata_api_key) {
+    return { state: 'unavailable', reason: 'no second provider configured' };
+  }
+  try {
+    if (!_matchListCache) {
+      const { matches } = await cricketdata.matches({ apiKey: cfg.cricketdata_api_key });
+      _matchListCache = matches;
+    }
+    const id = cricketdata.matchIdFor(_matchListCache, {
+      date: String(p.starting_at || '').slice(0, 10),
+      teamNames: [p.team_name, p.opponent_name].filter(Boolean),
+    });
+    if (!id) {
+      return {
+        state: 'unavailable',
+        reason: 'the second provider could not identify this match unambiguously',
+      };
+    }
+    const { raw } = await cricketdata.matchScorecard({
+      apiKey: cfg.cricketdata_api_key, matchId: id,
+    });
+    return cricketdata.crossCheck(total, cricketdata.firstInningsTotalFrom(raw, p.team_name));
+  } catch (err) {
+    return { state: 'unavailable', reason: `second provider: ${err.message}` };
+  }
+}
+
 module.exports = async function runCricketFactory({ supabaseUrl, headers, config, slug }) {
   const cfg = { ...DEFAULTS, ...(config || {}) };
   const result = { resolved: [], created: null, skipped: null, errors: [] };
@@ -181,6 +218,29 @@ module.exports = async function runCricketFactory({ supabaseUrl, headers, config
         throw new Error(`${why} -- leaving this open rather than settling on an absence`);
       }
 
+      // SECOND PROVIDER, on the one operation where a wrong answer moves
+      // real balances and writes a permanent forecast_scores row. This
+      // codebase's worst bug was a resolver settling backwards for weeks,
+      // and what would have caught it is a second, independent read of
+      // the number being settled on.
+      //
+      // Affordable ONLY here: CricketData's free plan is 100
+      // requests/day, so one call per resolution is a handful where
+      // serving cricket-signal's concession record would be ~80 in a
+      // single hourly run.
+      //
+      // Best-effort BY DESIGN, and the shape of that is the decision. A
+      // cross-check that takes the board down when the second provider is
+      // absent is worse than no cross-check -- so an outage, a spent
+      // quota, and a match it cannot identify all read `unavailable` and
+      // settle on the primary. Only a real DISAGREEMENT refuses.
+      const cross = await crossCheckTotal(cfg, p, total);
+      if (cross.state === 'disagree') {
+        // Recoverable: a market left open can still be settled by a human
+        // once somebody has looked. A wrong payout cannot be.
+        throw new Error(cross.reason);
+      }
+
       // Strict, and stated both ways. "At least N" is >=, and being off
       // by one here pays the wrong side silently.
       const outcome = total >= Number(p.threshold) ? 'YES' : 'NO';
@@ -188,10 +248,19 @@ module.exports = async function runCricketFactory({ supabaseUrl, headers, config
         source: 'sportmonks', fixture_id: p.fixture_id, team: p.team_name,
         threshold: Number(p.threshold), actual_total: total,
         match_produced_a_result: producedAResult(fx),
+        // Published, so a reader can see whether this number was confirmed
+        // by a second provider or settled on one source alone. A
+        // cross-check nobody can see is an assertion.
+        cross_check: cross.state,
+        cross_check_note: cross.state === 'agree'
+          ? `confirmed independently by cricketdata.org (${cross.secondary})`
+          : cross.reason,
         verify: `GET /fixtures/${p.fixture_id}?include=runs and read the FIRST innings `
           + `score for team ${p.team_id}`,
       });
-      result.resolved.push({ market_id: row.market_id, total, outcome });
+      result.resolved.push({
+        market_id: row.market_id, total, outcome, cross_check: cross.state,
+      });
     } catch (err) {
       result.errors.push(`resolve ${row?.market_id}: ${err.message}`);
     }
@@ -345,5 +414,6 @@ module.exports = async function runCricketFactory({ supabaseUrl, headers, config
 };
 
 module.exports.marketFor = marketFor;
+module.exports.crossCheckTotal = crossCheckTotal;
 module.exports.TEMPLATE = TEMPLATE;
 module.exports.CATEGORY = CATEGORY;
