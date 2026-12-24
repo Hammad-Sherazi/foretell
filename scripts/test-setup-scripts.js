@@ -121,7 +121,37 @@ check('every setup script still writes the password, which IS a column', () => {
     `these insert an agent with no password, so it can never sign in: ${missing.join(', ')}`);
 });
 
-if (attempted < 3) {
+check('the registry insert is keyed on the registry row, not the account', () => {
+  // A first run that creates the account and then fails -- which the
+  // credential_email bug did, five times -- leaves an account with NO
+  // registry row. If the insert is guarded by "did I just create the
+  // account", the re-run skips it forever and reports success. That is
+  // worse than the original failure, because it looks fine.
+  //
+  // Found by an operator running it twice and getting "registry row left
+  // alone" on an agent that had no row at all.
+  const dir = path.join(ROOT, 'scripts');
+  const bad = [];
+  let scanned = 0;
+  for (const f of fs.readdirSync(dir).filter((x) => /^setup-.*\.js$/.test(x))) {
+    const src = fs.readFileSync(path.join(dir, f), 'utf8');
+    const at = src.indexOf("'/rest/v1/agent_registry'");
+    if (at < 0) continue;              // reads it but never inserts
+    scanned += 1;
+    // The guard immediately above the insert. An account-shaped
+    // condition there is the bug; a registry-shaped one is the fix.
+    const before = src.slice(Math.max(0, at - 900), at);
+    const guard = [...before.matchAll(/if\s*\(([^)]{0,80})\)\s*\{/g)].pop();
+    if (!guard) { bad.push(`${f}: no guard found before the insert`); continue; }
+    if (/created/.test(guard[1]) && !/agent_registry|existingRow|existingRegistry|row/i.test(guard[1])) {
+      bad.push(`${f}: guarded by "${guard[1].trim()}" -- an account that exists without a row never gets one`);
+    }
+  }
+  assert.ok(scanned >= 4, `only ${scanned} scripts insert into agent_registry -- the scan is reading nothing`);
+  assert.deepStrictEqual(bad, [], `\n        ${bad.join('\n        ')}`);
+});
+
+if (attempted < 4) {
   console.log(`  FAIL  only ${attempted} checks attempted`);
   process.exitCode = 1;
 }

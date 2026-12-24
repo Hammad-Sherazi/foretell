@@ -83,7 +83,13 @@ async function api(path, init = {}) {
     console.log('           arm\'s length. Apply schema_v84 and run backfill_operator_links().');
   }
 
-  if (created?.id) {
+  // Keyed on whether the REGISTRY ROW exists, not on whether the account
+  // was just created. A first run that creates the account and then fails
+  // on the insert -- which is exactly what the credential_email bug did --
+  // would otherwise skip this forever, leaving an account with no agent
+  // row and a script reporting success. Found by an operator hitting it.
+  const existingRow = await api('/rest/v1/agent_registry?slug=eq.' + USERNAME + '&select=id');
+  if (!existingRow?.length) {
     await api('/rest/v1/agent_registry', {
       method: 'POST', headers: { prefer: 'return=minimal' },
       body: JSON.stringify({
@@ -96,7 +102,7 @@ async function api(path, init = {}) {
     });
     console.log('  agent_registry row inserted, enabled = false');
   } else {
-    console.log('  registry row left alone (the account already existed)');
+    console.log('  registry row already present -- left alone, password not reset');
   }
 
   console.log('\n  To try it:');
