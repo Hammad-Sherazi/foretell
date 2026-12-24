@@ -331,6 +331,34 @@ const TMI_EVENTS = normalizeEvents(RAW_TMI);
       'a failed programme write must be reported, not swallowed');
   });
 
+  // --- the freeze -----------------------------------------------------
+  await test('only a programme IN EFFECT freezes a market', () => {
+    // schema_v86's finding: this feed carries programmes that have been
+    // FILED and have not started -- a GDP created at 11:35 to begin at
+    // 17:00. Freezing trading five hours before anything happens is a
+    // halt dressed as a guard, and a guard that fires on correct
+    // behaviour is the one failure a guard cannot survive.
+    const src = require('fs').readFileSync(`${__dirname}/../agents/aviation-observer.js`, 'utf8');
+    const i2 = src.indexOf('lock_market');
+    assert.ok(i2 > 0, 'the observer never freezes anything -- lock_market has no caller');
+    const before = src.slice(Math.max(0, i2 - 2000), i2).replace(/^\s*\/\/.*$/gm, '');
+    assert.ok(/programs\.filter\(\(pg\) => pg\.in_effect\)/.test(before),
+      'the freeze is not filtered to programmes in effect');
+  });
+
+  await test('a failed freeze never costs the run its observations', () => {
+    // The feed keeps no history, so an observation lost to a lock error
+    // is lost for good. A missed guard is recoverable; a missed hour is
+    // not, and that asymmetry decides which one may throw.
+    const src = require('fs').readFileSync(`${__dirname}/../agents/aviation-observer.js`, 'utf8');
+    const i2 = src.indexOf('lock_market');
+    const around = src.slice(i2, i2 + 900);
+    assert.ok(/\.catch\(\(\) => \{\}\)/.test(around), 'a failed lock is not swallowed');
+    assert.ok(/catch \{|catch \(/.test(around),
+      'the lock loop is not wrapped, so one bad market ends the run');
+  });
+
+
   global.fetch = realFetch;
   log(`\n${passed} passed${process.exitCode ? ', SOME FAILED' : ', all green'}\n`);
 })();

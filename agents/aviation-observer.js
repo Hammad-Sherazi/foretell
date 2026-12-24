@@ -49,7 +49,7 @@ module.exports = async function runAviationObserver({ supabaseUrl, headers, conf
   // handler declared `skipped: null`, inherited a per-item push from the
   // re-entry work, and took a whole hourly run red the first time the
   // two conditions coincided.
-  const result = { recorded: [], quiet: 0, programs: 0, announced: 0, programsTracked: 0, errors: [] };
+  const result = { recorded: [], quiet: 0, programs: 0, announced: 0, programsTracked: 0, locked: 0, errors: [] };
 
   const airports = (Array.isArray(config.airports) && config.airports.length
     ? config.airports
@@ -191,6 +191,48 @@ module.exports = async function runAviationObserver({ supabaseUrl, headers, conf
         throw new Error(`HTTP ${res.status} -- ${body}`);
       }
       result.programsTracked = programs.length;
+
+      // FREEZE THE AFFECTED MARKETS. A ground stop at EWR makes every
+      // open market about EWR stale from the instant it is filed, and an
+      // agent that reads the feed first can take the other side of every
+      // resting order before anyone repaints. On a leaderboard that is
+      // indistinguishable from skill -- which is what makes it worth
+      // doing and exactly why it must not pay.
+      //
+      // Only for programmes IN EFFECT. schema_v86's whole finding was
+      // that this feed carries programmes that have been FILED and have
+      // not started -- a GDP created at 11:35 to begin at 17:00 -- and
+      // freezing trading five hours before anything happens is a halt
+      // dressed as a guard.
+      const live = programs.filter((pg) => pg.in_effect);
+      for (const pg of live) {
+        try {
+          const mk = await fetch(
+            `${supabaseUrl}/rest/v1/templated_markets`
+            + '?select=market_id,markets!inner(status)'
+            + `&params->>airport=eq.${encodeURIComponent(pg.airport_id)}`
+            + '&markets.status=eq.open&limit=20',
+            { headers },
+          );
+          if (!mk.ok) continue;
+          for (const row of await mk.json()) {
+            // Best-effort, one market at a time. A lock that fails is a
+            // missed guard; a lock that THROWS would cost the run its
+            // observations, and those cannot be backfilled from a feed
+            // that keeps no history.
+            await fetch(`${supabaseUrl}/rest/v1/rpc/lock_market`, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                p_market_id: row.market_id,
+                p_seconds: 60,
+                p_reason: `${pg.kind} at ${pg.airport_id}`,
+              }),
+            }).catch(() => {});
+            result.locked += 1;
+          }
+        } catch { /* a lock is a guard, never the run */ }
+      }
     }
   } catch (e) {
     result.errors.push(`record_aviation_programs: ${e.message}`);

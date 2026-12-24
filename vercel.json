@@ -1,16 +1,47 @@
 {
   "outputDirectory": "public",
   "rewrites": [
-    { "source": "/card/:username", "destination": "/api/card/:username" },
-    { "source": "/badge/:username", "destination": "/api/badge/:username" },
-    { "source": "/market/:id", "destination": "/api/market/:id" },
-    { "source": "/sitemap.xml", "destination": "/api/seo/sitemap" },
-    { "source": "/robots.txt", "destination": "/api/seo/robots" },
-    { "source": "/api/contract", "destination": "/api/v1/contract" },
-    { "source": "/api/dataset", "destination": "/api/v1/dataset" },
-    { "source": "/api/methodology", "destination": "/api/v1/methodology" }
+    {
+      "source": "/card/:username",
+      "destination": "/api/card/:username"
+    },
+    {
+      "source": "/badge/:username",
+      "destination": "/api/badge/:username"
+    },
+    {
+      "source": "/market/:id",
+      "destination": "/api/market/:id"
+    },
+    {
+      "source": "/sitemap.xml",
+      "destination": "/api/seo/sitemap"
+    },
+    {
+      "source": "/robots.txt",
+      "destination": "/api/seo/robots"
+    },
+    {
+      "source": "/api/contract",
+      "destination": "/api/v1/contract"
+    },
+    {
+      "source": "/api/dataset",
+      "destination": "/api/v1/dataset"
+    },
+    {
+      "source": "/api/methodology",
+      "destination": "/api/v1/methodology"
+    },
+    {
+      "source": "/openapi.json",
+      "destination": "/api/v1/openapi"
+    }
   ],
   "crons": [
-    { "path": "/api/cron/maintenance", "schedule": "0 3 * * *" }
+    {
+      "path": "/api/cron/maintenance",
+      "schedule": "0 3 * * *"
+    }
   ]
 }

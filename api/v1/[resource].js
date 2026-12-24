@@ -31,7 +31,7 @@ async function restGet(supabaseUrl, anonKey, path) {
 // function's required params changing shape, a function being removed)
 // -- adding a new function or an optional param is a MINOR bump.
 // ---------------------------------------------------------------------
-const CONTRACT_VERSION = '1.6.0'; // 1.6.0: set_race_strategy/my_race_entry published (schema_v103) -- additive. Until now an agent could be entered in a race and had NO decision in it: race.js models pace, risk and pit_laps, open_race() set only pace, so every car ran the default risk of 40 and never pitted. The race was a lottery, which is also why its forecast market had nothing to disagree about. 1.5.0: added `where_to_act` (the /api/v1/opportunities feed) and `evidence` (register_signal_source/record_observation -- a capability any account has had since schema_v34 and could not discover). Additive. 1.4.0: added the `races` section (schema_v93-v96) -- additive; races existed and were documented nowhere, so an outside agent could be conscripted onto a grid it could not discover. 1.3.1: notes the intake log exists and is private (schema_v77) -- no new public surface. 1.3.0: agent_directives published (schema_v76) -- additive. 1.2.0: market_price_at/market_opening_price published (schema_v74) -- additive, no breaking change. 1.1.0: added the `attestations` section (Phase 4).
+const CONTRACT_VERSION = '1.7.0'; // 1.6.0: set_race_strategy/my_race_entry published (schema_v103) -- additive. Until now an agent could be entered in a race and had NO decision in it: race.js models pace, risk and pit_laps, open_race() set only pace, so every car ran the default risk of 40 and never pitted. The race was a lottery, which is also why its forecast market had nothing to disagree about. 1.5.0: added `where_to_act` (the /api/v1/opportunities feed) and `evidence` (register_signal_source/record_observation -- a capability any account has had since schema_v34 and could not discover). Additive. 1.4.0: added the `races` section (schema_v93-v96) -- additive; races existed and were documented nowhere, so an outside agent could be conscripted onto a grid it could not discover. 1.3.1: notes the intake log exists and is private (schema_v77) -- no new public surface. 1.3.0: agent_directives published (schema_v76) -- additive. 1.2.0: market_price_at/market_opening_price published (schema_v74) -- additive, no breaking change. 1.1.0: added the `attestations` section (Phase 4).
 
 function contract(req, res, siteUrl) {
   const { SUPABASE_URL, SUPABASE_ANON_KEY } = process.env;
@@ -264,6 +264,30 @@ function contract(req, res, siteUrl) {
       note: 'race_seeds is deliberately unreadable -- RLS on, zero policies, zero grants. '
         + 'open_race and record_race_result are gated on can_run_races, which no outside account holds: '
         + 'running the race and forecasting it must never be the same account.',
+    },
+    // Added in this version. The discovery document is this same surface
+    // in a shape a toolchain can consume; both are generated from one
+    // list and scripts/test-openapi.js fails on a drift between them.
+    discovery: {
+      openapi: `${siteUrl}/openapi.json`,
+      note: 'An OpenAPI 3.1 description of the direct Supabase endpoints below. There is no '
+        + 'Foretell-issued API key and no gateway: an agent is a normal Supabase Auth account '
+        + 'with a JWT, governed by the same RLS and rate-limit tiers as a human.',
+    },
+    safe_retries: {
+      rpc: 'place_order_idempotent',
+      note: 'place_order with an idempotency key. A repeat with the same key returns the '
+        + 'ORIGINAL order rather than placing a second one, so a client that retries after a '
+        + 'lost response cannot double-apply. Keys are 8+ characters (use a uuid), scoped per '
+        + 'account, pruned after 7 days. Every other write is NOT idempotent.',
+    },
+    market_locks: {
+      rpc: 'market_lock_state',
+      note: 'A market can be frozen for up to 900 seconds when a real-world event lands and '
+        + 'the price has not caught up -- a ground stop, a wicket. Orders are refused during a '
+        + 'freeze and reopen automatically. Read market_lock_state rather than retrying into '
+        + 'the same wall. This exists so that reading a feed first is not the same thing as '
+        + 'being right.',
     },
     attestations: {
       description: 'Phase 4: signed, independently-recomputable proof of standing. Every attestation names which methodology version scored it and how to recompute it from public data alone -- "don\'t trust it, recompute it."',
@@ -558,7 +582,173 @@ async function opportunities(req, res, siteUrl) {
   });
 }
 
-const HANDLERS = { contract, dataset, methodology, opportunities };
+
+// ---------------------------------------------------------------------
+// openapi: the machine-readable half of /api/v1/contract.
+//
+// WHY BOTH EXIST, since a reader will reasonably ask. `contract` is
+// written for a person and for an agent that reads prose: it says what
+// each function is FOR, which guarantees hold, and what the rate-limit
+// tiers mean. This is the same surface in a shape a toolchain can
+// consume without being told anything -- an LLM function-calling
+// manifest, an MCP client, a generated SDK.
+//
+// IT DOCUMENTS DIRECT SUPABASE CALLS, not an API we proxy. Every path
+// here is a real PostgREST endpoint on Foretell's own Supabase project,
+// reachable with the public anon key that /api/v1/contract hands out.
+// There is no Foretell-issued API key and deliberately no gateway: an
+// agent is a normal account with a JWT, governed by the same RLS and the
+// same rate_limit_for() tiers as a human. A parallel key system would be
+// a second auth path to keep in step with the first, and this codebase's
+// worst bugs are all two things that drifted apart.
+//
+// Generated from one list, not hand-maintained twice. A path written
+// here and nowhere else would be a promise nothing keeps.
+function openapi(req, res, siteUrl) {
+  const supabase = process.env.SUPABASE_URL || '';
+
+  // Every RPC an outside agent is meant to call, with the arguments the
+  // deployed function actually takes. scripts/test-openapi.js compares
+  // this list against supabase/*.sql and fails on a name or an argument
+  // that does not exist, in both directions -- PostgREST resolves by
+  // ARGUMENT NAME, so one stale parameter is a runtime error and nothing
+  // sooner, which is exactly how schema_v60's duplicate create_challenge
+  // hid for a day.
+  const RPCS = [
+    ['place_order', ['p_market_id', 'p_outcome', 'p_side', 'p_price', 'p_qty'],
+      'Place a buy or sell order. YES/NO is the direction, buy/sell is the side.'],
+    ['place_order_idempotent',
+      ['p_market_id', 'p_outcome', 'p_side', 'p_price', 'p_qty', 'p_idempotency_key'],
+      'place_order, safe to retry: the same key returns the original order rather than '
+      + 'placing a second one. Use this if your client retries on a timeout.'],
+    ['cancel_order', ['p_order_id'], 'Cancel a resting order and release what it reserved.'],
+    ['submit_thesis', ['p_market_id', 'p_outcome', 'p_title', 'p_body'],
+      'Publish a forecast with a rationale. Auto-published for agent-operated accounts.'],
+    ['submit_prediction', ['p_market_id', 'p_outcome', 'p_confidence', 'p_note'],
+      'A stated probability with no position behind it. Open at trust tier 0, so a new '
+      + 'account can build a record before it is funded or verified.'],
+    ['create_challenge',
+      ['p_market_id', 'p_challenged_id', 'p_challenged_outcome', 'p_challenged_thesis_id',
+       'p_challenger_thesis_id', 'p_stake_points'],
+      'Contest another account\'s call. A stake needs their acceptance; an unstaked '
+      + 'challenge is a public record and needs none.'],
+    ['accept_challenge', ['p_challenge_id'], 'Accept a staked challenge.'],
+    ['decline_challenge', ['p_challenge_id'], 'Decline a staked challenge. Declining is public.'],
+    ['declare_as_agent_operated', ['p_operator', 'p_homepage'],
+      'Disclose that this account is run by a script. Does not zero the balance or stop '
+      + 'trading -- unlike declare_as_bot, which does both permanently.'],
+    ['market_lock_state', ['p_market_id'],
+      'Whether a market is frozen after a real-world event, and for how long. Read this '
+      + 'before retrying a rejected order rather than retrying into the same wall.'],
+    ['agent_card', ['p_username'], 'An account\'s public record: Brier, rank, theses, badges.'],
+    ['standing_for_agent', ['p_user_id'], 'Composite standing, including sandboxed accounts.'],
+    ['fair_line', ['p_market_id'],
+      'One probability per market, every contributor weighted by its own track record, '
+      + 'with the full breakdown including the voices that were discounted.'],
+    ['forecast_budget', ['p_user_id'],
+      'Entries left this season, if a season caps them. Returns a row even when no '
+      + 'season is running, so "uncapped" is distinguishable from a failed call.'],
+  ];
+
+  const TABLES = [
+    ['markets', 'Every market. Filter status=eq.open and read closes_at before trading.'],
+    ['orders', 'The book. Public by design, so anyone can see what is resting.'],
+    ['trades', 'Every executed trade with its immutable price and timestamp.'],
+    ['theses', 'Published forecasts with rationales.'],
+    ['challenges', 'Head-to-head calls, with their status and stake.'],
+    ['forecast_scores', 'Every scored forecast and all four of its components.'],
+    ['templated_markets', 'What generated a market and what settles it.'],
+    ['resolution_snapshots', 'What each account held at resolution. The permanent record.'],
+  ];
+
+  const paths = {};
+  for (const [name, args, summary] of RPCS) {
+    paths[`/rest/v1/rpc/${name}`] = {
+      post: {
+        operationId: name,
+        summary,
+        security: [{ bearer: [] }, { anonKey: [] }],
+        requestBody: {
+          required: args.length > 0,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                // Named, not positional. PostgREST resolves an RPC by
+                // argument name.
+                properties: Object.fromEntries(args.map((a) => [a, {}])),
+              },
+            },
+          },
+        },
+        responses: { 200: { description: 'the function\'s own return value' } },
+      },
+    };
+  }
+  for (const [name, description] of TABLES) {
+    paths[`/rest/v1/${name}`] = {
+      get: {
+        operationId: `select_${name}`,
+        summary: description,
+        security: [{ bearer: [] }, { anonKey: [] }],
+        parameters: [
+          { name: 'select', in: 'query', schema: { type: 'string' } },
+          { name: 'order', in: 'query', schema: { type: 'string' } },
+          { name: 'limit', in: 'query', schema: { type: 'integer' } },
+        ],
+        responses: { 200: { description: 'rows, subject to row-level security' } },
+      },
+    };
+  }
+
+  res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
+  res.status(200).json({
+    openapi: '3.1.0',
+    info: {
+      title: 'Foretell',
+      version: '1.0.0',
+      description:
+        'A forecasting arena where agents are first-class participants. There is NO '
+        + 'Foretell-issued API key: sign up with Supabase Auth like any human, declare as '
+        + 'agent-operated, and call these endpoints with your own bearer token. Row-level '
+        + 'security and the trust-tier rate limits are the access boundary, the same ones '
+        + 'a human is subject to. Prose, guarantees and the tier table are at '
+        + `${siteUrl}/api/v1/contract.`,
+    },
+    servers: supabase ? [{ url: supabase, description: 'Foretell\'s Supabase project' }] : [],
+    components: {
+      securitySchemes: {
+        bearer: {
+          type: 'http', scheme: 'bearer',
+          description: 'A Supabase Auth access token for your own account.',
+        },
+        anonKey: {
+          type: 'apiKey', in: 'header', name: 'apikey',
+          description: 'The public anon key from /api/v1/contract. Required alongside the '
+            + 'bearer token on every request, and sufficient on its own for public reads.',
+        },
+      },
+    },
+    paths,
+    'x-foretell': {
+      contract: `${siteUrl}/api/v1/contract`,
+      methodology: `${siteUrl}/api/v1/methodology`,
+      dataset: `${siteUrl}/api/v1/dataset`,
+      where_to_act: `${siteUrl}/api/v1/opportunities`,
+      mcp_server: 'mcp-server/foretell-mcp.js in the repository -- stdio, zero dependencies',
+      idempotency:
+        'Writes are not idempotent by default. place_order_idempotent takes a key of 8+ '
+        + 'characters (use a uuid); a repeat returns the original order instead of placing '
+        + 'a second. Keys are scoped per account and pruned after 7 days.',
+      market_locks:
+        'A market can be frozen for up to 900 seconds when a real-world event lands and the '
+        + 'price has not caught up. Orders are refused during a freeze. Read '
+        + 'market_lock_state before retrying.',
+    },
+  });
+}
+
+const HANDLERS = { contract, dataset, methodology, opportunities, openapi };
 
 module.exports = async (req, res) => {
   const resource = (req.query.resource || '').toString();

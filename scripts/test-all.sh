@@ -54,6 +54,7 @@ SUITES=(
   setup-scripts
   cricket
   cricketdata
+  openapi
   sports-odds
   migration-ledger
   aviation-observer
