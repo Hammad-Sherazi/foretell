@@ -134,7 +134,22 @@ function namesTeam(text, team) {
   return words.every((w) => new RegExp(`\\b${w}`).test(t));
 }
 
-const NO_RESULT = /\b(no result|abandoned|cancell?ed|postponed|washed out)\b/i;
+// Every phrase that means "this match produced no result", checked BEFORE
+// any score is read -- an abandoned match can carry a complete-looking
+// card, and reading that as a result settles a market on a game that did
+// not finish.
+//
+// `abandon\w*` rather than `\babandoned\b`: the inflections differ by
+// feed ("abandoned", "abandonment", "match abandoned"), and a trailing
+// word boundary on the stem would miss all but one. The mirror of the
+// `balance`/`balanced` trap -- there the boundary was needed, here it is
+// too strict.
+//
+// "called off" was MISSING and is a real phrasing: a match called off
+// would have been read as having a result. Found while writing the
+// cricket client, which needs the identical rule -- so this is now the
+// ONE definition, exported, rather than a second copy that can drift.
+const NO_RESULT = /\b(?:no result|abandon\w*|cancell?ed|postponed|washed out|called off|rain stopped play and|match void)\b/i;
 const DRAWN = /\b(draw|drawn|tie|tied)\b/i;
 
 // The one function every caller goes through.
@@ -192,4 +207,5 @@ function homeWinOutcome(sportKey, event) {
   return w === 'HOME' ? 'YES' : 'NO';
 }
 
-module.exports = { SPORTS, sportFor, sportKeyFromSportsdb, decideWinner, homeWinOutcome, namesTeam, norm };
+module.exports = {
+  NO_RESULT, SPORTS, sportFor, sportKeyFromSportsdb, decideWinner, homeWinOutcome, namesTeam, norm };

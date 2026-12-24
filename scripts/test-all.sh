@@ -52,6 +52,7 @@ SUITES=(
   huggingface
   source-gate
   setup-scripts
+  cricket
   sports-odds
   migration-ledger
   aviation-observer

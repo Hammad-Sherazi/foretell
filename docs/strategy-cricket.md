@@ -162,6 +162,82 @@ abandoned match carrying stale scores cannot settle a market.
 
 ---
 
+## 3a. CORRECTION, 24 Dec 2026 — the feed answer changed
+
+The operator's own research corrects §3 on the point that most affects
+what gets built. Recorded as a correction rather than edited away, because
+§3's recommendation was wrong and the reasoning behind it is worth keeping
+visible.
+
+**Sportmonks has a FOREVER-FREE tier.** §3 called it "paid, ~€29/mo",
+which is true of the tier that covers PSL. The free plan covers three
+leagues — **Big Bash League, T20 Internationals, and CSA T20 Challenge** —
+and includes **fixtures, live scores, scorecards, lineups and ball-by-ball
+event endpoints**.
+
+That changes the recommendation. CricketData.org's 100/day with a few
+minutes of delay was the best option available under §3's (wrong) reading.
+Sportmonks-free is better on the thing that matters: **it carries
+scorecards and ball-by-ball on a tier that never expires**, which is what
+team totals and top-batsman markets settle from.
+
+**And the BBL is live right now** — 12 Dec 2026 to 26 Jan 2027 — so the
+free tier covers a daily fixture list from today, not from some future
+season. That is the single strongest argument for building against it
+first.
+
+### The Odds API budget is tighter than §4 assumed
+
+**500 credits per month**, where **1 credit = 1 market in 1 region**. That
+is ~16 credits a day. Cricket is split across several sport keys
+(`cricket_big_bash`, `cricket_ipl`, `cricket_test_match`,
+`cricket_odi`, `cricket_international_t20`), and each is its own request,
+so a sweep of three leagues costs **3 credits** and the month allows about
+**5 sweeps a day**.
+
+That is workable and it is not generous. It means:
+
+- **One region, one market (`h2h`).** Adding a second region doubles the
+  spend for no new information.
+- **Hour-gated, exactly as `finance-factory`/`finance-signal` split Alpha
+  Vantage's 25/day via `active_hour_mod`.** The pattern already exists.
+- **Pre-match only.** 30-second update granularity is fine for that and
+  irrelevant at this budget anyway.
+
+### EntitySport's sandbox is the piece I did not know existed
+
+A free developer sandbox that **simulates live matches** — pre-recorded
+match ids, ball-by-ball commentary, refreshing on a timestamp parameter.
+
+That is genuinely valuable and it is not a data source. It is a way to
+**test the settlement engine against a match that plays out on demand**,
+rather than waiting for a real fixture to finish and discovering the
+resolver is wrong after it has paid out. Given that this codebase's worst
+bug was a resolver settling backwards for weeks, a replayable match is
+worth more than another feed.
+
+### Revised recommendation
+
+| | |
+|---|---|
+| **primary feed** | **Sportmonks free** — BBL + T20I + CSA T20, with scorecards |
+| **odds / second opinion** | **The Odds API**, 1 region, `h2h` only, hour-gated |
+| **settlement testing** | **EntitySport sandbox**, before trusting any resolver live |
+| **cross-check / backup** | CricketData.org, 100/day |
+| **not used** | API-Cricket (14-day trial only — a feed that expires mid-season is worse than one we never had) |
+
+**What this unlocks that §4 placed in Tier 2:** top batsman and
+result-or-not move into reach immediately, because scorecards are on the
+free tier. The tiering in §4 was gated on a feed assumption that was
+wrong, so read it as a dependency order rather than an ambition order.
+
+**Still out of reach, and still for arithmetic rather than caution:** a
+live in-play agent. Ball-by-ball exists on the free tier, but an agent
+re-pricing through a three-hour match is a different product with
+different failure modes, and nothing else on this platform runs live.
+
+---
+
 ## 4. Markets: what to ask
 
 ### 4.1 What the industry offers
