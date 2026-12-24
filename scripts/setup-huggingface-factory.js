@@ -77,8 +77,7 @@ async function call(path, init) {
   // 3. The registry row, disabled.
   const row = await call(`/rest/v1/agent_registry?slug=eq.${USERNAME}&select=id`);
   const body = {
-    slug: USERNAME, account_id: userId, handler: 'huggingface-factory',
-    credential_email: EMAIL, credential_password: PASSWORD,
+    slug: USERNAME, account_id: userId, handler: 'huggingface-factory', credential_password: PASSWORD,
     enabled: false,
     config: { max_open: 3, window_hours: 72, lookback_hours: 336, order_qty: 6 },
   };

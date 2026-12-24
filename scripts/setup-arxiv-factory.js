@@ -87,8 +87,7 @@ async function api(path, init = {}) {
     await api('/rest/v1/agent_registry', {
       method: 'POST', headers: { prefer: 'return=minimal' },
       body: JSON.stringify({
-        slug: USERNAME, account_id: userId, handler: 'arxiv-factory',
-        credential_email: EMAIL, credential_password: password,
+        slug: USERNAME, account_id: userId, handler: 'arxiv-factory', credential_password: password,
         enabled: false,
         config: { max_open: 3, order_qty: 6, window_hours: 168, lookback_days: 180,
                  terms: ['language model', 'diffusion model', 'reinforcement learning',

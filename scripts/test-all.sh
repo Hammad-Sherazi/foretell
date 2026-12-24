@@ -51,6 +51,7 @@ SUITES=(
   migration-doors
   huggingface
   source-gate
+  setup-scripts
   sports-odds
   migration-ledger
   aviation-observer

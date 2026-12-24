@@ -90,8 +90,7 @@ async function api(path, init = {}) {
     await api('/rest/v1/agent_registry', {
       method: 'POST', headers: { prefer: 'return=minimal' },
       body: JSON.stringify({
-        slug: USERNAME, account_id: userId, handler: 'quake-factory',
-        credential_email: EMAIL, credential_password: password,
+        slug: USERNAME, account_id: userId, handler: 'quake-factory', credential_password: password,
         enabled: false,
         config: { max_open: 3, order_qty: 6, window_hours: 72, min_magnitude: 4.5, lookback_days: 365 },
       }),
