@@ -37,6 +37,14 @@ const BASELINE = 100;
 // Named individually with the reason, never matched by a pattern -- the
 // same treatment test_v58_function_grants.sql gives mark_verified().
 const DELIBERATELY_DOORLESS = {
+  // Read by other SQL in this schema -- schema_v67's stall flag and
+  // schema_v70's opportunity reach both call it -- and by
+  // scripts/test-handler-lanes.js, which compares it against agents/*.js.
+  // Never by app.js or a handler, so the scan is right that it has no
+  // door in the sense it measures. It is a lookup table for the database
+  // to read, not a feature for anyone to open.
+  signal_handler_categories: 'a lookup other SQL functions read; schema_v67 and v70 call it',
+
   backfill_operator_links:
     'a one-time backfill, called by its own migration and by its test',
   backfill_call_consensus:

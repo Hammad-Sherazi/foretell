@@ -243,7 +243,112 @@ const fx = (over) => ({
       'the resolver hardcodes a NO somewhere -- a no-result must never settle');
   });
 
-  if (attempted < 18) {
+  // --- the second read: the bowling end --------------------------------
+  await check('the signal prices the same market from the opponent, not the batting side', () => {
+    // This is the whole reason cricket-signal exists separately. The
+    // factory reads the batting side's own totals and ignores who is
+    // bowling; this reads what sides have actually scored against that
+    // attack. A strong batting side facing the best attack is exactly
+    // where the two diverge, and match_mint needs a YES bid and a NO bid
+    // summing to 100 -- agreement never supplies one.
+    const s = require('../agents/cricket-signal');
+    const cfg = { min_sample: 6, min_gap_pts: 6 };
+    const conceded = [120, 135, 142, 118, 155, 129, 147, 133];
+    const read = s.concessionRead(conceded, 150, cfg);
+    assert.strictEqual(read.cleared, 1, 'one of eight innings cleared 150');
+    assert.strictEqual(read.probability, 0.125);
+    assert.strictEqual(read.median, 135);
+
+    // A market the factory opened near even money, against an attack
+    // that record says is tight, is a real disagreement.
+    const d = s.decide(55, read, cfg);
+    assert.strictEqual(d.act, true);
+    assert.strictEqual(d.outcome, 'NO');
+    assert.ok(/1 of 8/.test(d.reason), 'the reason does not cite the record it rests on');
+  });
+
+  await check('a gap under the bar is refused, and says what the gap was', () => {
+    // The flag-that-fires-on-correct-behaviour rule: an agent that agrees
+    // with the price has nothing to add, and the skip has to be legible
+    // or a reader cannot tell it from a broken agent.
+    const s = require('../agents/cricket-signal');
+    const cfg = { min_sample: 6, min_gap_pts: 6 };
+    const read = s.concessionRead([120, 135, 142, 118, 155, 129, 147, 133], 150, cfg);
+    const d = s.decide(14, read, cfg);   // market 14, read 12.5 -> 1.5pt
+    assert.strictEqual(d.act, false);
+    assert.match(d.reason, /1\.5pt gap/);
+    assert.match(d.reason, /under the 6pt bar/);
+  });
+
+  await check('an unreadable innings is dropped, never counted as a duck', () => {
+    const s = require('../agents/cricket-signal');
+    const cfg = { min_sample: 4, min_gap_pts: 6 };
+    const dirty = s.concessionRead([150, null, 160, undefined, 170, '', 180], 165, cfg);
+    const clean = s.concessionRead([150, 160, 170, 180], 165, cfg);
+    assert.strictEqual(dirty.sampleSize, 4, 'a null was counted as an innings');
+    assert.strictEqual(dirty.probability, clean.probability,
+      'nulls moved the probability, so they were read as real scores');
+  });
+
+  await check('too thin a record refuses to call at all', () => {
+    // Two innings against an attack is not a record, and a confident
+    // read off it is worse than no read.
+    const s = require('../agents/cricket-signal');
+    const cfg = { min_sample: 6, min_gap_pts: 6 };
+    const read = s.concessionRead([140, 150], 145, cfg);
+    assert.match(read.skip, /too thin/);
+    assert.strictEqual(s.decide(50, read, cfg).act, false,
+      'it acted on a record it had just called too thin');
+  });
+
+  await check('the signal creates no markets and holds no way to', () => {
+    // It reacts to what the factory opened. A capability nothing needs
+    // is a capability nobody audits (schema_v53).
+    const src = require('fs').readFileSync(`${__dirname}/../agents/cricket-signal.js`, 'utf8');
+    for (const forbidden of ['createTemplatedMarket', 'proposeResolution', 'propose_market']) {
+      assert.ok(!src.includes(forbidden),
+        `cricket-signal reaches for ${forbidden} -- it is a signal agent, not a factory`);
+    }
+  });
+
+  await check('the signal publishes a reason on a re-entry', () => {
+    // reentry.js allows a second order on a 5-point move and REQUIRES the
+    // reason be published -- a second order with no stated reason is what
+    // the absolute gate was protecting the board from.
+    const src = require('fs').readFileSync(`${__dirname}/../agents/cricket-signal.js`, 'utf8');
+    assert.ok(/reentryCheck/.test(src), 'the signal does not consult the re-entry gate');
+    assert.ok(/gate\.note/.test(src), 'it consults the gate and never publishes the note');
+  });
+
+  await check('it collects what the attack GAVE UP, not what it scored', () => {
+    // THE FALSIFICATION THAT DID NOT FIRE. Inverting the side test inside
+    // the fetch loop -- one character, === for !== -- makes this agent
+    // read the opponent's own batting instead, which is the factory's
+    // read under this agent's byline, so the two would agree by
+    // construction and the category could never produce a two-sided
+    // book. Nothing caught it until the selection came out of the loop.
+    const s = require('../agents/cricket-signal');
+    const fx = { homeId: 7, awayId: 9, finished: true };
+    // The attack is team 9. Team 7 made 180 against them; team 9 made 95.
+    const readTotal = (f, side) => (String(side) === '7' ? 180 : 95);
+    assert.deepStrictEqual(s.concededIn(fx, 9, readTotal), [180],
+      'it collected the attack\'s own innings instead of what it conceded');
+    assert.deepStrictEqual(s.concededIn(fx, 7, readTotal), [95],
+      'reading from the other end gives the other number');
+  });
+
+  await check('an innings it cannot read is omitted, not pushed as a null', () => {
+    const s = require('../agents/cricket-signal');
+    const fx = { homeId: 7, awayId: 9, finished: true };
+    assert.deepStrictEqual(s.concededIn(fx, 9, () => null), [],
+      'an unreadable innings reached the sample');
+    assert.deepStrictEqual(s.concededIn({ homeId: 7 }, 9, () => 150), [150],
+      'a fixture with one readable side should still yield it');
+    assert.deepStrictEqual(s.concededIn({}, 9, () => 150), [],
+      'a fixture with no sides yielded something');
+  });
+
+  if (attempted < 26) {
     console.log(`  FAIL  only ${attempted} checks attempted -- the suite was cut short`);
     process.exitCode = 1;
   }

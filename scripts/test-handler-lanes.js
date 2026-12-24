@@ -296,6 +296,7 @@ const EVIDENCE_CLIENTS = new Set([
   'fred',         // macro series
   'moltbook',     // an external platform's posts
   'oddsapi',      // a bookmaker's head-to-head line, de-vigged
+  'cricket',      // Sportmonks fixtures and scorecards
 ]);
 
 // A category may be exempted ONLY with a reason, the way
@@ -303,6 +304,7 @@ const EVIDENCE_CLIENTS = new Set([
 // matching a pattern. An exemption is an argument someone had to write
 // down, not a silent pass.
 const KNOWN_NOT_INDEPENDENT = {
+
   crypto:
     'a price threshold has ONE public driver and one obvious method, so every '
     + 'participant reads spot and applies the same log-normal. Named in '
