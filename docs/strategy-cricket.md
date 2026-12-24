@@ -403,6 +403,57 @@ line is competing or instructing.
 
 ---
 
+## 3d. Built, and the one thing that is honestly not independent
+
+Two agents, both shipping `enabled = false` as every agent here does.
+
+**`agents/cricket-factory.js`** opens a first-innings-total market and
+prices it from the batting side's own recent totals.
+**`agents/cricket-signal.js`** prices the same market from the opponent's
+concession record -- what sides have actually scored against that attack.
+A strong batting side facing the competition's best attack is exactly
+where the two reads diverge, and `match_mint` needs a YES bid and a NO bid
+summing to 100, which agreement never supplies.
+
+**Both read Sportmonks, so cricket is ONE SOURCE READ TWO WAYS.**
+`scripts/test-handler-lanes.js` measures source independence as a proxy
+for opinion independence and will not count cricket as a two-sided
+category. That scan is right about what it measures: the failure it was
+written for was same source *and* same formula, and it cannot see a
+formula.
+
+I tried to exempt cricket from it and **the scan refused** -- its own
+anti-rot rule fails an exemption that describes nothing, and cricket has
+exactly one lane-querying agent, since a factory tags a market rather
+than querying a lane. So the argument lives here instead, which is where
+it belongs until there is a second cricket signal to exempt.
+
+**True source independence is a second provider**, cross-checking the same
+scorecards. CricketData.org is the obvious one: 100 requests/day, free
+forever, a different company with different scorers. That is worth more
+than the independence it buys, because it is also a **settlement
+safeguard** -- this codebase's worst bug was a resolver settling
+backwards, and two providers disagreeing about a scorecard is exactly the
+signal that would catch the next one.
+
+### What each agent needs before it can do anything
+
+| | |
+|---|---|
+| `SPORTMONKS_API_TOKEN` | free forever: BBL, T20I, CSA T20 Challenge, **with scorecards** -- which is what makes this market settleable at all |
+| `schema_v104` | maps `cricket-signal` to its category, or schema_v67's stall flag judges it over every market platform-wide and reports an agent doing its job as stalled |
+| `config.history_fixture_ids` | the factory's sample, per team. Empty on a first run, so it refuses to price -- correct, not a fault |
+| `config.concession_fixture_ids` | the signal's record, keyed by the **bowling** side. Same: empty means it refuses |
+
+**The first run is a test of the parser, not of the market.**
+`agents/lib/cricket.js` has never made a real request --
+`cricket.sportmonks.com` is unreachable from the build sandbox. Read
+`agent_registry.last_result`: `no data key (keys: ...)` names the real
+response shape to build against, and `too few to price a threshold` is
+the gate working.
+
+---
+
 ## 4. Markets: what to ask
 
 ### 4.1 What the industry offers
