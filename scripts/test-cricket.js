@@ -175,7 +175,75 @@ const fx = (over) => ({
     }
   });
 
-  if (attempted < 13) {
+  // --- the factory's own judgement, offline ----------------------------
+  await check('the threshold comes from the OBSERVED record, not a fitted curve', () => {
+    // Runs are not Poisson arrivals: heavily skewed, long right tail,
+    // hard floor, and variance nothing like the mean -- a side averaging
+    // 160 does not have an sd of 12.6. The empirical distribution needs
+    // no distributional assumption at all, which is the honest choice
+    // when we have 12 innings and no model of the pitch.
+    const f = require('../agents/cricket-factory');
+    const cfg = { min_sample: 8, min_target: 0.5, max_target: 0.5 };
+    const sample = [142, 168, 155, 189, 131, 176, 160, 149, 205, 138, 171, 154];
+    const r = f.marketFor(sample, cfg, () => 0);
+    assert.ok(!r.skip, r.skip);
+    // The published probability must be the REAL exceedance of the bar
+    // actually chosen, recomputed from the sample -- not the target that
+    // was asked for. A runs bar is an integer and a sample is lumpy.
+    const actual = sample.filter((v) => v >= r.threshold).length / sample.length;
+    assert.strictEqual(r.probability, actual,
+      'the published price does not describe the question that was minted');
+  });
+
+  await check('a threshold at a rail is refused', () => {
+    // A question with an obvious answer is what Phase 7 exists to stop
+    // minting, and a bar below every innings ever played is exactly that.
+    const f = require('../agents/cricket-factory');
+    const cfg = { min_sample: 4, min_target: 0.99, max_target: 0.99 };
+    const r = f.marketFor([150, 151, 152, 153, 154, 155], cfg, () => 0);
+    if (!r.skip) {
+      assert.ok(r.probability > 0.05 && r.probability < 0.95,
+        `priced a near-certain question at ${r.probability}`);
+    }
+  });
+
+  await check('too thin a sample, and no spread at all, are both refused', () => {
+    const f = require('../agents/cricket-factory');
+    const cfg = { min_sample: 8, min_target: 0.3, max_target: 0.7 };
+    assert.match(f.marketFor([150, 160], cfg, () => 0.5).skip, /too few/);
+    assert.match(f.marketFor(Array(10).fill(150), cfg, () => 0.5).skip, /no spread/);
+    assert.match(f.marketFor([], cfg, () => 0.5).skip, /too few/);
+  });
+
+  await check('unreadable innings are dropped, not counted as 0', () => {
+    // A team bowled out for 0 and a team whose innings we cannot read are
+    // different facts, and a null read as 0 would drag every threshold
+    // down. The trap persona.js shipped as "has this at 0c".
+    const f = require('../agents/cricket-factory');
+    const cfg = { min_sample: 4, min_target: 0.5, max_target: 0.5 };
+    const withNulls = f.marketFor([150, null, 160, undefined, 170, '', 180, 'x', 190], cfg, () => 0);
+    const clean = f.marketFor([150, 160, 170, 180, 190], cfg, () => 0);
+    assert.strictEqual(withNulls.sampleSize, 5, 'a null was counted as an innings');
+    assert.strictEqual(withNulls.threshold, clean.threshold,
+      'nulls changed the threshold, so they were read as real scores');
+  });
+
+  await check('the factory settles on the INNINGS, which is why this market shape was chosen', () => {
+    // docs/strategy-cricket.md §2.2. A match abandoned mid-chase still
+    // settles a first-innings total correctly -- the runs are on the card
+    // -- where a winner market cannot settle at all. And when the innings
+    // was never completed, the resolver must leave the market OPEN rather
+    // than resolve NO on an absence.
+    const src = require('fs').readFileSync(`${__dirname}/../agents/cricket-factory.js`, 'utf8');
+    assert.ok(/firstInningsTotal/.test(src), 'the resolver does not read an innings total');
+    assert.ok(/total === null/.test(src), 'the resolver does not handle an unreadable innings');
+    assert.ok(/leaving this open/.test(src),
+      'an innings that was never completed does not leave the market open');
+    assert.ok(!/outcome\s*=\s*['\`"]NO['\`"]/.test(src),
+      'the resolver hardcodes a NO somewhere -- a no-result must never settle');
+  });
+
+  if (attempted < 18) {
     console.log(`  FAIL  only ${attempted} checks attempted -- the suite was cut short`);
     process.exitCode = 1;
   }

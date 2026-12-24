@@ -178,6 +178,7 @@ const PRODUCERS = [
   // See docs/scope-ai-coverage.md for what was deliberately not built.
   'agents/arxiv-factory.js',
   'agents/huggingface-factory.js',
+  'agents/cricket-factory.js',
   // Earthquakes CAN be priced, and this is the one place on the board
   // where Poisson is genuinely the right model rather than a convenient
   // one: mainshock timing is close to independent and the counts are
