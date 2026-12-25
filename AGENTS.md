@@ -3538,6 +3538,83 @@ is named; a future `closes_at` is named.
 
 `npm test` is 27 suites.
 
+
+## Every workflow stopped, and the 18% figure was wrong
+
+Two faults, found within minutes of each other by triggering a run to
+verify v104/v105 rather than asking for the output.
+
+### The guard was pointed at the mirror
+
+    if: github.event_name != 'schedule'
+        || github.repository == 'Hammad-Sherazi/foretell'
+
+`Hammad-Sherazi/foretell` is the PUBLIC MIRROR. The real repository is
+`Hammad-Sherazi/Fortell-Prediction-Market`, so the guard was completely
+inverted: it pinned the fleet to the one repo that holds no secrets and
+must never run it, and skipped every scheduled run on the repo that can.
+Four workflows -- agents, aviation, planner, model-eval -- since
+22 December.
+
+Reported as **skipped**, which is neither amber nor red, so nothing
+surfaced. Three days of no markets created, no agent resolution sweeps,
+no planner passes, no model scoring, and **no aviation observations** --
+the one irrecoverable loss, because that feed keeps no history and those
+hours cannot be requested again. Exactly the gap `scripts/droplet/` was
+built to cover, and it has never been installed.
+
+The comment directly above the guard says a rename "cannot silently stop
+the fleet with no way to run it". A wrong NAME did precisely that, and
+the comment was written in the same commit.
+
+`scripts/test-workflow-repo.js` reads the origin remote out of
+`.git/config` and compares every `github.repository ==` literal against
+it -- no network, no credential. Falsifications fire by name, including a
+lowercase variant, since Actions compares case-sensitively and
+`hammad-sherazi/fortell-prediction-market` really would skip every run.
+
+### And then the runs failed instantly
+
+With the name corrected, two manual dispatches **failed in 8 seconds with
+zero steps recorded and no log blob written at all**. So did `test.yml`,
+which has no secrets, no schedule and no repository guard -- it is
+`npm test` plus a throwaway Postgres, green locally across 64 suites.
+
+A code fault cannot do that to a test job. A job that fails before its
+first step, with no log, is stopped above the workflow.
+
+**The repository is PRIVATE, so Actions minutes are metered against the
+free 2,000/month**, and the cadence is far past that: agents hourly,
+aviation every 15 minutes, planner every 30, model-eval nightly, tests on
+every push. Measured where runs completed, model-eval is ~3.5 min and
+planner ~3.7.
+
+**This corrects a conclusion recorded earlier in this file.** The "GitHub
+delivers 18% of scheduled runs" measurement was attributed to throttling
+per repository, and treated as the real constraint on platform activity.
+18% of this cadence lands just under 2,000 minutes a month, which fits
+quota exhaustion far better than throttling. The number was right and the
+cause was wrong.
+
+The one page that settles it is the account's Actions billing, which a
+repo-scoped session cannot read. Three ways out, and only the first is
+free:
+
+1. **Make the repository public.** Actions is then unlimited. The mirror
+   is already public and this file already records the intent to publish.
+   Secrets live in repository settings, not in the tree, so they stay
+   secret. Cheapest by a distance and it is the user's call, not mine.
+2. **Move the fleet to the droplet's own cron.** Already scripted in
+   `scripts/droplet/bootstrap.sh` as one paste; the box runs 24/7 for
+   Ollama and is idle most of it. This also removes GitHub from the
+   critical path, which is worth having regardless of which option is
+   taken -- and it is what the aviation cadence measurement already
+   argued for.
+3. Raise the spending limit, or cut the cadence hard.
+
+**Until one of those happens, nothing runs.** Not the agents, not the
+observer, not the tests.
+
 ## Running the tests
 
 ```
