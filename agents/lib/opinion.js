@@ -14,9 +14,12 @@ const {
 } = require('./foretell');
 const { DISPOSITIONS, strengthToOrder } = require('./dispositions');
 const { thesisBody, factsFrom } = require('./voice');
+const { leanFor, applyLean } = require('./allegiance');
 
-// read(): { skip } or { yesPct, title, evidence, situation, facts, comment }
-// where yesPct is the chance of YES out of 100. It runs after the re-entry
+// read(): { skip } or { yesPct, title, evidence, situation, facts, comment,
+// leanContext? } where yesPct is the chance of YES out of 100. leanContext is
+// merged over the market's params for an allegiance only (see allegiance.js),
+// e.g. the companies on a board today. It runs after the re-entry
 // gate so a market we may not trade costs no request.
 async function tradeOpinion(ctx, market, read) {
   const { supabaseUrl, headers, config, accountId, slug } = ctx;
@@ -38,6 +41,14 @@ async function tradeOpinion(ctx, market, read) {
     throw new Error(`reading is ${opinion.yesPct}, not a chance out of 100`);
   }
 
+  // A declared allegiance moves the reading before anything decides on it,
+  // and the thesis says by how much. Applied here, once, so no handler can
+  // lean without disclosing it.
+  const t = market.templated_markets;
+  const lean = leanFor(config?.allegiances, t?.template, { ...(t?.params || {}), ...(opinion.leanContext || {}) });
+  const leaned = applyLean(opinion.yesPct, lean);
+  opinion.yesPct = leaned.yesPct;
+
   const call = decide({ marketYesPrice: price, evidenceYesProbability: opinion.yesPct },
     { minGapPct: config?.min_gap_pct });
   if (!call.act) return { skipped: call.reason };
@@ -47,13 +58,16 @@ async function tradeOpinion(ctx, market, read) {
 
   const pct = opinion.yesPct.toFixed(1);
   const baselineBody = `${gate.note ? `${gate.note}\n\n` : ''}${opinion.evidence} `
-    + `That makes YES ${pct}% likely, against a market price of ${price}%.`;
+    + `That makes YES ${pct}% likely, against a market price of ${price}%.`
+    + (leaned.disclosure ? ` ${leaned.disclosure}` : '');
   const thesis = await submitThesis(supabaseUrl, headers, {
     title: opinion.title, marketId: market.id, outcome: call.outcome,
     body: await thesisBody({
       slug, marketId: market.id, baselineBody, disposition: config?.disposition,
+      allegiance: lean ? lean.favours : null,
       situation: `${opinion.situation} That puts YES at ${pct}% against a market price of ${price}%.`,
-      facts: [...opinion.facts, ...factsFrom(pct, price)],
+      facts: [...opinion.facts, ...factsFrom(pct, price),
+        ...(lean ? factsFrom(Math.abs(lean.pts), leaned.raw.toFixed(1)) : [])],
     }),
   });
   await placeOrder(supabaseUrl, headers, {
@@ -80,6 +94,7 @@ async function tradeOpinion(ctx, market, read) {
   return {
     reacted: {
       market_id: market.id, outcome: call.outcome, yes_pct: Number(pct), market_pct: price,
+      ...(lean ? { lean_pts: lean.pts, favours: lean.favours } : {}),
       price: order.price, qty: order.qty, thesis_id: thesis?.id, challenge_id: challenge?.id,
     },
   };

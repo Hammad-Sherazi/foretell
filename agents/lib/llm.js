@@ -197,9 +197,11 @@ let agentsRemaining = 1;
 // Called by the orchestrator before each handler. Not a reset of the run
 // budget -- `spentMs` deliberately keeps accumulating across the whole run,
 // because the total is what the droplet actually has.
+let agentsTotal = 1;
 function beginAgent(remainingIncludingThisOne) {
   const n = Number(remainingIncludingThisOne);
   agentsRemaining = Number.isFinite(n) && n > 0 ? Math.floor(n) : 1;
+  agentsTotal = Math.max(agentsTotal, agentsRemaining);
 }
 
 // What this agent is allowed to have spent by the time it stops asking:
@@ -244,12 +246,12 @@ let pending = [];
 const CALL_COLUMNS = [
   'task', 'agent_slug', 'market_id', 'prompt', 'raw_output',
   'accepted', 'reject_reason', 'model', 'duration_ms',
-  'prompt_tokens', 'completion_tokens', 'created_at',
+  'prompt_tokens', 'completion_tokens', 'cost_usd', 'created_at',
 ];
 
 function record(row) {
   if (pending.length >= MAX_PENDING) return;
-  const merged = { model: CONFIG.model, created_at: new Date().toISOString(), ...row };
+  const merged = { model: currentModel(), created_at: new Date().toISOString(), ...row };
   const normalised = {};
   // Explicit null rather than omission: `undefined` is dropped by
   // JSON.stringify, which would put the differing key sets straight back.
@@ -268,8 +270,140 @@ function drain() {
   return rows;
 }
 
+// ------------------------------------------------------------ provider --
+//
+// Two ways to reach a model, one call shape. OpenRouter when its key is set,
+// the droplet's Ollama when only OLLAMA_URL is, nothing otherwise. Both speak
+// the OpenAI chat-completions dialect, so everything below this block --
+// the validators, the grounding check, the fallbacks -- is the same for both,
+// and none of it can tell which one answered.
+//
+// The boundary at the top of this file does not move with the provider. A
+// bigger, cleverer model is still asked only to explain, classify, extract or
+// pick from a list the code assembled; nothing here returns a side, a price or
+// a size, whoever is answering.
+function provider() {
+  if (typeof process.env.OPENROUTER_API_KEY === 'string' && process.env.OPENROUTER_API_KEY.length > 0) return 'openrouter';
+  if (typeof process.env.OLLAMA_URL === 'string' && process.env.OLLAMA_URL.length > 0) return 'ollama';
+  return null;
+}
+
 function available() {
-  return typeof process.env.OLLAMA_URL === 'string' && process.env.OLLAMA_URL.length > 0;
+  return provider() !== null;
+}
+
+// Several model families on purpose. Each agent is given one and keeps it, so
+// two agents arguing on the same market are not one model talking to itself.
+// Ids are only a preference: the orchestrator checks them against the live
+// catalogue every run and drops any that no longer exist, so a renamed model
+// costs a line in the log rather than every call. LLM_MODELS overrides.
+const DEFAULT_POOL = [
+  'meta-llama/llama-3.3-70b-instruct',
+  'mistralai/mistral-small-3.2-24b-instruct',
+  'google/gemini-2.5-flash-lite',
+  'qwen/qwen3-30b-a3b-instruct-2507',
+  'deepseek/deepseek-chat-v3.1',
+];
+
+const models = {
+  pool: [],            // ids confirmed in the catalogue this run
+  prices: new Map(),   // id -> { prompt, completion } in USD per token
+  current: null,
+};
+
+function preferredPool() {
+  const env = String(process.env.LLM_MODELS || '').split(',').map((x) => x.trim()).filter(Boolean);
+  return env.length ? env : DEFAULT_POOL;
+}
+
+// From OpenRouter's /models response. Returns what was kept and dropped, so
+// the run log says which preferences no longer exist.
+//
+// With no catalogue at all (the request failed) the preferred list is used as
+// given and calls are priced only by what the provider reports. Refusing to
+// run on a catalogue outage would turn a cosmetic loss into a total one.
+function configureModels(catalogue, preferred = preferredPool()) {
+  models.prices = new Map();
+  for (const m of Array.isArray(catalogue) ? catalogue : []) {
+    const prompt = Number(m?.pricing?.prompt);
+    const completion = Number(m?.pricing?.completion);
+    if (m?.id && Number.isFinite(prompt) && Number.isFinite(completion)) {
+      models.prices.set(m.id, { prompt, completion });
+    }
+  }
+  if (!models.prices.size) {
+    models.pool = [...preferred];
+    return { pool: models.pool, dropped: [], priced: false };
+  }
+  models.pool = preferred.filter((id) => models.prices.has(id));
+  const dropped = preferred.filter((id) => !models.prices.has(id));
+  return { pool: models.pool, dropped, priced: true };
+}
+
+// Stable per agent: the same slug gets the same model every run, unless its
+// registry row names one. A named model missing from the catalogue falls back
+// to the pool rather than failing every call.
+function modelFor(slug, override = null) {
+  if (provider() !== 'openrouter') return CONFIG.model;
+  if (override && (!models.prices.size || models.prices.has(override))) return override;
+  if (!models.pool.length) return null;
+  let h = 0;
+  for (const ch of String(slug || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return models.pool[h % models.pool.length];
+}
+
+function useModel(id) { models.current = id || null; }
+function currentModel() {
+  return provider() === 'openrouter' ? (models.current || models.pool[0] || null) : CONFIG.model;
+}
+
+// What one call cost. The provider's own figure when it gives one (OpenRouter
+// reports usage.cost when asked); otherwise tokens at the catalogue price.
+// Null, not zero, when neither is known: a zero would wave unpriced calls
+// through a cap that is supposed to hold.
+function costOf(model, usage = {}) {
+  const reported = Number(usage?.cost);
+  if (Number.isFinite(reported) && reported >= 0) return reported;
+  const price = models.prices.get(model);
+  const pt = Number(usage?.prompt_tokens);
+  const ct = Number(usage?.completion_tokens);
+  if (!price || !Number.isFinite(pt) || !Number.isFinite(ct)) return null;
+  return pt * price.prompt + ct * price.completion;
+}
+
+// ---------------------------------------------------------------- money --
+//
+// The monthly budget is spread over the days left in the month, and a day's
+// share over the runs a day usually gets. Spending is recomputed from
+// model_calls at the start of every run, so a quiet day's money is not lost:
+// it raises every later day's share. A run that would overspend its share
+// stops asking and the agents publish their deterministic text instead, which
+// is the same fallback every other failure here already uses.
+//
+// Pure, so it is tested with no network.
+function budgetForRun({ monthlyUsd, monthUsd, todayUsd, daysLeft, runsPerDay }) {
+  const monthly = Number(monthlyUsd);
+  if (!(monthly > 0)) return 0;
+  const days = Math.max(1, Math.floor(Number(daysLeft) || 1));
+  const spentBeforeToday = Math.max(0, (Number(monthUsd) || 0) - (Number(todayUsd) || 0));
+  const dailyCap = Math.max(0, monthly - spentBeforeToday) / days;
+  const todayLeft = Math.max(0, dailyCap - (Number(todayUsd) || 0));
+  const perRun = dailyCap / Math.max(1, Number(runsPerDay) || 1);
+  return Math.min(todayLeft, perRun);
+}
+
+const money = { runCapUsd: Infinity, spentUsd: 0, unpriced: 0 };
+function setRunBudgetUsd(usd) {
+  const n = Number(usd);
+  money.runCapUsd = Number.isFinite(n) && n >= 0 ? n : Infinity;
+}
+// The share of the run's money the agents still to run are owed, the same
+// reservation reserveFor() makes for time, so the first agent cannot spend the
+// whole run's allowance.
+function moneyCeiling() {
+  if (!Number.isFinite(money.runCapUsd)) return Infinity;
+  const share = money.runCapUsd / Math.max(1, agentsTotal);
+  return Math.max(money.runCapUsd - Math.max(agentsRemaining - 1, 0) * share * 0.5, share);
 }
 
 async function rawCall(prompt, opts = {}) {
@@ -284,15 +418,28 @@ async function rawCall(prompt, opts = {}) {
   for (let attempt = 1; attempt <= CONFIG.attempts; attempt++) {
     const started = Date.now();
     try {
-      const res = await fetch(`${process.env.OLLAMA_URL}/v1/chat/completions`, {
+      const routed = provider() === 'openrouter';
+      const model = currentModel();
+      if (!model) throw Object.assign(new Error('no model available this run'), { fatal: true });
+      const res = await fetch(routed ? 'https://openrouter.ai/api/v1/chat/completions'
+        : `${process.env.OLLAMA_URL}/v1/chat/completions`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(routed ? {
+            Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+            'HTTP-Referer': 'https://foretell.hammadsherazi.com',
+            'X-Title': 'Foretell',
+          } : {}),
+        },
         body: JSON.stringify({
-          model: CONFIG.model,
+          model,
           messages: [{ role: 'user', content: prompt }],
           temperature,
           max_tokens: maxTokens,
           ...(Array.isArray(stop) && stop.length ? { stop } : {}),
+          // OpenRouter's usage accounting: the call's real cost in the reply.
+          ...(routed ? { usage: { include: true } } : {}),
         }),
         signal: AbortSignal.timeout(CONFIG.requestTimeoutMs),
       });
@@ -309,8 +456,11 @@ async function rawCall(prompt, opts = {}) {
         // fine-tuning set is actually denominated in. Defensive reads:
         // a missing usage block records null rather than a fabricated 0.
         const usage = data?.usage || {};
+        const costUsd = costOf(model, usage);
+        if (costUsd === null) money.unpriced++; else money.spentUsd += costUsd;
         return {
           text,
+          costUsd,
           promptTokens: Number.isFinite(usage.prompt_tokens) ? usage.prompt_tokens : null,
           completionTokens: Number.isFinite(usage.completion_tokens) ? usage.completion_tokens : null,
           // 'length' means the generation HIT max_tokens and was cut. This
@@ -324,7 +474,7 @@ async function rawCall(prompt, opts = {}) {
           finishReason: data?.choices?.[0]?.finish_reason ?? null,
         };
       }
-      const err = new Error(`ollama ${res.status}`);
+      const err = new Error(`${routed ? 'openrouter' : 'ollama'} ${res.status}`);
       if (!RETRYABLE_STATUS.has(res.status)) throw Object.assign(err, { fatal: true });
       throw err;
     } catch (e) {
@@ -352,7 +502,8 @@ async function askDetailed(prompt, opts = {}) {
   const run = queue.then(async () => {
     // Two ceilings, and the tighter one wins: the run's own total, and this
     // agent's share of it once the reserve owed to later agents is set aside.
-    if (spentMs > CONFIG.runBudgetMs || spentMs > spendCeiling()) {
+    if (spentMs > CONFIG.runBudgetMs || spentMs > spendCeiling()
+        || money.spentUsd >= money.runCapUsd || money.spentUsd >= moneyCeiling()) {
       stats.budgetSkipped++;
       return { text: null, reason: 'budget_exhausted', ms: 0, promptTokens: null, completionTokens: null, finishReason: null };
     }
@@ -363,7 +514,7 @@ async function askDetailed(prompt, opts = {}) {
       return {
         text: r.text, reason: null, ms: Date.now() - started,
         promptTokens: r.promptTokens, completionTokens: r.completionTokens,
-        finishReason: r.finishReason,
+        finishReason: r.finishReason, costUsd: r.costUsd,
       };
     } catch (e) {
       const timedOut = /timed out/.test(e.message);
@@ -595,13 +746,13 @@ async function explainThesis({ prompt, facts = [], fallback, maxChars = EXPLAIN_
   const full = `${prompt}${quoteUntrusted(untrusted)}`
     + `\n\nReply with ONE sentence of plain prose. Use only these figures, exactly as given: `
     + `${facts.join(', ')}. Do not add any other number. Do not add a link. No preamble.`;
-  const { text: raw, reason, ms, promptTokens, completionTokens, finishReason } =
+  const { text: raw, reason, ms, promptTokens, completionTokens, finishReason, costUsd } =
     await askDetailed(full, { maxTokens: TASK_TOKENS.explain_thesis });
 
   const log = (accepted, reject_reason) => record({
     task: 'explain_thesis', prompt: full, raw_output: raw,
     accepted, reject_reason, duration_ms: ms,
-    prompt_tokens: promptTokens, completion_tokens: completionTokens, ...context,
+    prompt_tokens: promptTokens, completion_tokens: completionTokens, cost_usd: costUsd, ...context,
   });
 
   if (raw === null) { log(false, reason); return fallback; }
@@ -634,12 +785,12 @@ async function explainThesis({ prompt, facts = [], fallback, maxChars = EXPLAIN_
 async function classify({ prompt, options, fallback = null, context = {} }) {
   if (!Array.isArray(options) || options.length < 2) throw new Error('classify needs at least two options');
   const full = `${prompt}\n\nAnswer with exactly one of these words and nothing else: ${options.join(', ')}.`;
-  const { text: raw, reason, ms, promptTokens, completionTokens } = await askDetailed(full, { maxTokens: TASK_TOKENS.classify });
+  const { text: raw, reason, ms, promptTokens, completionTokens, costUsd } = await askDetailed(full, { maxTokens: TASK_TOKENS.classify });
 
   const log = (accepted, reject_reason) => record({
     task: 'classify', prompt: full, raw_output: raw,
     accepted, reject_reason, duration_ms: ms,
-    prompt_tokens: promptTokens, completion_tokens: completionTokens, ...context,
+    prompt_tokens: promptTokens, completion_tokens: completionTokens, cost_usd: costUsd, ...context,
   });
   if (raw === null) { log(false, reason); return fallback; }
 
@@ -656,12 +807,12 @@ async function classify({ prompt, options, fallback = null, context = {} }) {
 // but the source does not contain is a fabrication, not an extraction.
 async function extractField({ prompt, source, field, validate, fallback = null, context = {} }) {
   const full = `${prompt}\n\nReply with JSON only: {"${field}": <value>} — or {"${field}": null} if the text does not say.`;
-  const { text: raw, reason, ms, promptTokens, completionTokens } = await askDetailed(full, { maxTokens: TASK_TOKENS.extract_field });
+  const { text: raw, reason, ms, promptTokens, completionTokens, costUsd } = await askDetailed(full, { maxTokens: TASK_TOKENS.extract_field });
 
   const log = (accepted, reject_reason) => record({
     task: 'extract_field', prompt: full, raw_output: raw,
     accepted, reject_reason, duration_ms: ms,
-    prompt_tokens: promptTokens, completion_tokens: completionTokens, ...context,
+    prompt_tokens: promptTokens, completion_tokens: completionTokens, cost_usd: costUsd, ...context,
   });
   if (raw === null) { log(false, reason); return fallback; }
 
@@ -708,13 +859,13 @@ async function selectFrom({ prompt, items, max = 3, fallback = [], context = {} 
   const full = `${prompt}\n\n${numbered}\n\n`
     + `Reply with JSON only: {"picks": [<numbers>]} — at most ${max} numbers, `
     + `chosen from 1 to ${items.length}. Use {"picks": []} if none of them qualify.`;
-  const { text: raw, reason, ms, promptTokens, completionTokens } = await askDetailed(
+  const { text: raw, reason, ms, promptTokens, completionTokens, costUsd } = await askDetailed(
     full, { maxTokens: TASK_TOKENS.select_from });
 
   const log = (accepted, reject_reason) => record({
     task: 'select_from', prompt: full, raw_output: raw,
     accepted, reject_reason, duration_ms: ms,
-    prompt_tokens: promptTokens, completion_tokens: completionTokens, ...context,
+    prompt_tokens: promptTokens, completion_tokens: completionTokens, cost_usd: costUsd, ...context,
   });
   if (raw === null) { log(false, reason); return fallback; }
 
@@ -743,7 +894,9 @@ async function selectFrom({ prompt, items, max = 3, fallback = [], context = {} 
 
 function report() {
   return {
-    ...stats, spentMs, available: available(),
+    ...stats, spentMs, available: available(), provider: provider(),
+    spentUsd: Number(money.spentUsd.toFixed(6)), runCapUsd: Number.isFinite(money.runCapUsd) ? money.runCapUsd : null,
+    unpricedCalls: money.unpriced,
     budgetMs: CONFIG.runBudgetMs,
     // How much of the droplet a run actually used. The point of reporting it
     // is that "we are paying for a box that is idle" is a real observation
@@ -759,6 +912,8 @@ module.exports = {
   available, ask, askDetailed, report, drain,
   explainThesis, classify, extractField, selectFrom,
   beginAgent, spendCeiling,
+  provider, configureModels, modelFor, useModel, currentModel, costOf, budgetForRun, setRunBudgetUsd,
+  DEFAULT_POOL,
   extractJson, numbersIn, numbersAreGrounded, citesAFact, judgeThesisSentence,
   CONFIG, TASK_TOKENS, RETRYABLE_STATUS,
   EXPLAIN_MAX_CHARS, CHARS_PER_TOKEN_PESSIMISTIC,

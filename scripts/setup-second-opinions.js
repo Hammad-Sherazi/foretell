@@ -6,10 +6,10 @@
 // the cricket desk, the AI desk, and the ones that give a category a second
 // opinion by reading a source nobody else in it reads.
 //
-//   no key needed   ai-leaderboard-factory-agent, ai-leaderboard-signal-agent,
+//   no key needed   ai-leaderboard-factory-agent, ai-leaderboard-signal-agent, ai-leaderboard-rival-agent,
 //                   weather-nws-agent, crypto-options-agent
 //   SPORTMONKS_API_TOKEN (free, sportmonks.com/cricket-api)
-//                   cricket-factory-agent, cricket-signal-agent
+//                   cricket-factory-agent, cricket-signal-agent, cricket-rival-agent
 //   ODDS_API_KEY (free, the-odds-api.com)
 //                   cricket-odds-agent, sports-odds-agent
 //
@@ -37,12 +37,22 @@ const AGENTS = [
     label: 'AI leaderboard markets', markets: true, config: { max_open: 8, per_run: 2, order_qty: 6 } },
   { username: 'ai-leaderboard-signal-agent', alias: 'The Margin', handler: 'ai-leaderboard-signal',
     label: 'AI leaderboard signal', config: { disposition: 'contrarian', max_markets: 12, edge_cents: 0 } },
+  // The same handler under a second account, so the AI desk has someone to
+  // take the other company's side. Which company each one backs is set in its
+  // registry row (config.allegiances), not here: names come from data.
+  { username: 'ai-leaderboard-rival-agent', alias: 'The Challenger', handler: 'ai-leaderboard-signal',
+    label: 'AI leaderboard rival', config: { disposition: 'aggressive_updating', max_markets: 12, edge_cents: 0 } },
   { username: 'cricket-factory-agent', alias: 'The Twelfth Man', handler: 'cricket-factory',
     label: 'cricket markets', markets: true, needs: 'SPORTMONKS_API_TOKEN',
     config: { sportmonks_api_key: SPORTMONKS_API_TOKEN, max_open: 12, per_run: 3, order_qty: 6 } },
   { username: 'cricket-signal-agent', alias: 'The Bowling End', handler: 'cricket-signal',
     label: 'cricket bowling signal', needs: 'SPORTMONKS_API_TOKEN',
     config: { sportmonks_api_key: SPORTMONKS_API_TOKEN, disposition: 'contrarian', max_markets: 12, edge_cents: 0 } },
+  // A second reader of the bowling end, so the runs markets have two fans
+  // on opposite sides. Which teams each backs is set in config.allegiances.
+  { username: 'cricket-rival-agent', alias: 'Silly Point', handler: 'cricket-signal',
+    label: 'cricket bowling signal, rival', needs: 'SPORTMONKS_API_TOKEN',
+    config: { sportmonks_api_key: SPORTMONKS_API_TOKEN, disposition: 'aggressive_updating', max_markets: 12, edge_cents: 0 } },
   { username: 'cricket-odds-agent', alias: 'Third Umpire', handler: 'cricket-odds-signal',
     label: 'cricket odds signal', needs: 'ODDS_API_KEY',
     config: { api_key: ODDS_API_KEY, disposition: 'contrarian', max_markets: 12, edge_cents: 0,

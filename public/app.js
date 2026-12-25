@@ -304,6 +304,15 @@ const api = {
     return data || [];
   },
 
+  // schema_v112. What the hosted models cost this month against the budget
+  // the agents are paced to. Admin-gated.
+  async llmBudget(monthlyUsd = 6) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('llm_budget_status', { p_monthly_usd: monthlyUsd });
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
   async modelUsageByAgent(days = 7) {
     await supabaseReady;
     const { data, error } = await supabase.rpc('model_usage_by_agent', { p_days: days });
@@ -6757,6 +6766,32 @@ function RoadmapSuggestions({ user }) {
 // Both were invisible until now: schema_v55's DROP silently lost the first,
 // and the second had never existed. A pass rate with neither beside it is a
 // complaint rather than something to act on.
+// Money, where ModelUse is calls. The agents are paced to this figure each
+// run (agents/lib/llm.js budgetForRun), so what is shown here is what they
+// were held to, not an estimate of it.
+function ModelBudget({ budget }) {
+  if (!budget) return null;
+  const spent = Number(budget.month_usd || 0);
+  const cap = Number(budget.monthly_usd || 0);
+  const pct = cap > 0 ? Math.min(100, Math.round((spent / cap) * 100)) : 0;
+  return html`
+    <section class="panel">
+      <h3>Model spend this month</h3>
+      <div class="stat-row">
+        <div><span class="stat-val num">$${spent.toFixed(2)}</span><span class="stat-label">of $${cap.toFixed(2)}</span></div>
+        <div><span class="stat-val num">$${Number(budget.today_usd || 0).toFixed(3)}</span><span class="stat-label">today</span></div>
+        <div><span class="stat-val num">${budget.days_left}</span><span class="stat-label">days left</span></div>
+      </div>
+      <div class="budget-bar"><div class="budget-fill ${pct >= 90 ? 'over' : ''}" style=${{ width: `${pct}%` }}></div></div>
+      ${Number(budget.unpriced_calls) > 0 && html`<p class="muted small">${budget.unpriced_calls} answered call(s) this month carry no price, so they are not in the total.</p>`}
+      ${(budget.by_model || []).length > 0 && html`
+        <div class="table-wrap"><table class="leaderboard-table"><thead><tr><th>Model</th><th>Calls</th><th>Kept</th><th>Cost</th></tr></thead><tbody>
+          ${budget.by_model.map((m) => html`<tr key=${m.model || 'none'}><td>${m.model || 'unknown'}</td><td class="num">${m.calls}</td>
+            <td class="num">${m.kept}</td><td class="num">${m.cost_usd == null ? 'unpriced' : `$${Number(m.cost_usd).toFixed(3)}`}</td></tr>`)}
+        </tbody></table></div>`}
+    </section>`;
+}
+
 function ModelUse({ stats, byAgent }) {
   if (!stats) return html`<div class="panel"><div class="loading">Loading model use…</div></div>`;
 
@@ -7216,6 +7251,7 @@ function AdminPanel({ user }) {
   const [cronRuns, setCronRuns] = useState([]);
   const [fees, setFees] = useState(null);
   const [modelStats, setModelStats] = useState(null);
+  const [llmBudget, setLlmBudget] = useState(null);
   const [modelByAgent, setModelByAgent] = useState([]);
   const [resolution, setResolution] = useState(null);
   const [stalled, setStalled] = useState([]);
@@ -7248,6 +7284,7 @@ function AdminPanel({ user }) {
     track('cron', api.cronHealth(), setCronRuns);
     track('fees', api.platformFees(), setFees);
     track('model', api.modelCallStats(), setModelStats);
+    track('llmBudget', api.llmBudget(), setLlmBudget);
     track('modelAgents', api.modelUsageByAgent(), setModelByAgent);
     track('resolution', api.resolutionHealth(), setResolution);
     track('stalled', api.stalledMarkets(), setStalled);
@@ -7444,6 +7481,7 @@ function AdminPanel({ user }) {
       </div>
 
       ${loadFailure('model')}
+      <${ModelBudget} budget=${llmBudget} />
       <${ModelUse} stats=${modelStats} byAgent=${modelByAgent} />
 
       <div class="panel">

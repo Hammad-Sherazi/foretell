@@ -33,7 +33,7 @@ function leadRead(rows, company, list, days) {
   const sigma = Math.sqrt(errs[0] ** 2 + errs[1] ** 2 + drift ** 2);
   if (!(sigma > 0)) return { skip: 'no uncertainty on record, so no honest probability' };
   const margin = ours.score - rival.score;
-  return { yesPct: normalCdf(margin / sigma) * 100, margin, drift, ours, rival };
+  return { yesPct: normalCdf(margin / sigma) * 100, margin, drift, ours, rival, board: rows };
 }
 
 module.exports = async function runAiLeaderboardSignal(ctx) {
@@ -62,6 +62,8 @@ module.exports = async function runAiLeaderboardSignal(ctx) {
           ? `${displayName(p.company)} are ${lead} points clear of ${displayName(read.rival.org)}` : `${displayName(p.company)} are now ${lead} points behind ${displayName(read.rival.org)}`;
         return {
           yesPct: read.yesPct, title: standing,
+          // Who else is on this board today, so a fan of a rival leans NO.
+          leanContext: { contenders: [...new Set((read.board || []).map((r) => r.org))] },
           evidence: `${standing}, with ${read.rival.model} the closest model from anyone else. The top score here typically moves `
             + `about ${drift} points in ${left} day(s), and the board publishes its own margin of error. Both are in this number.`,
           situation: `${standing}. The top score typically moves about ${drift} points in ${left} days.`,

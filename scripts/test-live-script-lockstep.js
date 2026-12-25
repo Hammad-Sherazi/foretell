@@ -233,7 +233,12 @@ test('the orchestrator actually claims the taps agents could not reach', () => {
   // launder them past the identity check they exist to make.
   const i = orch.indexOf('async function topUpAccount');
   assert.ok(i !== -1, 'topUpAccount is gone');
-  const body = orch.slice(i, orch.indexOf('async function main'));
+  // Up to the next top-level function, not up to main(): anything placed
+  // between them that legitimately uses the service key (the model budget
+  // read, for one) is not a top-up call.
+  const next = orch.slice(i + 1).search(/\n(?:async )?function /);
+  const body = orch.slice(i, next === -1 ? undefined : i + 1 + next);
+  assert.ok(/claim_daily/.test(body), 'the scoped body no longer contains the top-up calls -- the slice is wrong');
   assert.ok(!/serviceHeaders\s*,?\s*body/.test(body.replace(/\s+/g, ' ')),
     'the top-up calls are made with service-role headers, bypassing auth.uid()');
 });

@@ -65,7 +65,11 @@ function readOdds(events, params) {
   }
   if (!fair.length) return { skip: 'no bookmaker line could be matched to these two teams' };
   const washed = Number.isFinite(params.no_result_share) ? params.no_result_share : DEFAULT_NO_RESULT;
-  return { yesPct: median(fair) * (1 - washed) * 100, books: fair.length, washed };
+  // A market under the void rule (schema_v111) pays half on no result, so a
+  // washout is worth 50c to a YES holder, not nothing.
+  const p = median(fair);
+  const value = params.no_result === 'void' ? p * (1 - washed) + 0.5 * washed : p * (1 - washed);
+  return { yesPct: value * 100, books: fair.length, washed };
 }
 
 module.exports = async function runCricketOddsSignal(ctx) {

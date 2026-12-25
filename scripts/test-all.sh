@@ -35,6 +35,7 @@ SUITES=(
   second-opinions
   agent-contracts
   ai-leaderboard
+  models
   setup-passwords
   threshold
   congress

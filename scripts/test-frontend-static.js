@@ -655,6 +655,7 @@ test('every function schema_v59-v78 added is actually called', () => {
     'intake_for_day',         // schema_v77: one day, grouped by beat
     'model_call_stats',       // schema_v78: the ModelUse panel on Admin
     'model_usage_by_agent',   // schema_v78: which agent lost prose to the budget
+    'llm_budget_status',      // schema_v112: model spend against the monthly budget, on Admin
     'model_spend_by_day',     // schema_v80: token spend per day, on #/intake
     'resolution_health',      // schema_v81: the three-state summary, on Admin
     'stalled_markets',        // schema_v81: closed, and nobody ever proposed

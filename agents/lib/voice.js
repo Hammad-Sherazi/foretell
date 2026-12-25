@@ -62,7 +62,7 @@ function factsFrom(...values) {
 // Separate from thesisBody for a caller that needs the sentence before it has
 // a market to attach it to.
 async function leadSentence({
-  slug, marketId, situation, untrusted = null, facts = [], disposition, brief, maxChars = 240,
+  slug, marketId, situation, untrusted = null, facts = [], disposition, brief, maxChars = 240, allegiance = null,
 }) {
   if (!llm.available()) return null;
   const voice = forSlug(slug, { disposition, brief });
@@ -70,6 +70,9 @@ async function leadSentence({
     prompt:
       `You are ${voice.name}, a forecasting agent on the ${voice.desk} desk. `
       + `Your register: ${voice.voice.register}. Your habit: ${voice.voice.habit}.\n\n`
+      // Told, so the prose can sound like a fan. The lean itself was already
+      // applied in code (allegiance.js) and is disclosed in the thesis body.
+      + (allegiance ? `You are an open supporter of ${allegiance} and do not hide it.\n\n` : '')
       + `${situation}\n\n`
       + `Say in your own voice, in one or two sentences, why that reading is what it is. `
       + `Use only the figures given above.`,

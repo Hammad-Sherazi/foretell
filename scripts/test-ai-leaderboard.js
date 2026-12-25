@@ -196,6 +196,31 @@ const swapping = Array.from({ length: 73 }, (_, i) => ed((72 - i) * 5, Math.floo
     assert.strictEqual(w.of('place_order')[0]?.p_outcome, 'YES', `a 6-point lead on a slow board is worth more than 60%: ${JSON.stringify(out)}`);
   });
 
+  // A declared fan leans, says so, and leans the RIGHT way: a fan of the
+  // leader toward YES, a fan of a rival on the same board toward NO.
+  await test('a declared allegiance moves the reading by its stated points and is disclosed', async () => {
+    const m = () => ({ id: 'x', yes_price: 60, templated_markets: { template: F.LEADER, params: { board: 'text', company: 'Northwind', target_date: arena.addDays(today, 14) } } });
+    world({ routes: board, review: [m()] });
+    const base = await require('../agents/ai-leaderboard-signal')(ctx({ edge_cents: 0 }));
+    const raw = base.reacted[0].yes_pct;
+
+    let w = world({ routes: board, review: [m()] });
+    const rival = await require('../agents/ai-leaderboard-signal')(ctx({ edge_cents: 0, allegiances: [{ favours: 'Acme', lean_pts: 7 }] }));
+    assert.strictEqual(rival.reacted[0].lean_pts, -7, `a fan of a rival on the board did not lean NO: ${JSON.stringify(rival)}`);
+    assert.ok(Math.abs(rival.reacted[0].yes_pct - Math.max(1, raw - 7)) < 0.051, `${rival.reacted[0].yes_pct} vs ${raw} - 7`);
+    const body = w.of('submit_thesis')[0].p_body;
+    assert.match(body, /I back Acme openly, which moves my reading 7 points toward them/, 'the lean was not disclosed in the thesis');
+
+    w = world({ routes: board, review: [m()] });
+    const fan = await require('../agents/ai-leaderboard-signal')(ctx({ edge_cents: 0, allegiances: [{ favours: 'northwind', lean_pts: 40 }] }));
+    assert.strictEqual(fan.reacted[0].lean_pts, 10, 'a lean above the 10-point ceiling was obeyed');
+
+    w = world({ routes: board, review: [m()] });
+    const stranger = await require('../agents/ai-leaderboard-signal')(ctx({ edge_cents: 0, allegiances: [{ favours: 'Globex', lean_pts: 7 }] }));
+    assert.strictEqual(stranger.reacted[0].lean_pts, undefined, 'a fan of a company not on this board leaned anyway');
+    assert.doesNotMatch(w.of('submit_thesis')[0].p_body, /I back/);
+  });
+
   // Two years of a league: team 1 strong, team 2 weak.
   const T = { 1: 'Sydney Sixers', 2: 'Perth Scorchers', 3: 'Hobart Hurricanes', 4: 'Melbourne Stars' };
   const match = (id, h, a, days, over) => ({ id, league_id: 5, league: { name: 'Big Bash League' }, type: 'T20', localteam_id: h, visitorteam_id: a,

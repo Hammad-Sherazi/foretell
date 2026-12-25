@@ -92,4 +92,9 @@ jobs:
           # Unset is a supported state, not an outage: llm.available()
           # returns false and every task returns its fallback.
           OLLAMA_URL: ${{ secrets.OLLAMA_URL }}
+          # Hosted models through OpenRouter. When set, it is used instead of
+          # the droplet; the monthly cap is enforced in agents/lib/llm.js and
+          # should also be set as a credit limit on the key itself.
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          LLM_MONTHLY_BUDGET_USD: ${{ vars.LLM_MONTHLY_BUDGET_USD || '6' }}
         run: node agents/orchestrator.js

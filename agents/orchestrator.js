@@ -146,6 +146,42 @@ const producerRank = (h) => {
   return i === -1 ? RUNS_FIRST.length : i;
 };
 
+// Before any agent runs: which models exist this run, and how much this run
+// may spend. Both best-effort. A catalogue outage keeps the preferred list as
+// given; a budget read that fails sets the run's allowance to ZERO, because
+// the safe failure for a spending cap is to stop spending, and every agent
+// already falls back to its own deterministic text when the model is quiet.
+async function prepareModels(supabaseUrl, serviceHeaders) {
+  if (llm.provider() !== 'openrouter') return;
+  try {
+    const res = await fetchWithTimeout('https://openrouter.ai/api/v1/models', {});
+    const body = await jsonOrThrow(res, 'openrouter models');
+    const { pool, dropped, priced } = llm.configureModels(body?.data || []);
+    console.log(`  models: ${pool.join(', ') || 'none'}${dropped.length ? ` (not in the catalogue: ${dropped.join(', ')})` : ''}`
+      + `${priced ? '' : ' -- no catalogue prices, so only provider-reported costs count'}`);
+  } catch (e) {
+    llm.configureModels([]);
+    console.error('  could not read the model catalogue, using the preferred list as given:', e.message);
+  }
+  try {
+    const monthly = Number(process.env.LLM_MONTHLY_BUDGET_USD || 6);
+    const res = await fetchWithTimeout(`${supabaseUrl}/rest/v1/rpc/llm_budget_status`, {
+      method: 'POST', headers: serviceHeaders, body: JSON.stringify({ p_monthly_usd: monthly }),
+    });
+    const b = await jsonOrThrow(res, 'llm_budget_status');
+    const cap = llm.budgetForRun({
+      monthlyUsd: monthly, monthUsd: b.month_usd, todayUsd: b.today_usd, daysLeft: b.days_left,
+      runsPerDay: Number(process.env.LLM_RUNS_PER_DAY || 6),
+    });
+    llm.setRunBudgetUsd(cap);
+    console.log(`  model budget: $${Number(b.month_usd).toFixed(2)} of $${monthly} spent this month, `
+      + `$${Number(b.today_usd).toFixed(3)} today, up to $${cap.toFixed(3)} this run`);
+  } catch (e) {
+    llm.setRunBudgetUsd(0);
+    console.error('  could not read the model budget, so this run spends nothing:', e.message);
+  }
+}
+
 async function main() {
   const { SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY } = process.env;
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !SUPABASE_SERVICE_ROLE_KEY) {
@@ -191,6 +227,8 @@ async function main() {
     console.error('failed to load agent_registry:', JSON.stringify(agents));
     process.exit(1);
   }
+
+  await prepareModels(SUPABASE_URL, serviceHeaders);
 
   // ONLY_HANDLER runs a single handler and skips every other enabled agent.
   //
@@ -396,6 +434,9 @@ async function main() {
     // can use real surplus without starving the tail -- which is exactly
     // what used to happen, silently, to whoever the database returned last.
     llm.beginAgent(agents.length - i);
+    // Each agent keeps its own model across runs (llm.modelFor), so two
+    // agents on one market are two different models, not one talking to itself.
+    llm.useModel(llm.modelFor(agent.slug, agent.config?.model));
     const username = agent.users?.username;
     console.log(`--- running agent "${agent.slug}" (${agent.handler}) as ${username} ---`);
 

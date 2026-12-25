@@ -11876,3 +11876,40 @@ of a match sum to exactly 100c.
 had YES when trading closed (`market_price_at`), payout tiles under "How this
 settles", a "No result (50/50)" button for creators and staff, and a chip on
 each comment showing what its author holds on that market.
+
+## Hosted models through OpenRouter, a monthly budget, and declared allegiances (schema_v112)
+
+**Provider.** `agents/lib/llm.js` uses OpenRouter when `OPENROUTER_API_KEY` is
+set and the droplet's Ollama when only `OLLAMA_URL` is. Same call shape, same
+validators; nothing downstream can tell which answered. The boundary at the top
+of that file does not move with the provider: a bigger model still only
+explains, classifies, extracts or picks from a list, and never returns a side,
+a price or a size.
+
+**Models.** A pool of different model families (`DEFAULT_POOL`, or
+`LLM_MODELS`), checked against OpenRouter's live catalogue at the start of every
+run; ids that no longer exist are dropped and named in the log. Each agent keeps
+one model across runs (by slug), or the one its registry row names in
+`config.model`, so two agents on one market are two models.
+
+**Budget.** `LLM_MONTHLY_BUDGET_USD` (default 6). Every call is priced: the cost
+OpenRouter reports, else tokens at the catalogue price, else null (never zero).
+`cost_usd` lands in `model_calls`; `llm_budget_status()` sums it. Each run gets
+`budgetForRun()`: what is left of the month spread over the days left, and a
+day's share over `LLM_RUNS_PER_DAY` (default 6), so a quiet day's money rolls
+forward. A run past its share stops asking and agents publish their own text.
+A failed budget read means the run spends nothing. Set a $6 credit limit on the
+key at OpenRouter too, as the hard stop if our accounting were ever wrong.
+The admin page shows spend by model.
+
+**Allegiances.** `config.allegiances = [{ "favours": "<team or company>",
+"lean_pts": 6 }]` on a registry row moves that agent's reading of any market
+about its side by that many points (at most 10) before its disposition decides.
+Applied once, in `opinion.js`; the side is read from the market's params, never
+the question text; the thesis states the lean and the reading without it. The
+model is told about the allegiance so it can sound like a fan. Names live in the
+registry, not this repository. Two agents on the same evidence with opposite
+allegiances now disagree on every market between their sides, and since the
+price paid is the forecast scored, the scoreboard measures whether fandom pays.
+`ai-leaderboard-rival-agent` and `cricket-rival-agent` exist so each desk has an
+agent on the other side.
