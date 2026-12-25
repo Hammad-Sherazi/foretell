@@ -13,7 +13,7 @@
 // the top score rise? The longest wait whose answer was really in doubt is the
 // one that gets asked.
 
-const { latestBoard, leaders, editionOn, pairs, addDays, BOARDS, SITE, DATASET } = require('./lib/arena');
+const { displayName, latestBoard, leaders, editionOn, pairs, addDays, BOARDS, SITE, DATASET } = require('./lib/arena');
 const { dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling, proposeResolution } = require('./lib/foretell');
 const { openMarket } = require('./lib/opener');
 const { recordUpdates } = require('./lib/topics');
@@ -95,7 +95,7 @@ function settle(template, p, list, today, cfg = DEFAULTS) {
 const boardUpdates = (board, rows) => rows.slice(0, 10).map((r, i) => ({
   kind: 'ranking', key: `${board}:${i + 1}`, title: r.model, source: 'Arena leaderboard', url: SITE,
   at: `${r.date}T00:00:00Z`,
-  data: { board, board_name: BOARDS[board], position: i + 1, rank: r.rank, company: r.org, score: Math.round(r.score) },
+  data: { board, board_name: BOARDS[board], position: i + 1, rank: r.rank, company: displayName(r.org), score: Math.round(r.score) },
 }));
 
 // A change at the top is the news on this page, so it gets its own line.
@@ -106,7 +106,7 @@ function changeUpdate(board, list) {
     if (shares(was.orgs, is.orgs)) continue;
     return [{
       kind: 'milestone', key: `lead:${board}:${is.date}`, source: 'Arena leaderboard', url: SITE,
-      title: `${is.orgs.join(' and ')} took first place for ${BOARDS[board]} from ${was.orgs.join(' and ')}`,
+      title: `${is.orgs.map(displayName).join(' and ')} took first place for ${BOARDS[board]} from ${was.orgs.map(displayName).join(' and ')}`,
       detail: `With ${is.models[0]}.`, at: `${is.date}T00:00:00Z`, data: { board },
     }];
   }
@@ -114,6 +114,8 @@ function changeUpdate(board, list) {
 }
 
 function leaderSpec(board, company, model, q, target) {
+  const raw = company;
+  company = displayName(company);
   const name = BOARDS[board];
   const pct = Math.round(q.probability * 100);
   return {
@@ -131,7 +133,7 @@ function leaderSpec(board, company, model, q, target) {
     situation: `A market asks whether ${company} will still be first in ${q.days} days. First place held on ${q.held} of ${q.looks} past days, about ${pct}%.`,
     facts: [q.days, q.held, q.looks, pct],
     comment: `First place on this board survived ${q.days} days on ${q.held} of ${q.looks} past occasions. Opening at ${pct}%.`,
-    params: { company, model_at_open: model, held: q.held },
+    params: { company: raw, model_at_open: model, held: q.held },
   };
 }
 
@@ -242,6 +244,6 @@ module.exports = async function runAiLeaderboardFactory(ctx) {
   return result;
 };
 
-Object.assign(module.exports, {
+Object.assign(module.exports, { leaderSpec,
   holdRate, leaderQuestion, scoreQuestion, settle, changeUpdate, boardUpdates, LEADER, SCORE, CATEGORY,
 });

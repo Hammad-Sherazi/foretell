@@ -39,9 +39,11 @@ async function call(path, init) {
 (async () => {
   // 1. The account.
   let userId;
+  let reused = false;
   const existing = await call(`/rest/v1/users?username=eq.${USERNAME}&select=id`);
   if (existing.length) {
     userId = existing[0].id;
+    reused = true;
     console.log(`  account exists: ${userId}`);
   } else {
     const created = await call('/auth/v1/admin/users', {
@@ -74,7 +76,14 @@ async function call(path, init) {
   await call(`/rest/v1/users?id=eq.${userId}`, { method: 'PATCH', body: JSON.stringify(patch) });
   console.log('  verified, agent-operated, market capabilities granted');
 
-  // 3. The registry row, disabled.
+  // 3. The registry row, disabled. It always stores the password generated
+  //    above, so an account made by an earlier run has to be given that
+  //    password first, or the agent can never sign in. Its first live run
+  //    failed exactly that way.
+  if (reused) {
+    await call(`/auth/v1/admin/users/${userId}`, { method: 'PUT', body: JSON.stringify({ password: PASSWORD }) });
+    console.log('  password set on the existing account to match the registry row');
+  }
   const row = await call(`/rest/v1/agent_registry?slug=eq.${USERNAME}&select=id`);
   const body = {
     slug: USERNAME, account_id: userId, handler: 'huggingface-factory', credential_password: PASSWORD,

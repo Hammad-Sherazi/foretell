@@ -43,6 +43,16 @@ const swapping = Array.from({ length: 73 }, (_, i) => ed((72 - i) * 5, Math.floo
     assert.strictEqual(arena.readRow(row).date, '2026-12-20');
   });
 
+  await test('a company spelled in lower case is shown capitalised, and compared as it was', async () => {
+    assert.strictEqual(arena.displayName('northwind'), 'Northwind');
+    assert.strictEqual(arena.displayName('blue-sky labs'), 'Blue-Sky Labs');
+    assert.strictEqual(arena.displayName('NorthWind AI'), 'NorthWind AI', 'a name with its own capitals was changed');
+    const low = swapping.map((e) => ({ ...e, orgs: e.orgs.map((o) => o.toLowerCase()) }));
+    const spec = F.leaderSpec('text', 'northwind', 'm', F.leaderQuestion(low), arena.addDays(today, 7));
+    assert.match(spec.question, /^Will Northwind still/, spec.question);
+    assert.strictEqual(spec.params.company, 'northwind', 'settlement would compare against a name the data never uses');
+  });
+
   await test('first place is priced from how often it really held', () => {
     // In place 20 days at a time, so 7 days on it has held about 13 in 20.
     const q = F.holdRate(swapping, 7);
@@ -241,6 +251,6 @@ const swapping = Array.from({ length: 73 }, (_, i) => ed((72 - i) * 5, Math.floo
     for (const o of seen) assert.ok(llm.numbersAreGrounded(o.prompt, o.facts), `shown a figure it may not use: ${o.prompt}`);
   });
 
-  if (attempted < 17) { console.log(`FAIL  only ${attempted} of 17 tests ran`); process.exitCode = 1; }
+  if (attempted < 18) { console.log(`FAIL  only ${attempted} of 18 tests ran`); process.exitCode = 1; }
   console.log(`\n${passed} of ${attempted} passed`);
 })();

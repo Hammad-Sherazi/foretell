@@ -137,4 +137,12 @@ function pairs(list, days, lookback = 365) {
   return out;
 }
 
-module.exports = { latestBoard, leaders, editions, editionOn, pairs, addDays, readRow, BOARDS, SITE, DATASET };
+// For people to read. The dataset spells some companies entirely in lower
+// case, which reads as a typo in a question. The raw name is what every
+// comparison and every settlement uses; this is only ever shown.
+function displayName(org) {
+  const s = String(org || '');
+  return /[A-Z]/.test(s) ? s : s.replace(/(^|[\s-])([a-z])/g, (m, a, b) => a + b.toUpperCase());
+}
+
+module.exports = { displayName, latestBoard, leaders, editions, editionOn, pairs, addDays, readRow, BOARDS, SITE, DATASET };

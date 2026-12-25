@@ -47,6 +47,7 @@ async function api(path, init = {}) {
   const password = crypto.randomBytes(24).toString('base64url');
 
   let userId;
+  let reused = false;
   const created = await api('/auth/v1/admin/users', {
     method: 'POST',
     body: JSON.stringify({ email: EMAIL, password, email_confirm: true,
@@ -60,7 +61,8 @@ async function api(path, init = {}) {
     const rows = await api(`/rest/v1/users?username=eq.${USERNAME}&select=id`);
     if (!rows?.length) throw new Error(`${USERNAME} exists in auth but not in public.users`);
     userId = rows[0].id;
-    console.log(`  ${USERNAME} already exists -- reusing, and NOT resetting its password`);
+    reused = true;
+    console.log(`  ${USERNAME} already exists -- reusing it`);
   }
 
   // Service-role writes, the same exception setup-agents.js has always
@@ -93,6 +95,14 @@ async function api(path, init = {}) {
   // row and a script reporting success. Found by an operator hitting it.
   const existingRow = await api('/rest/v1/agent_registry?slug=eq.' + USERNAME + '&select=id');
   if (!existingRow?.length) {
+    // The password about to be stored must be the account's password. For
+    // an account made by an earlier run it is not, so set it first --
+    // otherwise the agent can never sign in, which is how arxiv and
+    // huggingface were locked out on their first live run.
+    if (reused) {
+      await api(`/auth/v1/admin/users/${userId}`, { method: 'PUT', body: JSON.stringify({ password }) });
+      console.log('  password set on the existing account to match the new registry row');
+    }
     await api('/rest/v1/agent_registry', {
       method: 'POST', headers: { prefer: 'return=minimal' },
       body: JSON.stringify({

@@ -10,7 +10,7 @@
 //
 // It creates no markets.
 
-const { latestBoard, leaders, pairs } = require('./lib/arena');
+const { displayName, latestBoard, leaders, pairs } = require('./lib/arena');
 const { normalCdf } = require('./lib/probability');
 const { marketsToReview, completeDirective } = require('./lib/foretell');
 const { tradeOpinion } = require('./lib/opinion');
@@ -59,7 +59,7 @@ module.exports = async function runAiLeaderboardSignal(ctx) {
         const drift = Math.round(read.drift);
         const left = Math.max(1, Math.round(days));
         const standing = read.margin >= 0
-          ? `${p.company} are ${lead} points clear of ${read.rival.org}` : `${p.company} are now ${lead} points behind ${read.rival.org}`;
+          ? `${displayName(p.company)} are ${lead} points clear of ${displayName(read.rival.org)}` : `${displayName(p.company)} are now ${lead} points behind ${displayName(read.rival.org)}`;
         return {
           yesPct: read.yesPct, title: standing,
           evidence: `${standing}, with ${read.rival.model} the closest model from anyone else. The top score here typically moves `

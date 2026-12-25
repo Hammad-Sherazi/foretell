@@ -35,6 +35,7 @@ SUITES=(
   second-opinions
   agent-contracts
   ai-leaderboard
+  setup-passwords
   threshold
   congress
   moltbook-claims
