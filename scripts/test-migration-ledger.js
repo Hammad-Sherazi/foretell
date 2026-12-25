@@ -166,8 +166,31 @@ test('an UNMARKED file on disk reads as ready -- the default, from the real file
   assert.ok(ready.length > disk.length - 10,
     `${deferred.length} of ${disk.length} migrations read as deferred -- the default has flipped, `
     + 'and a deferred-by-default chain is an alarm that can never fire');
-  assert.ok(deferred.length >= 1,
-    'nothing reads as deferred, so this assertion cannot tell a working parser from a broken one');
+  // The parser is proven on a FIXTURE rather than on whatever the repo
+  // happens to contain. This assertion used to require at least one real
+  // deferral, which made it fail the day the last one was corrected --
+  // v88 and v89 turned out to have been applied weeks before their
+  // markers were written, so the honest number here is now zero. A check
+  // that depends on live state to prove a parser is a check that breaks
+  // when the state is right.
+  const os2 = require('os');
+  const fs2 = require('fs');
+  const path2 = require('path');
+  const tmp = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'ledger-'));
+  try {
+    fs2.writeFileSync(path2.join(tmp, 'schema_v999_probe.sql'),
+      '-- apply: deferred -- a synthetic probe, long enough to pass the reason floor\n'
+      + 'select 1;\n');
+    fs2.writeFileSync(path2.join(tmp, 'schema_v998_plain.sql'), 'select 1;\n');
+    const probe = readinessOf('schema_v999_probe.sql', tmp);
+    const plain = readinessOf('schema_v998_plain.sql', tmp);
+    assert.strictEqual(probe.ready, false, 'the deferred marker is not being parsed at all');
+    assert.ok(probe.reason && probe.reason.length >= 40,
+      'the reason is not being read off the marker');
+    assert.strictEqual(plain.ready, true, 'an unmarked file does not read as ready');
+  } finally {
+    fs2.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('nothing is deferred by default', () => {
@@ -180,14 +203,19 @@ test('nothing is deferred by default', () => {
   assert.strictEqual(r.deferred.length, 0);
 });
 
-test('the real repository: exactly the two deferrals we declared, with real reasons', () => {
+test('the real repository: every deferral, if any, carries a real reason', () => {
   const { migrationFilesOnDisk, readinessMap } = require('./check-migrations');
   const disk = migrationFilesOnDisk();
   const map = readinessMap(disk);
   const deferred = Object.entries(map).filter(([, v]) => !v.ready);
 
-  assert.ok(deferred.length > 0,
-    'no migration reads as deferred -- the marker is not being parsed, so this check is vacuous');
+  // ZERO IS A LEGITIMATE ANSWER, and today it is the right one. This used
+  // to demand at least one deferral on the grounds that none made the
+  // check vacuous -- true of the PARSER, which is why that is now proven
+  // on a fixture above, and false of this one, whose job is that every
+  // deferral carries a real reason. Nothing to check is a pass, and
+  // reporting the count keeps it visible rather than silent.
+  console.log(`      (${deferred.length} migration(s) currently deferred)`);
 
   for (const [file, v] of deferred) {
     // A deferral with no reason, or a one-word one, is a way to silence

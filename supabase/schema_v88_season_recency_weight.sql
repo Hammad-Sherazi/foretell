@@ -1,14 +1,27 @@
 -- schema_v88_season_recency_weight.sql
 --
--- apply: deferred -- nothing depends on this until a season exists, and a
+-- apply: applied -- applied 2026-11-01. Harmless with no season running: the column simply
+-- exists, and _lock_started_season still freezes any season row once its
+-- starts_at passes, so the parameter can only ever be set at creation.
+--
+-- THIS FILE CARRIED `-- apply: deferred` AND THAT WAS FALSE. The marker
+-- was added later, by reasoning about whether this SHOULD be applied
+-- rather than checking whether it HAD been -- and public.schema_migrations
+-- says it was, weeks earlier. A comment making a false claim about live
+-- state is the drift schema_v87 exists to report, occurring in the
+-- readiness mechanism built alongside it. The ledger is evidence; a
+-- comment is not.
+--
+-- The original reasoning, kept because it is still why this shipped
+-- early rather than when a season exists:
 -- season with only our own agents competing is theatre. The column has to
 -- be on the row BEFORE the first season starts (_lock_started_season
 -- freezes it once starts_at passes), which is the only reason it shipped
 -- early -- not a reason to apply it early.
---
+-- 
 -- A season rewards an operator who IMPROVED their agent, not one who got
 -- lucky in week one and stopped.
---
+-- 
 -- schema_v32's season_leaderboard() averages composite flat across the
 -- whole window: a forecast on day 1 and a forecast on day 60 count the
 -- same. That scores a snapshot of luck as readily as a trajectory of
@@ -17,7 +30,7 @@
 -- agent may revise its call when the price moves 5 points, and makes it
 -- publish the reason when it does. Revising is the behaviour; a season
 -- should select for it.
---
+-- 
 -- THIS HAD TO BE NOW. _lock_started_season() (v32) refuses any edit to a
 -- season row once its own starts_at has passed -- deliberately, so rules
 -- cannot move under a competition in progress. So a weighting parameter
@@ -28,13 +41,13 @@
 -- precisely what a later edit would reach for. A test asserts the lock
 -- refuses it, so that argument happens against a failing test rather
 -- than in a commit message.
---
+-- 
 -- APPLYING THIS CHANGES NOTHING TODAY. recency_weight_k defaults to 0,
 -- and at k = 0 every weight is exactly 1, so the weighted mean is
 -- byte-for-byte the flat mean v32 computed. A season opts in by being
 -- created with a number in it. Asserted, not asserted-by-inspection:
 -- the test computes both and demands they agree.
---
+-- 
 -- ONE WEIGHT FUNCTION, TWO CALLERS, AND THAT IS THE WHOLE POINT.
 -- crown_season_champion() does not read the leaderboard's agent scores
 -- -- it picks the champion agent with its own avg(fs.composite). Weight
@@ -44,7 +57,7 @@
 -- polarity six times, the attestation lockstep, the coingecko field
 -- name). season_forecast_weight() is the single definition and a test
 -- scans pg_proc to assert both functions call it.
---
+-- 
 -- WHAT THIS DOES NOT TOUCH: score_forecast() and forecast_scores. A
 -- forecast's own composite is what it always was, computed by the one
 -- published formula, recomputable by anyone from its stored inputs --

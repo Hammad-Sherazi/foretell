@@ -96,8 +96,19 @@ function stub({ agents, handler, migrations }) {
       // Without this mode the default stub applies everything, so nothing
       // is deferred and the distinction cannot be exercised at all.
       if (migrations === 'deferred-only') {
+        // SYNTHETIC, not derived from the real readiness map. This used to
+        // filter the live files by readinessOf() -- which worked only while
+        // a real deferral existed, and broke the day the last one was
+        // corrected (v88 and v89 turned out to have been applied weeks
+        // before their markers were written). A test that needs live state
+        // to construct its scenario is a test that fails when the state is
+        // right, which is the opposite of what it is for.
+        //
+        // Everything applied EXCEPT the probe file the test wrote. The
+        // orchestrator then reads the real readinessMap, finds the probe
+        // marked deferred, and must go green while still printing it.
         return jsonRes(200, ledgerEra
-          .filter((f) => readinessOf(f).ready)
+          .filter((f) => f !== PROBE)
           .map((f) => ({ filename: f })));
       }
       return jsonRes(200, ledgerEra.map((f) => ({ filename: f })));
@@ -128,6 +139,9 @@ const AGENT = {
   account_id: 'acc-1', config: {}, credential_password: 'right-password',
   users: { username: 'testbot' },
 };
+
+// Named once: the stub, the two tests and the cleanup all refer to it.
+const PROBE = 'schema_v999_deferred_probe.sql';
 
 (async () => {
   const said = [];
@@ -259,6 +273,18 @@ const AGENT = {
   // migrations. Eighteen consecutive failures, zero agent errors, which
   // made a genuinely broken run invisible -- the four-day v86 outage from
   // the opposite direction, and schema_v68's rule for the third time.
+  // A real file on disk, marked deferred, created for these two tests and
+  // removed afterwards. The orchestrator reads supabase/ itself, so the
+  // only way to exercise the deferred path through the REAL parser is for
+  // a deferred file to genuinely exist. Removed in a finally so a crash
+  // cannot leave it behind for test-sql-safety to trip over.
+  const probePath = require('path').join(__dirname, '../supabase', PROBE);
+  require('fs').writeFileSync(probePath,
+    '-- apply: deferred -- a probe written by scripts/test-orchestrator.js to exercise\n'
+    + '-- the deferred path; it is removed again in the same run.\n'
+    + 'select 1;\n');
+  try {
+
   await test('a run whose only drift is a declared deferral goes green', async () => {
     stub({ agents: [AGENT], handler: async () => ({ ok: 1 }), migrations: 'deferred-only' });
     const failures = await require('../agents/orchestrator').main();
@@ -275,8 +301,19 @@ const AGENT = {
     const out = said.slice(from).join('\n');
     assert.ok(/DEFERRED \(\d+\)/.test(out),
       'a deferral that is neither red nor printed is just a silenced alarm');
-    assert.ok(/no season exists|season/i.test(out),
+    // And with its reason. A deferral printed as a bare count is a number
+    // nobody can act on; the reason is the only control there is.
+    assert.ok(/removed again in the same run|probe/i.test(out),
       'the deferred block is printed without the reason that justifies it');
+  });
+  } finally {
+    require('fs').rmSync(probePath, { force: true });
+  }
+
+  await test('the probe is cleaned up, so the repo is left as found', () => {
+    assert.ok(!require('fs').existsSync(probePath),
+      'the deferred probe was left in supabase/ -- test-sql-safety and the ledger check '
+      + 'would both then read it as a real migration');
   });
 
   // An unreachable ledger is itself drift-shaped: it is the one case a
