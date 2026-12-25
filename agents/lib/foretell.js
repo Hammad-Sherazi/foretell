@@ -86,11 +86,27 @@ async function createTemplatedMarket(supabaseUrl, headers, {
   const market = await rpc(supabaseUrl, headers, 'promote_proposal', { p_proposal_id: proposal.id });
   if (!market?.id) throw new Error(`promote_proposal failed: ${JSON.stringify(market)}`);
 
-  await rpc(supabaseUrl, headers, 'attach_market_template', {
+  // The market is live from the line above, and nothing can finish it without
+  // this call: no template means no closing time and no resolver, so it would
+  // sit open forever. A stalled socket is therefore worth a second try here,
+  // where it is not for an order. It is safe because market_id is the table's
+  // primary key: if the first try did land, the second is refused as a
+  // duplicate, which is the success we were after.
+  const attach = () => rpc(supabaseUrl, headers, 'attach_market_template', {
     p_market_id: market.id, p_template: template, p_params: params,
     p_resolves_at: resolvesAt, p_category: category,
   });
-
+  try {
+    await attach();
+  } catch (first) {
+    try {
+      await attach();
+    } catch (second) {
+      if (!/23505|duplicate key/.test(second.message)) {
+        throw new Error(`market ${market.id} is live without a template and needs settling by hand: ${second.message}`);
+      }
+    }
+  }
   return market;
 }
 

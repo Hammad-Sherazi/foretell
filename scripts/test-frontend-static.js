@@ -867,8 +867,78 @@ test('the weekly digest is rendered, and says what a model wrote', () => {
 
   // The provenance line is the point, not decoration: a reader has to be
   // able to tell which part of this a 0.5B model wrote.
-  assert.ok(/computed in SQL/.test(panel) && /a model wrote/.test(panel),
+  assert.ok(/counted directly from/.test(panel) && /AI model wrote/.test(panel),
     'the digest does not say which part of it was model-written');
+});
+
+// ---------------------------------------------------------------------------
+// ONE DESIGN SYSTEM. Three font families, a dozen button shapes and 40-odd
+// one-off font sizes did not arrive in one commit; each was reasonable on the
+// day. So the rules are checked rather than remembered.
+const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+const SHARED_PAGES = ['api/market/[id].js', 'api/card/[username].js'];
+
+test('one typeface, everywhere', () => {
+  const css = read('public/styles.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  const used = [...css.matchAll(/font-family:\s*([^;]+);/g)].map((m) => m[1].trim());
+  assert.ok(used.includes('var(--font)'), 'the body no longer sets the typeface');
+  assert.deepStrictEqual(used.filter((f) => f !== 'var(--font)' && f !== 'inherit'), []);
+  for (const f of ['public/index.html', ...SHARED_PAGES]) {
+    const families = [...read(f).matchAll(/family=([A-Za-z+]+)/g)].map((m) => m[1]);
+    assert.ok(families.length, `${f} loads no typeface`);
+    assert.deepStrictEqual([...new Set(families)], ['Inter'], f);
+  }
+});
+
+test('type sizes come from the scale', () => {
+  const css = read('public/styles.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  const sizes = [...css.matchAll(/font-size:\s*([^;}]+)/g)].map((m) => m[1].trim());
+  assert.ok(sizes.length > 50, `only ${sizes.length} sizes found`);
+  assert.deepStrictEqual(sizes.filter((v) => !/^(var\(--|clamp\(|inherit|16px !important)/.test(v)), ['10px'],
+    'one literal size is allowed: the chart axis label, which is in SVG units');
+});
+
+test('every button is one of the standard ones', () => {
+  const OK = new Set(['btn', 'icon-btn', 'seg-btn', 'chip', 'mc-side']);
+  const buttons = [...APP.matchAll(/<button\b[^>]*?class=(?:"([a-z-]+)|\$\{`([a-z-]+)|\$\{[^'"`}]*\?\s*'([a-z-]+))/g)];
+  assert.ok(buttons.length > 40, `only ${buttons.length} buttons found`);
+  const odd = buttons.map((m) => m[1] || m[2] || m[3]).filter((c) => !OK.has(c));
+  assert.deepStrictEqual([...new Set(odd)], []);
+});
+
+test('no browser-drawn dialogs', () => {
+  const code = APP.replace(/^\s*\/\/.*$/gm, '');
+  assert.deepStrictEqual([...code.matchAll(/(?<![\w.])(?:window\.)?(alert|confirm|prompt)\(/g)].map((m) => m[0]), []);
+});
+
+test('a trader can see an open order and take it back', () => {
+  assert.match(APP, /api\.cancelOrder\(/, 'cancel_order has no door again, so an open order locks its money for good');
+  assert.match(APP.slice(APP.indexOf('function Wallet(')), /<\$\{Holdings\}/);
+});
+
+test('race statuses are ones the database uses', () => {
+  // The picker compared against 'open'. A race is 'scheduled', 'finished' or
+  // 'void', so the one race still to run was never labelled as the next one.
+  const allowed = read('supabase/schema_v93_races.sql').match(/check \(status in \(('scheduled'[^)]*)\)/)[1];
+  const page = APP.slice(APP.indexOf('function RacesPage('), APP.indexOf('function RacesPage(') + 9000);
+  const used = [...page.matchAll(/\br\.status === '(\w+)'/g)].map((x) => x[1]);
+  assert.ok(used.length >= 2, `only ${used.length} race status checks found`);
+  for (const st of used) assert.ok(allowed.includes(`'${st}'`), `no race is ever "${st}"`);
+});
+
+test('shared pages use the site stylesheet, not their own colours', () => {
+  for (const f of SHARED_PAGES) {
+    const src = read(f);
+    assert.match(src, /href="\/styles\.css"/, f);
+    assert.ok(!/<style>/.test(src), `${f} carries its own copy of the design`);
+  }
+});
+
+test('balances on the shared card are dollars, not cents', () => {
+  // agent_card() returns cents. The card printed them with a $ in front, so
+  // every profit shared off-site was a hundred times too big.
+  assert.ok(!/'\$' \+ row\.skill_score/.test(read('api/card/[username].js')));
+  assert.match(read('api/card/[username].js'), /fmtDollars\(row\.skill_score\)/);
 });
 
 test('no style prop is passed as a string', () => {

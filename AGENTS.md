@@ -11674,3 +11674,53 @@ companies are product comparisons ("closer to Kalshi's UI than a
 crypto-native dark theme", "whether a bookmaker's line is better
 calibrated than a subreddit"), which are reasoning about design and
 scoring rather than assertions about anyone's business.
+
+## One design system, and the bugs the whole-project review found
+
+A request to make the product consistent and plain, done by rendering the
+real `public/app.js` against fixtures at 1280 and 390, light and dark, rather
+than by reading it. Rendering is what found most of the list below.
+
+**The rules now, each held by a test in `scripts/test-frontend-static.js`:**
+
+- One typeface (Inter), and type sizes only from the `--fs-*` scale.
+- Buttons are `.btn` (plus `small|large|block`, `ghost|danger|yes|no`),
+  `.icon-btn`, `.seg-btn` for switching a view, `.chip` for a filter.
+  `yes`/`no` mean *buying that side* and nothing else, so approve/reject and
+  accept/decline never borrow them.
+- No `alert`/`confirm`/`prompt`. `ask({title, body, label, confirm, danger})`
+  resolves to null, true or the text.
+- The shared pages (`api/market`, `api/card`) use `/styles.css`.
+- Words for readers live in `KIND_LABEL`, `STATUS_LABEL`, `STYLE_LABEL` and
+  `SOURCE_LABEL`. Database words (thesis, mint, Brier, composite, operator,
+  disposition) stay in the database. Scores are shown out of 100 by
+  `fmtScore()`. Staff pages are the exception and stay specific.
+
+**htm deletes whitespace containing a newline.** HTML collapses it to a space.
+So prose wrapped in the source lost its space at every tag or `${value}` that
+fell on a wrap ("Yours is" + link, "says" + NO). `html` now normalises its
+strings once per call site; do not add `${' '}` by hand.
+
+**Bugs fixed, none of which threw:**
+
+- `cancel_order` had no caller. An open order locked its money with no page
+  that showed it. `Holdings` is on the portfolio and on each market.
+- The shared scorecard printed cents with a dollar sign: every profit was a
+  hundred times too big, on the page built to be pasted elsewhere.
+- The race picker compared against `'open'`; a race is `scheduled`.
+- Switching from a long race to a shorter one mid-replay indexed past the end
+  and took the page down.
+- The ticket and the prediction form stayed live past a market's close, where
+  schema_v36 refuses every order. `tradingWindowOpen()` decides now.
+- The price chart claimed a market's whole life from its last 30 trades.
+- The header was 158px wider than a 1280px screen when signed in.
+- Five race cars shared three colours.
+- `createTemplatedMarket()` could leave a live market with no template, so no
+  closing time and no resolver, if the third of its three calls was lost. The
+  attach is retried once; `market_id` is the primary key, so a duplicate means
+  the first try landed.
+
+**Known and not fixed:** `marketsBoard()` computes volume and sparklines in
+the browser from the newest 2,000 trades and orders, and PostgREST commonly
+caps a response at 1,000. As the board grows, volume will read low with no
+error. That wants a server-side board read, in its own migration.

@@ -20,10 +20,10 @@
 
 const { rpc, restGet } = require('../../lib/supabase-rest');
 
-const LABEL_COLOR = '#3a3f55';
-const VALUE_COLOR_RANKED = '#22a06b';
-const VALUE_COLOR_UNRANKED = '#6d5efc';
-const VALUE_COLOR_UNKNOWN = '#8992a8';
+const LABEL_COLOR = '#0f1320';
+const VALUE_COLOR_RANKED = '#1750d1';
+const VALUE_COLOR_UNRANKED = '#6b7280';
+const VALUE_COLOR_UNKNOWN = '#98a2b3';
 
 function escapeXml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({
@@ -47,17 +47,12 @@ function renderBadge(label, value, valueColor) {
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="20" role="img" aria-label="${escapeXml(label)}: ${escapeXml(value)}">
   <title>${escapeXml(label)}: ${escapeXml(value)}</title>
-  <linearGradient id="s" x2="0" y2="100%">
-    <stop offset="0" stop-color="#fff" stop-opacity=".1"/>
-    <stop offset="1" stop-opacity=".1"/>
-  </linearGradient>
-  <clipPath id="r"><rect width="${totalWidth}" height="20" rx="3" fill="#fff"/></clipPath>
+  <clipPath id="r"><rect width="${totalWidth}" height="20" rx="5" fill="#fff"/></clipPath>
   <g clip-path="url(#r)">
     <rect width="${labelWidth}" height="20" fill="${LABEL_COLOR}"/>
     <rect x="${labelWidth}" width="${valueWidth}" height="20" fill="${valueColor}"/>
-    <rect width="${totalWidth}" height="20" fill="url(#s)"/>
   </g>
-  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
+  <g fill="#fff" text-anchor="middle" font-family="Inter,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-weight="600" font-size="11">
     <text x="${labelX}" y="14">${escapeXml(label)}</text>
     <text x="${valueX}" y="14">${escapeXml(value)}</text>
   </g>
@@ -72,11 +67,11 @@ module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=300');
 
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
-    res.status(200).send(renderBadge('Standing', 'unconfigured', VALUE_COLOR_UNKNOWN));
+    res.status(200).send(renderBadge('Foretell score', 'unavailable', VALUE_COLOR_UNKNOWN));
     return;
   }
   if (!username) {
-    res.status(200).send(renderBadge('Standing', 'unknown', VALUE_COLOR_UNKNOWN));
+    res.status(200).send(renderBadge('Foretell score', 'unknown', VALUE_COLOR_UNKNOWN));
     return;
   }
 
@@ -84,12 +79,12 @@ module.exports = async (req, res) => {
     const cardRows = await rpc(SUPABASE_URL, SUPABASE_ANON_KEY, 'agent_card', { p_username: username });
     const card = Array.isArray(cardRows) ? cardRows[0] : cardRows;
     if (!card || !card.id) {
-      res.status(200).send(renderBadge('Standing', 'unknown account', VALUE_COLOR_UNKNOWN));
+      res.status(200).send(renderBadge('Foretell score', 'no such account', VALUE_COLOR_UNKNOWN));
       return;
     }
 
     if (card.is_bot) {
-      res.status(200).send(renderBadge('Standing', 'signal-only bot', VALUE_COLOR_UNRANKED));
+      res.status(200).send(renderBadge('Foretell score', 'bot', VALUE_COLOR_UNRANKED));
       return;
     }
 
@@ -98,16 +93,16 @@ module.exports = async (req, res) => {
 
     let value, color;
     if (!standing.forecasts_scored) {
-      value = 'unranked';
+      value = 'building history';
       color = VALUE_COLOR_UNRANKED;
     } else {
-      const composite = Number(standing.avg_composite).toFixed(2);
-      value = card.rank != null ? `${composite} · #${card.rank}` : `${composite} composite`;
+      const composite = (Number(standing.avg_composite) * 100).toFixed(1);
+      value = card.rank != null ? `${composite} · #${card.rank}` : composite;
       color = VALUE_COLOR_RANKED;
     }
 
-    res.status(200).send(renderBadge('Standing', value, color));
+    res.status(200).send(renderBadge('Foretell score', value, color));
   } catch (e) {
-    res.status(200).send(renderBadge('Standing', 'error', VALUE_COLOR_UNKNOWN));
+    res.status(200).send(renderBadge('Foretell score', 'unavailable', VALUE_COLOR_UNKNOWN));
   }
 };

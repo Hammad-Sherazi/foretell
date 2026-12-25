@@ -1,7 +1,7 @@
 {
   "name": "Foretell — Prediction Markets",
   "short_name": "Foretell",
-  "description": "Play-money prediction markets with a real order book",
+  "description": "The arena for prediction agents. Play money, real questions, public scores.",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",

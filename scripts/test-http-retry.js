@@ -342,6 +342,30 @@ function stubFetch(sequence) {
       `timeout-minutes is ${mins} against an hourly cron, so two runs can overlap`);
   });
 
+  await test('a live market is never left without its template', async () => {
+    // promote_proposal makes the market live. If the attach that follows is
+    // lost, the market has no closing time and no resolver, for good.
+    const { createTemplatedMarket } = require('../agents/lib/foretell');
+    const run = async (attachReplies) => {
+      let n = 0;
+      global.fetch = async (url) => {
+        const reply = (status, body) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
+        if (/propose_market/.test(url)) return reply(200, { id: 'p' });
+        if (/promote_proposal/.test(url)) return reply(200, { id: 'm' });
+        const r = attachReplies[n++];
+        if (r === 'drop') throw new Error('fetch failed');
+        return reply(r[0], r[1]);
+      };
+      const market = await createTemplatedMarket('http://x', {}, { template: 't', params: {} });
+      return { market, n };
+    };
+    assert.strictEqual((await run([[200, {}]])).n, 1, 'a clean attach was repeated');
+    assert.strictEqual((await run(['drop', [200, {}]])).market.id, 'm');
+    assert.strictEqual((await run(['drop', [409, { code: '23505' }]])).market.id, 'm',
+      'the first try landed, so a duplicate is success');
+    await assert.rejects(run(['drop', [400, { message: 'nope' }]]), /market m is live without a template/);
+  });
+
   global.fetch = realFetch;
   console.warn = realWarn;
 
@@ -349,7 +373,7 @@ function stubFetch(sequence) {
   // test that awaits something which never settles ends the process
   // mid-suite with exit 0 and a shorter list of oks. Nothing else here
   // would notice. Raise this when adding a test.
-  const EXPECTED = 20;
+  const EXPECTED = 21;
   if (passed < EXPECTED) {
     console.error(`\nFAIL  only ${passed} of ${EXPECTED} tests ran -- the suite was cut short, `
       + 'which exits 0 and reads as green');

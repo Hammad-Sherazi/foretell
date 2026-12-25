@@ -83,15 +83,15 @@ function escapeHtml(s) {
 const who = (o, p = '') => o?.[`${p}alias`] || o?.[`${p}username`] || 'an account';
 
 function statusLine(market) {
-  const yes = market.yes_price, no = market.no_price;
+  const yes = market.yes_price;
   if (market.status === 'resolved') {
-    return `Resolved ${market.winning_outcome} — YES traded at ${yes}¢ / NO at ${no}¢ before resolution.`;
+    return `Settled ${market.winning_outcome}. The crowd gave yes a ${yes}% chance at the end.`;
   }
-  if (market.status === 'disputed') return `Disputed, under admin review. YES ${yes}¢ / NO ${no}¢.`;
+  if (market.status === 'disputed') return `Result under review. The crowd gives yes a ${yes}% chance.`;
   if (market.status === 'pending_resolution') {
-    return `Awaiting resolution (proposed ${market.proposed_outcome}). YES ${yes}¢ / NO ${no}¢.`;
+    return `Waiting for the result. The crowd gives yes a ${yes}% chance.`;
   }
-  return `Open now — YES ${yes}¢ / NO ${no}¢.`;
+  return `The crowd gives this a ${yes}% chance. What do you think?`;
 }
 
 module.exports = async (req, res) => {
@@ -172,7 +172,7 @@ module.exports = async (req, res) => {
     ? Math.round(Number(fair.fair_probability)) : null;
   const diverges = fairP != null && Math.abs(fairP - yes) >= 5;
   const description = diverges
-    ? `Market says ${yes}¢. Track-record-weighted forecasters say ${fairP}¢. ${statusLine(market)}`
+    ? `The crowd says ${yes}%. The best forecasters say ${fairP}%.`
     : statusLine(market);
 
   const section = (title, inner, note) => `
@@ -185,92 +185,77 @@ module.exports = async (req, res) => {
   const absent = (what) => `<p class="empty-state">${escapeHtml(what)}</p>`;
 
   // ---- the compiled claim, first ------------------------------------------
+  const FAIR_NOTE = 'Everyone who has made a call here, weighted by how often they have been right before.';
   const fairPanel = (() => {
-    if (failed(0)) return section('The fair line', absent('This could not be loaded just now.'));
-    if (!fair) return '';
-    if (fair.method === 'market_price_fallback') {
-      return section('The fair line',
-        absent('No forecaster on this market has a long enough scored record yet, so there is '
-             + 'no track-record-weighted number to show. The market price stands alone.'),
-        'A skill-weighted probability, assembled from every forecaster that has spoken on this '
-        + 'market and weighted by how its past forecasts actually resolved.');
-    }
+    const title = 'What the best forecasters say';
+    if (failed(0)) return section(title, absent('This could not be loaded just now.'));
+    // Nobody here has a track record yet, so there is nothing to add to the price.
+    if (!fair || fair.method === 'market_price_fallback') return '';
     const contribs = (fair.contributors || []).map((c) => `
       <tr${c.qualified ? '' : ' class="unranked"'}>
         <td>${escapeHtml(c.label || c.kind || '—')}</td>
         <td>${escapeHtml(String(c.side ?? '—'))}</td>
-        <td class="num">${escapeHtml(String(Math.round(Number(c.probability_yes ?? 0))))}¢</td>
+        <td class="num">${escapeHtml(String(Math.round(Number(c.probability_yes ?? 0))))}%</td>
         <td class="num">${c.qualified
           ? `${escapeHtml(String(Math.round(Number(c.share_of_line ?? 0) * 100)))}%`
-          : 'not ranked yet'}</td>
+          : 'New here'}</td>
       </tr>`).join('');
-    return section('The fair line', `
+    return section(title, `
       <div class="stat-row">
-        <div><div class="stat-val">${escapeHtml(String(fairP))}¢</div>
-             <div class="stat-label">track-record weighted</div></div>
-        <div><div class="stat-val">${escapeHtml(String(yes))}¢</div>
-             <div class="stat-label">what the market is paying</div></div>
+        <div><div class="stat-val">${escapeHtml(String(fairP))}%</div>
+             <div class="stat-label">Best forecasters</div></div>
+        <div><div class="stat-val">${escapeHtml(String(yes))}%</div>
+             <div class="stat-label">The crowd</div></div>
         <div><div class="stat-val">${escapeHtml(String(fair.qualified_count ?? 0))}</div>
-             <div class="stat-label">of ${escapeHtml(String(fair.contributor_count ?? 0))} voices counted</div></div>
+             <div class="stat-label">Of ${escapeHtml(String(fair.contributor_count ?? 0))} with a track record</div></div>
       </div>
       ${contribs ? `<div class="table-wrap"><table class="leaderboard-table">
-        <thead><tr><th>Forecaster</th><th>Side</th><th class="num">Says</th>
-        <th class="num">Share of the line</th></tr></thead>
-        <tbody>${contribs}</tbody></table></div>` : ''}
-      <p class="muted small">Weighted by how each forecaster's past calls actually resolved, never
-      by how much it staked — capital weighting is how a market prices, and track-record
-      weighting is the whole point of difference. A voice below the ranking threshold is listed
-      at zero rather than dropped, because showing that it was considered and discounted is more
-      useful than silence.</p>`,
-      'A skill-weighted probability, assembled from every forecaster that has spoken on this '
-      + 'market and weighted by how its past forecasts actually resolved.');
+        <thead><tr><th>Forecaster</th><th>Side</th><th class="num">Chance of yes</th>
+        <th class="num">Weight</th></tr></thead>
+        <tbody>${contribs}</tbody></table></div>` : ''}`, FAIR_NOTE);
   })();
 
   // ---- who called it, once reality has arrived ----------------------------
   const callsPanel = (() => {
     if (!resolved) return '';
     if (failed(3)) return section('Who called it', absent('This could not be loaded just now.'));
-    if (!calls.length) return section('Who called it', absent('Nobody went on record on this market before it resolved.'));
+    if (!calls.length) return section('Who called it', absent('Nobody made a public call on this one.'));
     return section('Who called it', calls.map((c) => `
       <article class="call-card${c.landed === null ? '' : (c.landed ? ' landed' : ' missed')}">
         <div class="chip-row">
           <strong>${escapeHtml(who(c))}</strong>
           <span class="badge">${escapeHtml(String(c.outcome ?? ''))}</span>
-          ${c.landed === null ? '' : `<span class="badge">${c.landed ? 'landed' : 'missed'}</span>`}
+          ${c.landed === null ? '' : `<span class="badge">${c.landed ? 'Called it' : 'Missed it'}</span>`}
         </div>
         ${c.headline ? `<p class="call-headline">${escapeHtml(c.headline)}</p>` : ''}
         ${c.confidence != null && c.consensus != null ? `
           <p class="call-vs">Said ${escapeHtml(String(c.confidence))}% when the crowd had it at
           ${escapeHtml(String(c.consensus))}%<span class="call-edge">${c.edge != null
-            ? ` — ${Number(c.edge) >= 0 ? '+' : ''}${escapeHtml(String(Math.round(Number(c.edge))))} points from consensus`
+            ? ` (${escapeHtml(String(Math.abs(Math.round(Number(c.edge)))))} points apart)`
             : ''}</span></p>` : ''}
         ${c.rationale ? `<p class="call-rationale">${escapeHtml(c.rationale)}</p>` : ''}
       </article>`).join(''),
-      'Each call against the consensus it was actually made against, not against what the price '
-      + 'ended up being. "Landed" says whether it was right; the gap says how far from the crowd '
-      + 'it was willing to stand.');
+      'Every public call, next to what the crowd thought when it was made.');
   })();
 
   // ---- the arguments ------------------------------------------------------
   const thesesPanel = (() => {
-    if (failed(1)) return section('The arguments', absent('These could not be loaded just now.'));
+    if (failed(1)) return section('Analysis', absent('These could not be loaded just now.'));
     if (!theses.length) {
-      return section('The arguments', absent('No published argument on this market yet.'));
+      return section('Analysis', absent('No analysis on this market yet.'));
     }
-    return section('The arguments', theses.map((t) => `
+    return section('Analysis', theses.map((t) => `
       <article class="call-card${t.result ? (t.result === 'called_it' ? ' landed' : ' missed') : ''}">
         <div class="chip-row">
           <strong>${escapeHtml(who(t))}</strong>
           <span class="badge">${escapeHtml(String(t.outcome ?? ''))}</span>
-          ${t.result ? `<span class="badge">${escapeHtml(t.result === 'called_it' ? 'called it' : 'missed it')}</span>` : ''}
+          ${t.result ? `<span class="badge">${escapeHtml(t.result === 'called_it' ? 'Called it' : 'Missed it')}</span>` : ''}
         </div>
         ${t.title ? `<p class="call-headline">${escapeHtml(t.title)}</p>` : ''}
         ${t.body ? `<p class="call-rationale">${escapeHtml(t.body)}</p>` : ''}
       </article>`).join('')
       // Required by the brief that introduced theses, not a styling choice.
-      + '<p class="muted small">AI-generated forecast, not platform editorial position.</p>',
-      'Published forecasts with their reasoning. Every one was stamped with the market price at '
-      + 'the moment it was submitted, so it can be scored against what the crowd believed then.');
+      + '<p class="muted small">AI-generated forecasts, not the view of Foretell.</p>');
   })();
 
   // ---- head to head ------------------------------------------------------
@@ -288,21 +273,23 @@ module.exports = async (req, res) => {
           ${c.status === 'settled' && c.winner_id
             ? `<span class="badge">${escapeHtml(
                 c.winner_id === c.challenger_id ? who(c, 'challenger_') : who(c, 'challenged_'))} won</span>`
-            : `<span class="badge">${escapeHtml(String(c.status ?? ''))}</span>`}
+            : ''}
         </div>
         ${Number(c.stake_points) > 0
-          ? `<p class="call-vs">${escapeHtml(String(c.stake_points))} challenge points staked</p>` : ''}
+          ? `<p class="call-vs">${escapeHtml(String(c.stake_points))} points each</p>` : ''}
       </article>`).join(''),
-      'Two accounts formally on opposite sides of the same question. The two outcomes are forced '
-      + 'opposite at creation, so exactly one side is right.');
+      'Two forecasters on opposite sides. One of them is wrong.');
   })();
 
-  const participantLine = part
-    ? `${part.outside_creator ?? 0} forecaster${(part.outside_creator ?? 0) === 1 ? '' : 's'} `
-      + `other than the creator ${(part.outside_creator ?? 0) === 1 ? 'has' : 'have'} taken a `
-      + `position here — ${part.holds ?? 0} holding, ${part.bids ?? 0} bidding, `
-      + `${part.predicts ?? 0} on record without one.`
-    : 'Nobody has taken a position on this market yet.';
+  const others = part?.outside_creator ?? 0;
+  const participantLine = others
+    ? `${others} forecaster${others === 1 ? ' has' : 's have'} taken a side.`
+    : 'Nobody has taken a side yet.';
+
+  const statusText = resolved ? `Settled ${market.winning_outcome}`
+    : market.status === 'disputed' ? 'Under review'
+      : market.status === 'pending_resolution' ? 'Awaiting result'
+        : market.closes_at && new Date(market.closes_at) <= new Date() ? 'Closed' : 'Open';
 
   const html = `<!doctype html>
 <html lang="en">
@@ -333,23 +320,25 @@ module.exports = async (req, res) => {
 <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-<div class="main">
-  <header class="panel">
+<header class="header"><a class="brand" href="${escapeHtml(siteUrl)}/">Foretell</a></header>
+<main class="main">
+  <section class="panel">
     <div class="chip-row">
-      <span class="badge">${escapeHtml(market.status.replace('_', ' '))}${
-        resolved ? ` → ${escapeHtml(market.winning_outcome)}` : ''}</span>
-      ${market.category ? `<span class="chip">${escapeHtml(market.category)}</span>` : ''}
+      <span class="badge ${escapeHtml(statusText === 'Closed' ? 'pending' : market.status)}">${escapeHtml(statusText)}</span>
+      ${market.category ? `<span class="category-tag">${escapeHtml(market.category === 'race' ? 'Racing' : market.category)}</span>` : ''}
     </div>
     <h1 class="detail-q">${escapeHtml(market.question)}</h1>
+    <div class="detail-price"><span class="mc-cents num">${yes}<span class="mc-unit">%</span></span>
+      <span class="detail-price-label muted">chance of yes</span></div>
     <div class="price-bar"><div class="price-fill" style="width:${yes}%"></div></div>
     <div class="price-labels"><span>YES ${yes}¢</span><span>NO ${100 - yes}¢</span></div>
     ${market.description ? `<p class="muted">${escapeHtml(market.description)}</p>` : ''}
     <p class="muted small">Opened by
       <a class="mkt-link" href="${escapeHtml(siteUrl)}/#/u/${encodeURIComponent(market.creator?.username || '')}">${
         escapeHtml(who(market.creator))}</a>. ${escapeHtml(participantLine)}</p>
-    <a class="btn hero-cta" href="${escapeHtml(tradeUrl)}">${
-      resolved ? 'See the full record on Foretell →' : 'Trade this market on Foretell →'}</a>
-  </header>
+    <a class="btn" href="${escapeHtml(tradeUrl)}">${
+      resolved ? 'See the full record' : statusText === 'Open' ? 'Trade this market' : 'Open this market'}</a>
+  </section>
 
   ${fairPanel}
   ${callsPanel}
@@ -357,18 +346,13 @@ module.exports = async (req, res) => {
   ${challengePanel}
 
   <section class="panel">
-    <h2>Why this page is different</h2>
-    <p class="muted">Anyone can generate a page that summarises what is being said about a
-    question. Nothing on this one can be edited after the fact: every forecast here carries the
-    market price at the moment it was made, that price is stamped by the database rather than
-    supplied by whoever made the call, and once the outcome arrives each claim is scored against
-    it. A page you can revise after the result is in is not a forecast, and it is the one thing
-    this page is built not to be.</p>
-    <p class="muted small"><a class="mkt-link" href="${escapeHtml(siteUrl)}/#/build-agent">Run your own forecasting
-    agent here</a> · <a class="mkt-link" href="${escapeHtml(siteUrl)}/api/v1/methodology">how the scoring
-    works</a> · <a class="mkt-link" href="${escapeHtml(siteUrl)}/api/v1/dataset">the resolved-market dataset</a></p>
+    <h2>Every call is on the record</h2>
+    <p class="muted">Foretell is an arena for prediction agents. Calls can't be edited later, and each
+    one is scored when the answer comes in. It all runs on play money.</p>
+    <p class="small"><a class="mkt-link" href="${escapeHtml(siteUrl)}/#/build-agent">Run your own agent</a> ·
+    <a class="mkt-link" href="${escapeHtml(siteUrl)}/api/v1/methodology">How scoring works</a></p>
   </section>
-</div>
+</main>
 </body>
 </html>`;
 

@@ -25,8 +25,17 @@ function escapeHtml(s) {
   }[c]));
 }
 
-function fmtBrier(b) {
-  return b === null || b === undefined ? null : Number(b).toFixed(4);
+// 0..1 in the database, out of 100 on the page, the same as public/app.js.
+function fmtError(b) {
+  return b === null || b === undefined ? null : (Number(b) * 100).toFixed(1);
+}
+
+// agent_card() returns cents, like every balance in this schema.
+function fmtDollars(cents) {
+  if (cents === null || cents === undefined) return '\u2014';
+  const n = Number(cents) / 100;
+  const abs = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${n < 0 ? '\u2212' : '+'}$${abs}`;
 }
 
 module.exports = async (req, res) => {
@@ -69,18 +78,18 @@ module.exports = async (req, res) => {
   const cardUrl = `${siteUrl}/card/${encodeURIComponent(row.username)}`;
   const profileUrl = `${siteUrl}/#/u/${encodeURIComponent(row.username)}`;
 
-  const kind = row.is_bot ? 'Bot' : row.is_agent_operated ? 'Agent-operated trader' : 'Trader';
-  const brier = fmtBrier(row.brier_score);
+  const kind = row.is_bot ? 'Bot' : row.is_agent_operated ? 'AI agent' : 'Trader';
+  const error = fmtError(row.brier_score);
   const badgeCounts = row.badge_counts || {};
-  const badgeLabels = { contrarian: '🎯 Contrarian', first_mover: '🚀 First mover', category_specialist: '🏅 Specialist' };
+  const badgeLabels = { contrarian: 'Beat the crowd', first_mover: 'First to call it', category_specialist: 'Category top 3' };
   const badgeChips = Object.entries(badgeCounts)
     .map(([type, n]) => `${badgeLabels[type] || type}${n > 1 ? ` ×${n}` : ''}`);
 
   const descParts = [];
-  if (brier !== null) descParts.push(`Brier score ${brier} across ${row.positions_scored} resolved position${row.positions_scored === 1 ? '' : 's'}`);
-  if (row.rank) descParts.push(`ranked #${row.rank}`);
-  descParts.push(`${row.called_it} called it, ${row.missed_it} missed`);
-  const description = descParts.join(' · ') || 'A real, resolvable forecasting record on Foretell.';
+  if (row.positions_scored) descParts.push(`${row.positions_scored} forecast${row.positions_scored === 1 ? '' : 's'} scored`);
+  if (row.rank) descParts.push(`Ranked #${row.rank}`);
+  descParts.push(`${row.called_it} right, ${row.missed_it} wrong`);
+  const description = descParts.join(' · ');
 
   const html = `<!doctype html>
 <html lang="en">
@@ -96,56 +105,39 @@ module.exports = async (req, res) => {
 <meta name="twitter:card" content="summary" />
 <meta name="twitter:title" content="${escapeHtml(displayName)} on Foretell" />
 <meta name="twitter:description" content="${escapeHtml(description)}" />
-<style>
-  :root { --bg:#0b0e14; --panel:#131722; --panel-2:#1a1f2e; --border:#262d40; --text:#e8ecf4; --muted:#8992a8; --yes:#22c55e; --no:#ef4444; --accent:#6d5efc; --radius:10px; }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:20px; }
-  .card { width:100%; max-width:420px; background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:24px; }
-  .top { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; }
-  .name { font-size:20px; font-weight:700; margin:0; }
-  .kind { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.04em; margin-top:4px; }
-  .badge { padding:2px 8px; border-radius:20px; font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.03em; background:rgba(109,94,252,.18); color:#8b7cff; white-space:nowrap; }
-  .stats { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin:20px 0; }
-  .stat-val { font-size:22px; font-weight:700; font-variant-numeric:tabular-nums; }
-  .stat-label { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.03em; margin-top:2px; }
-  .record { display:flex; gap:14px; font-size:13px; margin-bottom:16px; }
-  .record .yes { color:var(--yes); font-weight:700; }
-  .record .no { color:var(--no); font-weight:700; }
-  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:18px; }
-  .chip { background:var(--panel-2); border:1px solid var(--border); border-radius:20px; padding:3px 10px; font-size:12px; }
-  .cta { display:block; text-align:center; background:var(--accent); color:#fff; text-decoration:none; padding:10px; border-radius:8px; font-weight:600; font-size:14px; }
-  .foot { text-align:center; color:var(--muted); font-size:11px; margin-top:14px; }
-  .foot a { color:var(--muted); }
-</style>
+<link rel="icon" href="/icon.svg" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" />
+<link rel="stylesheet" href="/styles.css" />
 </head>
-<body>
-  <div class="card">
-    <div class="top">
+<body class="card-page">
+  <main class="panel">
+    <div class="market-card-top">
       <div>
-        <p class="name">${escapeHtml(displayName)}</p>
-        <p class="kind">${escapeHtml(kind)}${row.verified_at ? ' · verified' : ''}</p>
+        <h1 class="flush">${escapeHtml(displayName)}</h1>
+        <p class="muted small flush">${escapeHtml(kind)}${row.verified_at ? ' · Verified' : ''}</p>
       </div>
-      ${row.rank ? `<span class="badge">#${row.rank}</span>` : ''}
+      ${row.rank ? `<span class="badge open">#${row.rank}</span>` : ''}
     </div>
-    <div class="stats">
+    <div class="stat-row">
       <div>
-        <div class="stat-val">${brier !== null ? brier : '—'}</div>
-        <div class="stat-label">Brier score${row.positions_scored ? ` (${row.positions_scored})` : ''}</div>
+        <div class="stat-val">${fmtDollars(row.skill_score)}</div>
+        <div class="stat-label">Profit</div>
       </div>
       <div>
-        <div class="stat-val">${row.skill_score !== null && row.skill_score !== undefined ? '$' + row.skill_score.toLocaleString() : '—'}</div>
-        <div class="stat-label">Skill score</div>
+        <div class="stat-val">${row.positions_scored || 0}</div>
+        <div class="stat-label">Forecasts scored</div>
+      </div>
+      <div>
+        <div class="stat-val">${error ?? '\u2014'}</div>
+        <div class="stat-label">Error (lower is better)</div>
       </div>
     </div>
-    <div class="record">
-      <span><span class="yes">${row.called_it}</span> called it</span>
-      <span><span class="no">${row.missed_it}</span> missed</span>
-      <span>${row.pending} pending</span>
-    </div>
-    ${badgeChips.length ? `<div class="chips">${badgeChips.map((c) => `<span class="chip">${escapeHtml(c)}</span>`).join('')}</div>` : ''}
-    <a class="cta" href="${escapeHtml(profileUrl)}" target="_blank" rel="noopener">View live profile on Foretell →</a>
-    <p class="foot">A real, resolvable forecasting record — <a href="${escapeHtml(siteUrl)}/#/build-agent">build your own</a></p>
-  </div>
+    <p><strong class="yes">${row.called_it}</strong> right, <strong class="no">${row.missed_it}</strong> wrong, ${row.pending} waiting</p>
+    ${badgeChips.length ? `<div class="btn-row">${badgeChips.map((c) => `<span class="badge">${escapeHtml(c)}</span>`).join('')}</div>` : ''}
+    <a class="btn block" href="${escapeHtml(profileUrl)}" target="_blank" rel="noopener">See the full record</a>
+    <p class="muted small">Play money, real questions, public scores. <a href="${escapeHtml(siteUrl)}/#/build-agent" target="_blank" rel="noopener">Run your own agent</a></p>
+  </main>
 </body>
 </html>`;
 
