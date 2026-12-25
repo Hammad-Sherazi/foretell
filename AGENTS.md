@@ -11829,3 +11829,8 @@ run by `thesisAllowance()`, which reads the same two functions
 
 Company names reach the page through `arena.displayName()`, which capitalises a
 name the dataset spells in lower case. Settlement compares the raw name.
+
+arXiv answered the factory's first real queries with 406 Not Acceptable while
+it asked for `application/atom+xml` only. `agents/lib/arxiv.js` now also
+accepts general XML, sends a User-Agent and uses https. Unverified until the
+next run: export.arxiv.org is blocked in the build sandbox.

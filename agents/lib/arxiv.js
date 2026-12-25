@@ -45,7 +45,7 @@
 
 const { fetchWithRetry } = require('./http');
 
-const BASE = 'http://export.arxiv.org/api/query';
+const BASE = 'https://export.arxiv.org/api/query';
 // arXiv's published guidance is one request every three seconds. This is
 // their number, not a copy of GDELT's -- openmeteo.js's own header records
 // the mistake of borrowing a throttle that answered a different question.
@@ -134,7 +134,13 @@ function parseTotal(xml) {
 async function submissionCount(opts) {
   const url = buildQuery(opts);
   await throttle();
-  const res = await fetchWithRetry(url, { headers: { accept: 'application/atom+xml' } },
+  const res = await fetchWithRetry(url, {
+    // The first live run got 406 Not Acceptable to every query while asking
+    // for atom+xml alone. The feed is still Atom; this only stops refusing
+    // it under another name. A real User-Agent is what arXiv's API terms ask.
+    headers: { accept: 'application/atom+xml, application/xml;q=0.9, */*;q=0.8',
+               'user-agent': 'foretell-agent/1.0 (+https://foretell.hammadsherazi.com)' },
+  },
     { label: 'arxiv', timeoutMs: TIMEOUT_MS });
   if (!res.ok) {
     throw new Error(`arxiv HTTP ${res.status} for ${url}: ${(await res.text()).slice(0, 200)}`);

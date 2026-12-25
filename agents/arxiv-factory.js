@@ -120,7 +120,7 @@ module.exports = async function runArxivFactory({ supabaseUrl, headers, config, 
         source: 'arxiv', category: p.arxiv_category, term: p.term || null,
         window: { from: p.window_start, to: p.window_end },
         threshold: Number(p.threshold), actual_count: actual,
-        verify: `GET http://export.arxiv.org/api/query?search_query=cat:${p.arxiv_category}`
+        verify: `GET https://export.arxiv.org/api/query?search_query=cat:${p.arxiv_category}`
           + (p.term ? `+AND+all:%22${encodeURIComponent(p.term)}%22` : '')
           + `+AND+submittedDate:[${p.window_stamp_start}+TO+${p.window_stamp_end}]&max_results=0`
           + ` and read opensearch:totalResults`,
