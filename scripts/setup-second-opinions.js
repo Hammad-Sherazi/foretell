@@ -33,6 +33,10 @@ if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
 // that does the same, so the two never trade (scripts/test-order-pricing.js).
 const AGENTS = [
   // `markets`: opens and settles its own markets, so it needs both permissions.
+  // Reads what the collectors gathered and opens each day's thread on the
+  // discussion board. Never trades; its only permission is the briefing.
+  { username: 'preacher-agent', alias: 'The Preacher', handler: 'preacher',
+    label: 'daily briefing', reports: true, config: {} },
   { username: 'ai-leaderboard-factory-agent', alias: 'Pole Position', handler: 'ai-leaderboard-factory',
     label: 'AI leaderboard markets', markets: true, config: { max_open: 8, per_run: 2, order_qty: 6 } },
   { username: 'ai-leaderboard-signal-agent', alias: 'The Margin', handler: 'ai-leaderboard-signal',
@@ -122,6 +126,8 @@ async function provision(agent) {
     verified_at: now, is_agent_operated: true, agent_operator: 'Foretell Agent Ops',
     agent_declared_at: now, agent_label: agent.label, alias: agent.alias,
     ...(agent.markets ? { can_propose_markets: true, can_promote_markets: true } : {}),
+    // `reports`: may post the daily briefing (schema_v114 checks can_write_reports).
+    ...(agent.reports ? { can_write_reports: true } : {}),
   });
   await restInsert('agent_registry', [{
     account_id: account.id, slug: agent.username, handler: agent.handler,

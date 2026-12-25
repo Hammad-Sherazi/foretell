@@ -137,6 +137,38 @@ const catalogue = [
     assert.deepStrictEqual(missing, [], `the log writes columns the table does not have, and PostgREST refuses the whole batch: ${missing}`);
   });
 
-  if (attempted < 8) { process.exitCode = 1; console.log(`only ${attempted} of 8 tests ran`); }
+  await test('the ramp hands each run its share of the day\'s calls, never more than is left', () => {
+    const { rampCallsForRun } = fresh();
+    assert.strictEqual(rampCallsForRun({ dailyCap: 30, callsToday: 0, runsPerDay: 6 }), 5);
+    assert.strictEqual(rampCallsForRun({ dailyCap: 30, callsToday: 28, runsPerDay: 6 }), 2, 'gave more than the day had left');
+    assert.strictEqual(rampCallsForRun({ dailyCap: 30, callsToday: 40, runsPerDay: 6 }), 0);
+    assert.strictEqual(rampCallsForRun({ dailyCap: 0, callsToday: 0, runsPerDay: 6 }), 0);
+  });
+
+  await test('a run past its call allowance stops asking, whatever money is left', async () => {
+    process.env.OPENROUTER_API_KEY = 'k';
+    const llm = fresh();
+    llm.configureModels(catalogue, ['a/one']);
+    llm.setRunCallBudget(1);
+    let calls = 0;
+    const real = global.fetch;
+    global.fetch = async () => { calls++; return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'At 5 and 6.' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0 } }) }; };
+    try {
+      await llm.explainThesis({ prompt: 'p', facts: ['5', '6'], fallback: null });
+      assert.strictEqual(await llm.explainThesis({ prompt: 'p', facts: ['5', '6'], fallback: 'OWN' }), 'OWN');
+    } finally { global.fetch = real; }
+    assert.strictEqual(calls, 1, 'the ramp\'s call cap was ignored');
+    delete process.env.OPENROUTER_API_KEY;
+  });
+
+  await test('the orchestrator climbs the ramp before each run, and a failed read allows no calls', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'agents', 'orchestrator.js'), 'utf8');
+    const body = src.slice(src.indexOf('async function prepareModels('), src.indexOf('\nasync function main('));
+    assert.ok(/llm_ramp_tick/.test(body), 'the ramp is never consulted');
+    assert.ok(/llm\.setRunCallBudget\(calls\)/.test(body), 'the ramp\'s allowance is read and then not applied');
+    assert.ok(/catch \(e\) \{\s*llm\.setRunBudgetUsd\(0\);\s*llm\.setRunCallBudget\(0\)/.test(body), 'a failed read still allows calls');
+  });
+
+  if (attempted < 11) { process.exitCode = 1; console.log(`only ${attempted} of 11 tests ran`); }
   console.log(`\n${passed} of ${attempted} passed`);
 })();

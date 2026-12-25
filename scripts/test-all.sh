@@ -36,6 +36,8 @@ SUITES=(
   agent-contracts
   ai-leaderboard
   models
+  board
+  agent-config
   setup-passwords
   threshold
   congress

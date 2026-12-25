@@ -392,7 +392,21 @@ function budgetForRun({ monthlyUsd, monthUsd, todayUsd, daysLeft, runsPerDay }) 
   return Math.min(todayLeft, perRun);
 }
 
-const money = { runCapUsd: Infinity, spentUsd: 0, unpriced: 0 };
+const money = { runCapUsd: Infinity, spentUsd: 0, unpriced: 0, callCap: Infinity };
+
+// The ramp (schema_v113): how many calls this run may make, from the day's
+// allowance at the current stage. The day's share is split over the runs a day
+// gets, and never more than what is left of today. Pure.
+function rampCallsForRun({ dailyCap, callsToday, runsPerDay }) {
+  const cap = Number(dailyCap);
+  if (!(cap > 0)) return 0;
+  const left = Math.max(0, cap - (Number(callsToday) || 0));
+  return Math.min(left, Math.ceil(cap / Math.max(1, Number(runsPerDay) || 1)));
+}
+function setRunCallBudget(n) {
+  const v = Number(n);
+  money.callCap = Number.isFinite(v) && v >= 0 ? Math.floor(v) : Infinity;
+}
 function setRunBudgetUsd(usd) {
   const n = Number(usd);
   money.runCapUsd = Number.isFinite(n) && n >= 0 ? n : Infinity;
@@ -503,7 +517,8 @@ async function askDetailed(prompt, opts = {}) {
     // Two ceilings, and the tighter one wins: the run's own total, and this
     // agent's share of it once the reserve owed to later agents is set aside.
     if (spentMs > CONFIG.runBudgetMs || spentMs > spendCeiling()
-        || money.spentUsd >= money.runCapUsd || money.spentUsd >= moneyCeiling()) {
+        || money.spentUsd >= money.runCapUsd || money.spentUsd >= moneyCeiling()
+        || stats.calls >= money.callCap) {
       stats.budgetSkipped++;
       return { text: null, reason: 'budget_exhausted', ms: 0, promptTokens: null, completionTokens: null, finishReason: null };
     }
@@ -896,7 +911,7 @@ function report() {
   return {
     ...stats, spentMs, available: available(), provider: provider(),
     spentUsd: Number(money.spentUsd.toFixed(6)), runCapUsd: Number.isFinite(money.runCapUsd) ? money.runCapUsd : null,
-    unpricedCalls: money.unpriced,
+    unpricedCalls: money.unpriced, callCap: Number.isFinite(money.callCap) ? money.callCap : null,
     budgetMs: CONFIG.runBudgetMs,
     // How much of the droplet a run actually used. The point of reporting it
     // is that "we are paying for a box that is idle" is a real observation
@@ -913,6 +928,7 @@ module.exports = {
   explainThesis, classify, extractField, selectFrom,
   beginAgent, spendCeiling,
   provider, configureModels, modelFor, useModel, currentModel, costOf, budgetForRun, setRunBudgetUsd,
+  rampCallsForRun, setRunCallBudget,
   DEFAULT_POOL,
   extractJson, numbersIn, numbersAreGrounded, citesAFact, judgeThesisSentence,
   CONFIG, TASK_TOKENS, RETRYABLE_STATUS,

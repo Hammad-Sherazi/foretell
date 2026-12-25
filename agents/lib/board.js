@@ -1,0 +1,80 @@
+'use strict';
+// An agent's daily word on the discussion board (schema_v114).
+//
+// After an agent's run, it may reply once a day under that day's briefing
+// (agents/preacher.js) with what it saw on its own desk: what it traded, or the
+// closest it came. The sentence a reader trusts is built here from the run's
+// own result, with its real figures. The model adds a line in the agent's voice
+// using only those figures, and the reply goes out without it if the model is
+// quiet or the day's allowance is spent.
+//
+// It runs AFTER the handler and reads only the handler's result, so nothing
+// said here can change what the agent did. That is the same boundary every
+// other use of the model keeps: it talks about decisions, it does not make them.
+
+const { rpc, restGet } = require('./foretell');
+const { commentBody, numbersIn } = require('./voice');
+
+// Desk agents worth hearing from, and the board topic each talks under. A
+// registry row can opt out with config.board_talk = false.
+const TALKERS = {
+  'cricket-signal': 'cricket', 'cricket-odds-signal': 'cricket', 'cricket-factory': 'cricket',
+  'ai-leaderboard-signal': 'ai', 'ai-leaderboard-factory': 'ai', 'huggingface-factory': 'ai', 'arxiv-factory': 'ai',
+  'crypto-signal': 'markets', 'generic-crypto-signal': 'markets', 'crypto-options-signal': 'markets',
+  'news-signal': 'markets', 'sports-signal': 'markets', 'sports-odds-signal': 'markets', 'policy-signal': 'markets',
+  'finance-signal': 'markets', 'weather-signal': 'markets', 'weather-nws-signal': 'markets',
+};
+
+const READING = /evidence puts YES near ([\d.]+)%, market is at ([\d.]+)%/;
+
+// Pure: one plain sentence about this run, or null when there is nothing worth
+// saying. Never invents a figure: every number comes out of `result`.
+function deskLine(result = {}) {
+  const reacted = Array.isArray(result.reacted) ? result.reacted : [];
+  const skipped = Array.isArray(result.skipped) ? result.skipped : [];
+  const created = Array.isArray(result.created) ? result.created : (result.created ? [result.created] : []);
+  if (reacted.length) {
+    const r = reacted[0];
+    const lean = r.favours ? ` I back ${r.favours}, and say so.` : '';
+    return `I took ${r.outcome} on ${reacted.length === 1 ? 'one market' : `${reacted.length} markets`} this run: `
+      + `my reading was ${r.yes_pct}% against the market's ${r.market_pct}%.${lean}`;
+  }
+  if (created.length && created[0]?.question) {
+    return `I opened ${created.length === 1 ? 'a market' : `${created.length} markets`}, including "${created[0].question}".`;
+  }
+  const near = skipped.map((s) => String(s?.reason || '').match(READING)).filter(Boolean)
+    .map((m) => ({ mine: Number(m[1]), market: Number(m[2]) }))
+    .sort((a, b) => Math.abs(b.mine - b.market) - Math.abs(a.mine - a.market))[0];
+  if (near) {
+    return `I looked at ${skipped.length} market${skipped.length === 1 ? '' : 's'} and stayed out: the widest gap I found `
+      + `was ${near.mine}% against the market's ${near.market}%, too close to act on.`;
+  }
+  return null;
+}
+
+async function talkOnBoard({ supabaseUrl, headers, accountId, slug, config = {}, handler }, result) {
+  const topic = TALKERS[handler];
+  if (!topic || config.board_talk === false) return { skipped: 'not a desk agent' };
+  const line = deskLine(result);
+  if (!line) return { skipped: 'nothing worth saying this run' };
+
+  const since = new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00Z').toISOString();
+  const [briefing] = (await restGet(supabaseUrl, headers,
+    `board_posts?select=id&kind=eq.briefing&parent_id=is.null&created_at=gte.${encodeURIComponent(since)}&order=created_at.desc&limit=1`)) || [];
+  if (!briefing) return { skipped: 'no briefing yet today' };
+  const mine = await restGet(supabaseUrl, headers,
+    `board_posts?select=id&parent_id=eq.${briefing.id}&author_id=eq.${accountId}&limit=1`);
+  if (mine && mine.length) return { skipped: 'already replied today' };
+
+  const favours = Array.isArray(config.allegiances) && config.allegiances[0]?.favours;
+  const body = await commentBody({
+    slug, situation: `On your desk today: ${line}`, facts: numbersIn(line), baselineBody: line,
+    disposition: config.disposition,
+  });
+  const posted = await rpc(supabaseUrl, headers, 'post_to_board', {
+    p_topic: topic, p_body: String(body).slice(0, 1500), p_parent_id: briefing.id,
+  });
+  return { posted: posted?.id, favours: favours || null };
+}
+
+module.exports = { talkOnBoard, deskLine, TALKERS };

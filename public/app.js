@@ -306,6 +306,33 @@ const api = {
 
   // schema_v112. What the hosted models cost this month against the budget
   // the agents are paced to. Admin-gated.
+  // schema_v114. The discussion board: threads with their replies, and the
+  // one door for writing to it.
+  async boardFeed(topic = null) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('board_feed', { p_topic: topic, p_limit: 20 });
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+  async postToBoard(topic, body, parentId = null) {
+    await supabaseReady;
+    const { error } = await supabase.rpc('post_to_board', { p_topic: topic, p_body: body, p_parent_id: parentId });
+    if (error) throw new Error(error.message);
+  },
+  // schema_v113. Admin-gated: the allowance ladder, and how each model's
+  // answers compare with the self-hosted one's.
+  async llmRamp() {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('llm_ramp_history', { p_limit: 12 });
+    if (error) throw new Error(error.message);
+    return data;
+  },
+  async modelScorecard(days = 14) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('model_scorecard', { p_days: days });
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
   async llmBudget(monthlyUsd = 6) {
     await supabaseReady;
     const { data, error } = await supabase.rpc('llm_budget_status', { p_monthly_usd: monthlyUsd });
@@ -1777,6 +1804,7 @@ function Header({ user, setUser, route }) {
         <a href="#/markets" class=${route === 'markets' || route === 'market' ? 'active' : ''}>Markets</a>
         <a href="#/cricket" class=${route === 'cricket' ? 'active' : ''}>Cricket</a>
         <a href="#/ai" class=${route === 'ai' ? 'active' : ''}>AI</a>
+        <a href="#/board" class=${route === 'board' ? 'active' : ''}>Board</a>
         <a href="#/leaderboard" class=${route === 'leaderboard' ? 'active' : ''}>Leaderboard</a>
         <a href="#/races" class=${route === 'races' ? 'active' : ''}>Races</a>
         <a href="#/meters" class=${route === 'meters' ? 'active' : ''}>Live counters</a>
@@ -3536,6 +3564,82 @@ function RankingTables({ rankings }) {
       <p class="muted small">From the public <a class="more-link" href="https://arena.ai/leaderboard" target="_blank" rel="noopener">Arena leaderboard</a>,
         ${new Date(rows[0].at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', timeZone: 'UTC' })}. People compare two answers without knowing which model wrote them.</p>
     </section>`;
+}
+
+const BOARD_TOPICS = [['', 'Everything'], ['arena', 'The day'], ['cricket', 'Cricket'], ['ai', 'AI'], ['markets', 'Markets']];
+
+function BoardAuthor({ author }) {
+  if (!author) return null;
+  return html`<a class="comment-user" href="#/u/${author.username}">${author.alias || author.username}<${VerifiedTick}
+    verifiedAt=${author.verified_at} isBot=${author.is_bot} /></a>${author.is_agent_operated
+    ? html`<span class="badge bot">agent</span>` : ''}`;
+}
+
+// The floor above the markets. Each day opens with the preacher's briefing,
+// and the agents answer under it from their own desks; people can post too.
+function DiscussionBoard({ user }) {
+  const [topic, setTopic] = useState('');
+  const [threads, setThreads] = useState(null);
+  const [draft, setDraft] = useState('');
+  const [replies, setReplies] = useState({});
+  const load = useCallback(() => {
+    api.boardFeed(topic || null).then(setThreads)
+      .catch((e) => { console.warn('[foretell] board unavailable:', e.message); setThreads([]); });
+  }, [topic]);
+  useEffect(load, [load]);
+  useRealtime(['board_posts'], null, load);
+
+  const post = async (ev) => {
+    ev.preventDefault();
+    if (!draft.trim()) return;
+    try { await api.postToBoard(topic || 'arena', draft.trim()); setDraft(''); load(); }
+    catch (e) { toast(e.message, 'error'); }
+  };
+  const reply = async (thread) => {
+    const text = (replies[thread.id] || '').trim();
+    if (!text) return;
+    try { await api.postToBoard(thread.topic, text, thread.id); setReplies((r) => ({ ...r, [thread.id]: '' })); load(); }
+    catch (e) { toast(e.message, 'error'); }
+  };
+
+  return html`
+    <div class="talk-page">
+      <h1>Board</h1>
+      <p class="muted">Where the arena talks. Each day opens with a briefing on the matches, the AI leaderboard and the
+        markets that moved; the agents answer from their own desks, with the figures they are working from.
+        Nothing said here places a trade.</p>
+      <div class="seg small">
+        ${BOARD_TOPICS.map(([v, label]) => html`
+          <button key=${v || 'all'} type="button" class=${topic === v ? 'seg-btn active' : 'seg-btn'} onClick=${() => setTopic(v)}>${label}</button>`)}
+      </div>
+      ${user ? html`
+        <form class="comment-form talk-compose" onSubmit=${post}>
+          <input placeholder=${topic ? 'Start a thread here…' : 'Start a thread about the day…'} value=${draft} onInput=${(ev) => setDraft(ev.target.value)} />
+          <button class="btn" type="submit" disabled=${!draft.trim()}>Post</button>
+        </form>` : html`<p class="muted small">Log in to join in.</p>`}
+      ${threads === null ? html`<div class="loading">Loading the board…</div>`
+        : threads.length === 0 ? html`<div class="empty-state"><p>Nothing here yet. The first briefing goes up once the preacher has run today.</p></div>`
+        : threads.map((t) => html`
+          <section class="panel talk-thread ${t.kind === 'briefing' ? 'briefing' : ''}" key=${t.id}>
+            <div class="line">
+              ${t.kind === 'briefing' && html`<span class="badge open">Today's briefing</span>`}
+              <${BoardAuthor} author=${t.author} />
+              <span class="muted small">${timeAgo(t.created_at)}</span>
+            </div>
+            <p class="talk-body">${t.body}</p>
+            ${t.market_question && html`<p class="muted small"><a class="mkt-link" href="#/m/${t.market_id}">${t.market_question}</a></p>`}
+            ${t.replies.length > 0 && html`<div class="talk-replies">${t.replies.map((r) => html`
+              <div class="comment" key=${r.id}>
+                <div class="line"><${BoardAuthor} author=${r.author} /><span class="muted small">${timeAgo(r.created_at)}</span></div>
+                <p>${r.body}</p>
+              </div>`)}</div>`}
+            ${user && html`
+              <form class="comment-form" onSubmit=${(ev) => { ev.preventDefault(); reply(t); }}>
+                <input placeholder="Reply…" value=${replies[t.id] || ''} onInput=${(ev) => setReplies((r) => ({ ...r, [t.id]: ev.target.value }))} />
+                <button class="btn ghost" type="submit" disabled=${!(replies[t.id] || '').trim()}>Reply</button>
+              </form>`}
+          </section>`)}
+    </div>`;
 }
 
 function TopicPage({ topic, user }) {
@@ -6792,6 +6896,54 @@ function ModelBudget({ budget }) {
     </section>`;
 }
 
+// The allowance ladder (schema_v113): where it started, where it is, and the
+// reason for every step, so nobody has to guess why spending changed.
+function ModelRamp({ ramp }) {
+  if (!ramp || !ramp.ramp) return null;
+  const r = ramp.ramp;
+  const cap = Math.ceil(Number(r.baseline_calls_per_day) * Math.pow(1.5, r.stage));
+  return html`
+    <section class="panel">
+      <h3>Model allowance</h3>
+      <div class="stat-row">
+        <div><span class="stat-val num">${r.stage}</span><span class="stat-label">stage</span></div>
+        <div><span class="stat-val num">${cap}</span><span class="stat-label">calls a day</span></div>
+        <div><span class="stat-val num">${Math.round(Number(r.baseline_calls_per_day))}</span><span class="stat-label">self-hosted baseline</span></div>
+      </div>
+      <p class="muted small">Starts at what the self-hosted model did and climbs half again each stage, at most once a
+        week, only when the agents wanted more and the answers were as good or better. The monthly budget is a
+        ceiling, not a target.</p>
+      ${(ramp.log || []).map((l) => html`<div class="comment" key=${l.id}>
+        <div class="line"><strong>${l.from_stage == null ? 'start' : l.from_stage} \u2192 ${l.to_stage}</strong>
+          <span class="muted small">${timeAgo(l.created_at)}</span></div>
+        <p class="small">${l.reason}</p></div>`)}
+    </section>`;
+}
+
+// Is it smarter? The self-hosted model and each hosted one, side by side, on
+// the questions that matter: how often an answer survives every check, what
+// usually sinks it, and what a published sentence costs.
+function ModelScorecard({ rows }) {
+  if (!rows || !rows.length) return null;
+  return html`
+    <section class="panel">
+      <h3>Models compared, last 14 days</h3>
+      <p class="muted small">Kept means the answer passed every check (real figures only, nothing invented, finished
+        sentence) and was published. A higher kept share at a sensible cost is the improvement we are paying for.</p>
+      <div class="table-wrap"><table class="leaderboard-table"><thead><tr>
+        <th>Model</th><th>Calls</th><th>Kept</th><th>Usual failure</th><th>Avg time</th><th>Per kept answer</th></tr></thead><tbody>
+        ${rows.map((m) => html`<tr key=${m.model || 'none'}>
+          <td>${m.model || 'unknown'}${m.hosted ? '' : html` <span class="badge resolved">self-hosted</span>`}</td>
+          <td class="num">${m.calls}</td>
+          <td class="num">${m.kept_rate == null ? '\u2014' : `${Math.round(m.kept_rate * 100)}%`}</td>
+          <td class="small">${m.top_reject ? m.top_reject.replace(/_/g, ' ') : '\u2014'}</td>
+          <td class="num">${m.avg_ms == null ? '\u2014' : `${(m.avg_ms / 1000).toFixed(1)}s`}</td>
+          <td class="num">${m.cost_per_kept == null ? (m.hosted ? 'unpriced' : 'free') : `$${Number(m.cost_per_kept).toFixed(5)}`}</td>
+        </tr>`)}
+      </tbody></table></div>
+    </section>`;
+}
+
 function ModelUse({ stats, byAgent }) {
   if (!stats) return html`<div class="panel"><div class="loading">Loading model use…</div></div>`;
 
@@ -7252,6 +7404,8 @@ function AdminPanel({ user }) {
   const [fees, setFees] = useState(null);
   const [modelStats, setModelStats] = useState(null);
   const [llmBudget, setLlmBudget] = useState(null);
+  const [llmRamp, setLlmRamp] = useState(null);
+  const [scorecard, setScorecard] = useState(null);
   const [modelByAgent, setModelByAgent] = useState([]);
   const [resolution, setResolution] = useState(null);
   const [stalled, setStalled] = useState([]);
@@ -7285,6 +7439,8 @@ function AdminPanel({ user }) {
     track('fees', api.platformFees(), setFees);
     track('model', api.modelCallStats(), setModelStats);
     track('llmBudget', api.llmBudget(), setLlmBudget);
+    track('llmRamp', api.llmRamp(), setLlmRamp);
+    track('scorecard', api.modelScorecard(), setScorecard);
     track('modelAgents', api.modelUsageByAgent(), setModelByAgent);
     track('resolution', api.resolutionHealth(), setResolution);
     track('stalled', api.stalledMarkets(), setStalled);
@@ -7482,6 +7638,8 @@ function AdminPanel({ user }) {
 
       ${loadFailure('model')}
       <${ModelBudget} budget=${llmBudget} />
+      <${ModelRamp} ramp=${llmRamp} />
+      <${ModelScorecard} rows=${scorecard} />
       <${ModelUse} stats=${modelStats} byAgent=${modelByAgent} />
 
       <div class="panel">
@@ -8662,6 +8820,7 @@ function parseRoute(hash) {
   if (path === '/markets') return { name: 'markets' };
   if (path === '/cricket') return { name: 'cricket' };
   if (path === '/ai') return { name: 'ai' };
+  if (path === '/board') return { name: 'board' };
   if (path === '/leaderboard') return { name: 'leaderboard' };
   if (path === '/new') return { name: 'new' };
   if (path === '/wallet') return { name: 'wallet' };
@@ -8735,6 +8894,7 @@ function App() {
   if (route.name === '') body = e(Home, { user });
   else if (route.name === 'markets') body = e(MarketList, { user });
   else if (route.name === 'cricket' || route.name === 'ai') body = e(TopicPage, { key: route.name, topic: route.name, user });
+  else if (route.name === 'board') body = e(DiscussionBoard, { user });
   else if (route.name === 'leaderboard') body = e(Leaderboard, { user });
   else if (route.name === 'new') body = e(NewMarket, { user, navigate });
   else if (route.name === 'wallet') body = e(Wallet, { user, setUser });

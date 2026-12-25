@@ -14,6 +14,7 @@
 
 const path = require('path');
 const { fetchWithRetry, fetchWithTimeout, jsonOrThrow } = require('./lib/http');
+const { talkOnBoard } = require('./lib/board');
 const llm = require('./lib/llm');
 const { chooseStrategy } = require('./lib/racing');
 const { rpc, restGet } = require('./lib/foretell');
@@ -176,8 +177,24 @@ async function prepareModels(supabaseUrl, serviceHeaders) {
     llm.setRunBudgetUsd(cap);
     console.log(`  model budget: $${Number(b.month_usd).toFixed(2)} of $${monthly} spent this month, `
       + `$${Number(b.today_usd).toFixed(3)} today, up to $${cap.toFixed(3)} this run`);
+
+    // The ramp: the $6 is a ceiling, not a target. Calls start at what the
+    // self-hosted model was doing and climb a stage only when the agents
+    // wanted more and the answers held up (schema_v113).
+    const rr = await fetchWithTimeout(`${supabaseUrl}/rest/v1/rpc/llm_ramp_tick`, {
+      method: 'POST', headers: serviceHeaders, body: JSON.stringify({ p_monthly_usd: monthly }),
+    });
+    const ramp = await jsonOrThrow(rr, 'llm_ramp_tick');
+    const calls = llm.rampCallsForRun({
+      dailyCap: ramp.daily_call_cap, callsToday: ramp.calls_today,
+      runsPerDay: Number(process.env.LLM_RUNS_PER_DAY || 6),
+    });
+    llm.setRunCallBudget(calls);
+    console.log(`  model ramp: stage ${ramp.stage}, ${ramp.daily_call_cap} calls a day `
+      + `(${ramp.calls_today} used today), up to ${calls} this run -- ${ramp.last_reason}`);
   } catch (e) {
     llm.setRunBudgetUsd(0);
+    llm.setRunCallBudget(0);
     console.error('  could not read the model budget, so this run spends nothing:', e.message);
   }
 }
@@ -532,6 +549,19 @@ async function main() {
         slug: agent.slug,
       }), AGENT_DEADLINE_MS, agent.slug);
       console.log('  result:', JSON.stringify(result));
+
+      // One reply a day on the discussion board, from this run's own result
+      // (agents/lib/board.js). After the handler, so it can only talk about
+      // what was done. Best-effort: a board hiccup is not an agent failure.
+      try {
+        const said = await talkOnBoard({
+          supabaseUrl: SUPABASE_URL, headers, accountId: agent.account_id, slug: agent.slug,
+          config: agent.config || {}, handler: agent.handler,
+        }, result);
+        if (said.posted) console.log('  board: replied under today\'s briefing');
+      } catch (e) {
+        console.error('  board:', e.message);
+      }
 
       await recordAgentOutcome(agent.id, result);
     } catch (e) {
