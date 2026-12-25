@@ -32,7 +32,7 @@ jobs:
     # budget spent twice by two schedules that cannot see each other.
     # Scheduled runs only. A manual dispatch still works anywhere, so
     # renaming the repo cannot silently stop the fleet with no way to run it.
-    if: github.event_name != 'schedule' || github.repository == 'Hammad-Sherazi/foretell'
+    if: github.event_name != 'schedule' || github.repository == 'Hammad-Sherazi/Fortell-Prediction-Market'
     env:
       # Lifted to job level so the steps below can branch on whether the
       # secret exists. `if:` cannot read `secrets` directly; it can read

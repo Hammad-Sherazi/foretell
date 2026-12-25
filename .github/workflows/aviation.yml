@@ -53,7 +53,7 @@ jobs:
     # budget spent twice by two schedules that cannot see each other.
     # Scheduled runs only. A manual dispatch still works anywhere, so
     # renaming the repo cannot silently stop the fleet with no way to run it.
-    if: github.event_name != 'schedule' || github.repository == 'Hammad-Sherazi/foretell'
+    if: github.event_name != 'schedule' || github.repository == 'Hammad-Sherazi/Fortell-Prediction-Market'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

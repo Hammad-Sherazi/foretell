@@ -55,6 +55,7 @@ SUITES=(
   cricket
   cricketdata
   openapi
+  workflow-repo
   sports-odds
   migration-ledger
   aviation-observer

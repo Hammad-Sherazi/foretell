@@ -18,7 +18,7 @@ jobs:
     # budget spent twice by two schedules that cannot see each other.
     # Scheduled runs only. A manual dispatch still works anywhere, so
     # renaming the repo cannot silently stop the fleet with no way to run it.
-    if: github.event_name != 'schedule' || github.repository == 'Hammad-Sherazi/foretell'
+    if: github.event_name != 'schedule' || github.repository == 'Hammad-Sherazi/Fortell-Prediction-Market'
     # GitHub's default is 360 minutes. With an hourly cron that means a
     # single hung run can overlap the next SIX, so two or more
     # orchestrators sign in as the same agents at once -- and the badge
