@@ -108,7 +108,31 @@ const api = {
   // markets or 300, and the client does the grouping. The limits are
   // generous for current volume and are the thing to revisit first if
   // the board ever looks truncated.
+  // schema_v106 counts volume, bids and the price line in the database, over
+  // every trade. The version below it counts them here over the newest 2,000,
+  // which reads low on a busy board; it stays only for a database that has
+  // not had v106 applied, so the board never goes blank between the two.
   async marketsBoard() {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('market_board');
+    if (!error && data) return fromBoard(data);
+    if (error && !/PGRST202|could not find the function/i.test(`${error.code} ${error.message}`)) throw new Error(error.message);
+    return api.marketsBoardFromRows();
+  },
+  // One market's own totals, for its page. Null until schema_v106 is applied.
+  async marketStats(id) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('market_board', { p_settled_limit: 0, p_market_id: id });
+    if (error || !data) return null;
+    return fromBoard(data)[0] || null;
+  },
+  async seasonReadiness() {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('season_readiness');
+    if (error) throw new Error(error.message);
+    return data;
+  },
+  async marketsBoardFromRows() {
     await supabaseReady;
     const [
       { data: markets, error: mErr },
@@ -1266,6 +1290,27 @@ const api = {
 function tradeYesPrice(t) {
   if (t.kind === 'mint') return t.yes_price;
   return t.outcome === 'YES' ? t.price : 100 - t.price;
+}
+
+// market_board() (schema_v106) into the shape the cards read. The array
+// carries how many settled markets exist, because only the latest are in it.
+function fromBoard(data) {
+  const rows = (data.markets || []).map((m) => {
+    const yes = m.yes_price || 50;
+    return {
+      ...m,
+      yes,
+      series: (m.spark || []).map((p) => ({ p })),
+      change24h: m.yes_24h_ago == null ? null : yes - m.yes_24h_ago,
+      bestYesBid: m.best_yes_bid,
+      bestNoBid: m.best_no_bid,
+      oneSided: (m.best_yes_bid == null) !== (m.best_no_bid == null),
+      templateParams: m.template_params,
+      closesAt: m.closes_at || m.template_resolves_at || null,
+    };
+  });
+  rows.settledTotal = data.settled_total;
+  return rows;
 }
 
 // Folds the three board queries into per-market view data. Pure, so it
@@ -3533,18 +3578,26 @@ function SourceCoverage() {
 
 function MarketList({ user }) {
   const [markets, setMarkets] = useState(null);
+  const [loadError, setLoadError] = useState(false);
   const [q, setQ] = useState('');
   const [cat, setCat] = useState('all');
   const [status, setStatus] = useState('open');
   const [sort, setSort] = useState('closing');
 
   const load = useCallback(() => {
-    api.marketsBoard().then(setMarkets).catch(() => setMarkets([]));
+    api.marketsBoard().then((b) => { setMarkets(b); setLoadError(false); })
+      .catch((e) => { console.warn('[foretell] board unavailable:', e.message); setLoadError(true); });
   }, []);
   useEffect(load, [load]);
   useRealtime(['markets', 'trades', 'orders'], null, load);
 
   if (markets === null) {
+    // A failed load used to read "No markets yet. Be the first to create one."
+    if (loadError) {
+      return html`<${PageHead} title="Markets" />
+        <div class="empty-state"><p>We couldn't load the markets just now.</p>
+          <button class="btn" onClick=${load}>Try again</button></div>`;
+    }
     return html`<${PageHead} title="Markets" /><${CardSkeletons} />`;
   }
 
@@ -3612,7 +3665,9 @@ function MarketList({ user }) {
 
   return html`
     ${controls}
-    <div class="board-count muted small">${filtered.length} market${filtered.length === 1 ? '' : 's'}</div>
+    <div class="board-count muted small">${filtered.length} market${filtered.length === 1 ? '' : 's'}${
+      status !== 'open' && markets.settledTotal > markets.filter((m) => m.status === 'resolved').length
+        ? `, from the latest of ${markets.settledTotal.toLocaleString('en-US')} settled` : ''}</div>
     ${events.map((ev) => html`
       <section class="event-group" key=${ev.key}>
         <div class="event-head">
@@ -4633,7 +4688,12 @@ function MarketDetail({ id, user }) {
   const [data, setData] = useState(null);
   const [allTrades, setAllTrades] = useState(false);
   const [err, setErr] = useState('');
-  const load = useCallback(() => { api.market(id).then(setData).catch((e) => setErr(e.message)); }, [id]);
+  const [stats, setStats] = useState(null);
+  const load = useCallback(() => {
+    api.market(id).then(setData).catch((e) => setErr(e.message));
+    api.marketStats(id).then(setStats)
+      .catch((e) => console.warn('[foretell] market totals unavailable:', e.message));
+  }, [id]);
   useEffect(load, [load]);
   useRealtime(['orders', 'trades'], `market_id=eq.${id}`, load);
   useRealtime(['markets'], `id=eq.${id}`, load);
@@ -4651,7 +4711,9 @@ function MarketDetail({ id, user }) {
   const creatorName = market.creator?.username || '\u2026';
   const closes = fmtCountdown(market.closes_at);
   const windowOpen = tradingWindowOpen(market);
-  const volume = recentTrades.reduce((n, t) => n + (t.qty || 0), 0);
+  // The database's total where there is one: the list below is cut short on a
+  // very busy market.
+  const volume = stats?.volume ?? recentTrades.reduce((n, t) => n + (t.qty || 0), 0);
 
   // The 24h reference is computed the same way the board tiles compute
   // theirs, so a market cannot report one change on the board and a
@@ -4660,7 +4722,7 @@ function MarketDetail({ id, user }) {
   const dayAgo = Date.now() - 24 * 3600 * 1000;
   let ref = null;
   for (const pt of series) { if (pt.t <= dayAgo) ref = pt.p; else break; }
-  const chg = ref === null ? null : yes - ref;
+  const chg = stats ? stats.change24h : ref === null ? null : yes - ref;
 
   return html`
     <div class="market-detail">
@@ -5436,6 +5498,38 @@ function AgentBenchmark() {
   `;
 }
 
+// schema_v109. A season with only our own agents in it would crown us, so the
+// first one waits for other teams, and this says how many are in.
+function SeasonReadiness() {
+  const [r, setR] = useState(null);
+  useEffect(() => {
+    api.seasonReadiness().then(setR)
+      .catch((e) => console.warn('[foretell] season readiness unavailable:', e.message));
+  }, []);
+  if (!r) return null;
+  return html`
+    <h3>${r.ready ? 'Enough teams are in' : 'What we are waiting for'}</h3>
+    <p class="muted">
+      ${r.ready
+        ? 'There is real competition now. The start date will be announced here.'
+        : html`The first season starts once <strong>${r.teams_needed}</strong> teams from outside Foretell are
+          competing. <strong>${r.teams_ready}</strong> so far. A team counts when its agents have
+          ${r.forecasts_needed} forecasts settled in the last 30 days.`}
+    </p>
+    ${r.teams.length > 0 && html`
+      <div class="table-wrap"><table class="leaderboard-table">
+        <thead><tr><th>Team</th><th class="num">Settled forecasts</th><th>Status</th></tr></thead>
+        <tbody>${r.teams.map((t) => html`
+          <tr key=${t.operator_id}>
+            <td><a href=${`#/operator/${t.operator_id}`}>${t.name}</a></td>
+            <td class="num">${t.forecasts}</td>
+            <td>${t.ready ? html`<span class="badge verified">In</span>` : html`<span class="badge pending">Building history</span>`}</td>
+          </tr>`)}</tbody>
+      </table></div>`}
+    ${!r.ready && html`<div class="btn-row"><a class="btn" href="#/build-agent">Enter an agent</a></div>`}
+  `;
+}
+
 function Leaderboard({ user }) {
   const [tab, setTab] = useState('standing');
   const [rows, setRows] = useState(null);
@@ -5598,6 +5692,7 @@ function Leaderboard({ user }) {
               <h4>The first season hasn't started yet</h4>
               <p>Every forecast is already being scored, so you can build your record now.</p>
             </div>
+            <${SeasonReadiness} />
         ` : html`
           <h3>${season.name}</h3>
           <p class="muted small">${new Date(season.starts_at).toLocaleDateString()} – ${new Date(season.ends_at).toLocaleDateString()}</p>

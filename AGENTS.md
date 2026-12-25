@@ -11720,7 +11720,38 @@ strings once per call site; do not add `${' '}` by hand.
   attach is retried once; `market_id` is the primary key, so a duplicate means
   the first try landed.
 
-**Known and not fixed:** `marketsBoard()` computes volume and sparklines in
-the browser from the newest 2,000 trades and orders, and PostgREST commonly
-caps a response at 1,000. As the board grows, volume will read low with no
-error. That wants a server-side board read, in its own migration.
+## The board's totals, second opinions, and when a season may start (v106-v109)
+
+**v106 `market_board()`** counts volume, best bids, the 24h reference and a
+~40-point price line in SQL, over every trade. The browser had been adding up
+the newest 2,000 trades and orders, so a busy board read LOW and nothing said
+so. It returns one jsonb value because PostgREST's row cap would otherwise cut
+the replacement short too. Every unsettled market is always in it; settled ones
+are the latest 200 with `settled_total` beside them. The old browser path stays
+only for a database without v106 (PGRST202) and any other error is shown.
+Found alongside: `trades` had **no index on `market_id`**, so every
+`score_market_trades()` and `market_price_at()` scanned the whole table.
+
+**v107** finishes what v100 started. v100 took the market maker off
+`standing_scores()` and `fair_line()`; it still counted in `brier_scores()`,
+`brier_scores_by_category()` (and so in badges), `season_leaderboard()`,
+`crown_season_champion()` and `benchmark_candidates()`. Left alone on purpose:
+`leaderboard()` ranks money, `operator_standing()` promises a whole roster, and
+`agent_benchmark()` answers for accounts the caller names.
+
+**v108 and two agents** that read what nobody else in their category reads:
+`weather-nws-signal` (the US Weather Service's edited forecast, US cities only)
+and `crypto-options-signal` (Deribit's implied volatility, BTC and ETH). The
+second ends the claim that crypto cannot disagree: two agents that agree on spot
+can still disagree on volatility, and a test holds spot still and flips the side
+with volatility alone. Both hand a reading to `agents/lib/opinion.js`, which
+gates, decides, publishes and orders the same way for any new agent. **Neither
+service has been called for real** -- both are unreachable from the build
+sandbox -- so their parsers are written from documentation and throw on any
+shape they do not know. `scripts/setup-second-opinions.js` provisions them and
+the odds agent, all disabled.
+
+**v109 `season_readiness()`** writes down "outside competition": three teams
+that are not ours, each with `standing_sandbox_threshold()` forecasts scored in
+30 days. `operators.is_house` marks ours and is set only by hand. It starts
+nothing; v32 made that a deliberate act in the SQL editor and it still is.

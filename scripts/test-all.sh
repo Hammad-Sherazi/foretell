@@ -32,6 +32,7 @@ SUITES=(
   race-forecaster
   garage
   devig
+  second-opinions
   threshold
   congress
   moltbook-claims

@@ -56,6 +56,9 @@ function test(name, fn) {
 // Both spellings, because both are live in this repo: the shared helper
 // and a direct REST call to the RPC.
 const FORECAST_CALLS = [
+  // agents/lib/opinion.js, which places the order for a handler that
+  // supplies only a reading.
+  /\btradeOpinion\s*\(/,
   /\bplaceOrder\s*\(/,
   /\bsubmitBotSignal\s*\(/,
   /rpc\/place_order/,
@@ -296,6 +299,8 @@ const EVIDENCE_CLIENTS = new Set([
   'fred',         // macro series
   'moltbook',     // an external platform's posts
   'oddsapi',      // a bookmaker's head-to-head line, de-vigged
+  'nws',          // the US Weather Service's own edited forecast
+  'deribit',      // what option buyers pay for volatility
   'cricket',      // Sportmonks fixtures and scorecards
 ]);
 
@@ -309,7 +314,8 @@ const KNOWN_NOT_INDEPENDENT = {
     'a price threshold has ONE public driver and one obvious method, so every '
     + 'participant reads spot and applies the same log-normal. Named in '
     + 'docs/scope-heterogeneous-evidence.md as structurally incapable of a '
-    + 'two-sided book. Do not add agents here expecting disagreement.',
+    + 'two-sided book. The exemption covers agents that read SPOT. '
+    + 'crypto-options-signal reads implied volatility, which spot does not contain.',
 };
 
 // One level of transitivity, because it is load-bearing: discover.js
@@ -335,7 +341,7 @@ function evidenceOfLib(lib) {
 // That distinction was found by the scan rather than by me, which is the
 // only reason to run a check against the real repository before trusting
 // its rule.
-const ORDER_CALLS = [/\bplaceOrder\s*\(/, /rpc\/place_order/, /'place_order'/, /"place_order"/];
+const ORDER_CALLS = [/\btradeOpinion\s*\(/, /\bplaceOrder\s*\(/, /rpc\/place_order/, /'place_order'/, /"place_order"/];
 const tradesOrders = (handler) => ORDER_CALLS.some((re) => re.test(code(handler)));
 
 // Split so the transitive hop can be exercised on a synthetic source. No

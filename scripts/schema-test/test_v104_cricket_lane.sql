@@ -15,8 +15,8 @@ begin
   -- function's grants, v64 got four things wrong in each of two
   -- functions. Every lane that existed before v104 must still exist.
   select count(*) into v_n from public.signal_handler_categories();
-  if v_n <> 11 then
-    raise exception 'the map holds % rows, expected 11 -- the re-emit dropped a lane', v_n;
+  if v_n < 11 then
+    raise exception 'the map holds % rows, expected at least 11 -- the re-emit dropped a lane', v_n;
   end if;
   if not exists (select 1 from public.signal_handler_categories()
                   where handler = 'race-forecaster' and category = 'race')

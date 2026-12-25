@@ -926,6 +926,22 @@ test('race statuses are ones the database uses', () => {
   for (const st of used) assert.ok(allowed.includes(`'${st}'`), `no race is ever "${st}"`);
 });
 
+test('the board shows the database totals, and says so when it cannot', () => {
+  // The browser used to add up the newest 2,000 trades, which reads low on a
+  // busy board with no error anywhere.
+  const board = APP.slice(APP.indexOf('async marketsBoard()'), APP.indexOf('async marketsBoardFromRows()'));
+  assert.match(board, /rpc\('market_board'\)/);
+  assert.match(board, /PGRST202/, 'any failure would fall back to the undercounting path');
+  assert.match(APP.slice(APP.indexOf('function MarketDetail(')), /stats\?\.volume/);
+  const list = APP.slice(APP.indexOf('function MarketList('), APP.indexOf('function MarketList(') + 4000);
+  assert.ok(!/catch\(\(\) => setMarkets/.test(list), 'a failed load reads as an empty platform');
+});
+
+test('the season page says what the first season is waiting for', () => {
+  assert.match(APP.slice(APP.indexOf('\nfunction Leaderboard(')), /<\$\{SeasonReadiness\}/);
+  assert.match(APP, /teams_needed/);
+});
+
 test('shared pages use the site stylesheet, not their own colours', () => {
   for (const f of SHARED_PAGES) {
     const src = read(f);
