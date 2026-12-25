@@ -11834,3 +11834,10 @@ arXiv answered the factory's first real queries with 406 Not Acceptable while
 it asked for `application/atom+xml` only. `agents/lib/arxiv.js` now also
 accepts general XML, sends a User-Agent and uses https. Unverified until the
 next run: export.arxiv.org is blocked in the build sandbox.
+The next run got 500 instead, with an error feed whose reason the client cut
+off. It now asks for `max_results=1` (zero is the likeliest cause) and reports
+the feed's `<summary>`, so a further failure names itself.
+
+**Cricket's first live run** opened who-wins and first-innings-runs markets on
+a real Big Bash match, and `cricket-signal` traded both runs markets from the
+bowling side's record. Sportmonks answered in the shape the parser expected.

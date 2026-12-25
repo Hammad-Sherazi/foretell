@@ -122,7 +122,7 @@ module.exports = async function runArxivFactory({ supabaseUrl, headers, config, 
         threshold: Number(p.threshold), actual_count: actual,
         verify: `GET https://export.arxiv.org/api/query?search_query=cat:${p.arxiv_category}`
           + (p.term ? `+AND+all:%22${encodeURIComponent(p.term)}%22` : '')
-          + `+AND+submittedDate:[${p.window_stamp_start}+TO+${p.window_stamp_end}]&max_results=0`
+          + `+AND+submittedDate:[${p.window_stamp_start}+TO+${p.window_stamp_end}]&max_results=1`
           + ` and read opensearch:totalResults`,
       });
       result.resolved.push({ market_id: row.market_id, actual, outcome });

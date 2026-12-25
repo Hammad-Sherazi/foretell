@@ -112,10 +112,10 @@ function buildQuery({ category, term, from, to }) {
     parts.push(`all:"${clean.replace(/"/g, '')}"`);
   }
   parts.push(`submittedDate:[${stamp(from)}+TO+${stamp(to)}]`);
-  // max_results=0 asks for the COUNT without any entries, which is both
-  // the whole point and far kinder to arXiv than paging through results
-  // we would throw away.
-  return `${BASE}?search_query=${parts.join('+AND+')}&max_results=0`;
+  // One entry, not zero: only the count is used, but the live service
+  // answered every max_results=0 query with an error. One entry costs arXiv
+  // almost nothing and is still far kinder than paging through results.
+  return `${BASE}?search_query=${parts.join('+AND+')}&max_results=1`;
 }
 
 const TOTAL_RE = /<opensearch:totalResults[^>]*>\s*(\d+)\s*<\/opensearch:totalResults>/i;
@@ -131,6 +131,14 @@ function parseTotal(xml) {
   return Number.isFinite(n) ? n : null;
 }
 
+// arXiv reports a bad query as an Atom feed whose one entry carries the
+// reason in <summary>. The first 200 characters of that feed are XML
+// boilerplate, which is all the first live error showed.
+function errorText(body) {
+  const m = String(body).match(/<summary[^>]*>([\s\S]*?)<\/summary>/);
+  return (m ? m[1] : String(body)).replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+
 async function submissionCount(opts) {
   const url = buildQuery(opts);
   await throttle();
@@ -143,7 +151,7 @@ async function submissionCount(opts) {
   },
     { label: 'arxiv', timeoutMs: TIMEOUT_MS });
   if (!res.ok) {
-    throw new Error(`arxiv HTTP ${res.status} for ${url}: ${(await res.text()).slice(0, 200)}`);
+    throw new Error(`arxiv HTTP ${res.status} for ${url}: ${errorText(await res.text())}`);
   }
   const xml = await res.text();
   const total = parseTotal(xml);
@@ -172,6 +180,7 @@ async function ratePerWindow({ category, term, windowHours, lookbackDays = 180 }
 }
 
 module.exports = {
+  errorText,
   CATEGORIES, categoryLabel, buildQuery, parseTotal, stamp,
   submissionCount, ratePerWindow,
   _reset() { gate = Promise.resolve(); lastAt = 0; },

@@ -43,9 +43,16 @@ check('an unknown category is refused rather than queried', () => {
   assert.throws(() => arxiv.buildQuery({ category: 'cs.XX', from: FROM, to: TO }),
     /not a known category/);
 });
-check('the count is asked for without fetching any entries', () => {
+check('the count is asked for with a single entry, which the live service accepts', () => {
   const q = arxiv.buildQuery({ category: 'cs.AI', from: FROM, to: TO });
-  assert.ok(q.includes('max_results=0'), q);
+  assert.ok(q.includes('max_results=1'), q);
+});
+check('an error feed reports its reason, not its boilerplate', () => {
+  const feed = `<?xml version='1.0' encoding='UTF-8'?><feed xmlns="http://www.w3.org/2005/Atom"><id>https://arxiv.org/api/x</id>
+    <entry><id>https://arxiv.org/api/errors#bad</id><title>Error</title>
+    <summary>max_results must be at least 1</summary></entry></feed>`;
+  assert.strictEqual(arxiv.errorText(feed), 'max_results must be at least 1');
+  assert.strictEqual(arxiv.errorText('plain text'), 'plain text');
 });
 
 // --- the one field read out of the XML ----------------------------------
