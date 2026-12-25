@@ -11804,3 +11804,28 @@ headlines for both.
 **Not verified:** Sportmonks, the odds service and the leaderboard dataset have
 never been called for real from this code. All three hosts are blocked in the
 build sandbox. Parsers throw on shapes they do not know.
+
+## The AI desk's first live day, and two limits it ran into
+
+`ai-leaderboard-factory` opened markets and posted standings on its first run;
+the leaderboard dataset answered, slowly enough that some pages needed a retry.
+
+**An agent was locked out by its own setup script.** Five setup scripts
+(arxiv, huggingface, manifold, quake, wikipedia) could store a new password in
+`agent_registry` for an account an earlier run had made, without giving the
+account that password. The orchestrator signs in with the stored one, so the
+agent could never sign in. They now set the password on the account first;
+`scripts/test-setup-passwords.js` runs each against an account that already
+exists. `scripts/repair-agent-login.js <slug>...` fixes an agent locked out
+this way and signs in to prove it.
+
+**A new account may post 5 theses a day** (`rate_limit_for`, tier 1), and a
+refused one also files an abuse signal. The AI factory opened six markets on
+day one and the sixth had no opening case; worse, the order and comment came
+after the case in one `try`, so that market got no first price either.
+`openMarket()` now runs the three steps separately, and `roomToOpen()` caps a
+run by `thesisAllowance()`, which reads the same two functions
+`enforce_rate_limit()` does. Any factory using `openMarket` should call it.
+
+Company names reach the page through `arena.displayName()`, which capitalises a
+name the dataset spells in lower case. Settlement compares the raw name.

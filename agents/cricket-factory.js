@@ -31,7 +31,7 @@ const cricketdata = require('./lib/cricketdata');
 const {
   dueTemplatedMarkets, sourceIsFilling, proposeResolution, restGet,
 } = require('./lib/foretell');
-const { openMarket } = require('./lib/opener');
+const { openMarket, roomToOpen } = require('./lib/opener');
 const { recordUpdates } = require('./lib/topics');
 
 const TEMPLATE = 'cricket_first_innings_total';
@@ -349,6 +349,8 @@ module.exports = async function runCricketFactory(ctx) {
       + `&markets.status=eq.open&markets.category=eq.${CATEGORY}`)) || []);
     let room = Math.min(cfg.per_run, cfg.max_open - open.length);
     if (room <= 0) { result.skipped.push(`${open.length} open already (cap ${cfg.max_open})`); return result; }
+    room = await roomToOpen(ctx, room, result);
+    if (room <= 0) return result;
 
     const gate = {};
     for (const t of [WINNER, TEMPLATE]) gate[t] = await sourceIsFilling(supabaseUrl, headers, t);

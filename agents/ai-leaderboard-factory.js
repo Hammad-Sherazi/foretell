@@ -15,7 +15,7 @@
 
 const { displayName, latestBoard, leaders, editionOn, pairs, addDays, BOARDS, SITE, DATASET } = require('./lib/arena');
 const { dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling, proposeResolution } = require('./lib/foretell');
-const { openMarket } = require('./lib/opener');
+const { openMarket, roomToOpen } = require('./lib/opener');
 const { recordUpdates } = require('./lib/topics');
 
 const LEADER = 'ai_leaderboard_leader';
@@ -199,6 +199,7 @@ module.exports = async function runAiLeaderboardFactory(ctx) {
   }
   let room = Math.min(cfg.per_run, cfg.max_open - open.size);
   if (room <= 0) result.skipped.push(`${open.size} open already (cap ${cfg.max_open})`);
+  room = await roomToOpen(ctx, room, result);
 
   for (const board of cfg.boards) {
     try {

@@ -115,7 +115,13 @@ const swapping = Array.from({ length: 73 }, (_, i) => ed((72 - i) * 5, Math.floo
     global.fetch = async (url, opts = {}) => {
       const u = decodeURIComponent(String(url)); const body = opts.body ? JSON.parse(opts.body) : null;
       const reply = (j) => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => j, text: async () => JSON.stringify(j) });
-      for (const [frag, fn] of Object.entries(routes)) if (u.includes(frag)) { calls.push(['fetch', u]); return reply(typeof fn === 'function' ? fn(u) : fn); }
+      for (const [frag, fn] of Object.entries(routes)) if (u.includes(frag)) {
+        calls.push(['fetch', u]);
+        const out = typeof fn === 'function' ? fn(u) : fn;
+        if (out && out.__refuse) return { ok: false, status: 400, headers: { get: () => null }, json: async () => out, text: async () => JSON.stringify({ message: out.__refuse }) };
+        if (body && frag.includes('/rpc/')) calls.push([frag.split('/rpc/')[1], body]);
+        return reply(out);
+      }
       if (u.includes('/rpc/')) {
         const fn = u.split('/rpc/')[1]; calls.push([fn, body]);
         if (fn === 'propose_market') return reply({ id: 'p' });
@@ -155,6 +161,25 @@ const swapping = Array.from({ length: 73 }, (_, i) => ed((72 - i) * 5, Math.floo
     }
     assert.strictEqual(w.of('place_order').length, 2);
     assert.strictEqual(w.of('comment')[0].user_id, 'me');
+  });
+
+  await test('a factory opens no more markets than it may argue for today', async () => {
+    const w = world({ routes: { ...board, '/rpc/trust_tier': 1, '/rpc/rate_limit_for': [{ max_events: 5, window_minutes: 1440 }],
+      'theses?author_id=eq.me': [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }] } });
+    const out = await require('../agents/ai-leaderboard-factory')(ctx({ boards: ['text'] }));
+    assert.strictEqual(out.created.length, 1, JSON.stringify(out.skipped));
+    assert.ok(out.skipped.some((x) => /1 more opening case/.test(x)), 'the reason for opening fewer is not given');
+    const since = Date.parse(decodeURIComponent(w.of('fetch').find((u) => u.includes('theses?author_id')).match(/created_at=gt\.([^&]+)/)[1]));
+    assert.ok(Math.abs(Date.now() - 1440 * 60e3 - since) < 60e3, 'counted cases over the wrong window');
+  });
+
+  await test('a refused case still leaves the market its first price and comment', async () => {
+    const w = world({ routes: { ...board, '/rpc/submit_thesis': { __refuse: 'rate limit reached for thesis -- try again later' } } });
+    const out = await require('../agents/ai-leaderboard-factory')(ctx({ boards: ['text'] }));
+    assert.strictEqual(out.created.length, 2);
+    assert.strictEqual(w.of('place_order').length, 2, 'no opening order after the case was refused');
+    assert.strictEqual(w.of('comment').length, 2);
+    assert.match(out.created[0].error, /^case: /);
   });
 
   await test('an open question is not asked again', async () => {
@@ -251,6 +276,6 @@ const swapping = Array.from({ length: 73 }, (_, i) => ed((72 - i) * 5, Math.floo
     for (const o of seen) assert.ok(llm.numbersAreGrounded(o.prompt, o.facts), `shown a figure it may not use: ${o.prompt}`);
   });
 
-  if (attempted < 18) { console.log(`FAIL  only ${attempted} of 18 tests ran`); process.exitCode = 1; }
+  if (attempted < 20) { console.log(`FAIL  only ${attempted} of 20 tests ran`); process.exitCode = 1; }
   console.log(`\n${passed} of ${attempted} passed`);
 })();

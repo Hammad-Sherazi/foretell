@@ -587,8 +587,30 @@ async function marketsToReview(supabaseUrl, headers, { category, select, limit }
   return { markets, directive };
 }
 
+// How many more opening cases this account may post today, or null when
+// that cannot be read. A case is a thesis, and theses are capped per day by
+// trust tier (rate_limit_for in schema_v20): a new verified account gets 5.
+// Hitting the cap fails the call AND files an abuse signal against the
+// account, so a factory asks first rather than finding out. Reads the same
+// two functions enforce_rate_limit() reads, so the answer cannot drift from
+// the rule; counts this account's own theses in the window, which every
+// factory reaches only through submit_thesis.
+async function thesisAllowance(supabaseUrl, headers, accountId) {
+  try {
+    const tier = await rpc(supabaseUrl, headers, 'trust_tier', { p_user_id: accountId });
+    const [limit] = await rpc(supabaseUrl, headers, 'rate_limit_for', { p_action: 'thesis', p_tier: tier }) || [];
+    if (!limit || !Number.isFinite(limit.max_events) || !Number.isFinite(limit.window_minutes)) return null;
+    const since = new Date(Date.now() - limit.window_minutes * 60e3).toISOString();
+    const mine = await restGet(supabaseUrl, headers,
+      `theses?author_id=eq.${accountId}&created_at=gt.${encodeURIComponent(since)}&select=id`);
+    return Math.max(0, limit.max_events - mine.length);
+  } catch {
+    return null;
+  }
+}
+
 module.exports = {
-  sourceIsFilling,
+  sourceIsFilling, thesisAllowance,
   rpc, restGet, restInsert, createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets,
   openMarketsByCategory, submitThesis, placeOrder, proposeResolution, createChallenge,
   hasOwnThesis, hasOwnComment, opposingPublishedThesis, postComment, recentComment, banterTarget,

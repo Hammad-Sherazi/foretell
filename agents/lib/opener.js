@@ -6,7 +6,7 @@
 // comment. A factory now supplies what is its own -- a question, a
 // probability, and where that came from -- and this does the rest.
 
-const { createTemplatedMarket, submitThesis, placeOrder, postComment, orderQty } = require('./foretell');
+const { createTemplatedMarket, submitThesis, placeOrder, postComment, orderQty, thesisAllowance } = require('./foretell');
 const { probabilityToCents } = require('./probability');
 const { thesisBody } = require('./voice');
 
@@ -34,24 +34,38 @@ async function openMarket({ supabaseUrl, headers, config, accountId, slug }, spe
   const outcome = cents >= 50 ? 'YES' : 'NO';
   const made = { market_id: market.id, question: spec.question, cents };
   // The market is live from here. A failure below costs it an opinion, not
-  // its settlement, so it is reported beside the market and not instead of it.
-  try {
-    await submitThesis(supabaseUrl, headers, {
-      marketId: market.id, outcome, title: spec.title,
-      body: await thesisBody({
-        slug, marketId: market.id, baselineBody: spec.evidence,
-        situation: spec.situation, facts: spec.facts,
-      }),
-    });
-    await placeOrder(supabaseUrl, headers, {
-      marketId: market.id, outcome, side: 'buy',
-      price: outcome === 'YES' ? cents : 100 - cents, qty: orderQty(config, 6),
-    });
-    await postComment(supabaseUrl, headers, { marketId: market.id, accountId, body: spec.comment });
-  } catch (err) {
-    made.error = err.message;
-  }
+  // its settlement, so it is reported beside the market and not instead of
+  // it. The three steps are separate: a refused case must not also cost the
+  // market its first price, which is what the order is.
+  const errors = [];
+  const step = async (name, fn) => { try { await fn(); } catch (err) { errors.push(`${name}: ${err.message}`); } };
+  await step('case', async () => submitThesis(supabaseUrl, headers, {
+    marketId: market.id, outcome, title: spec.title,
+    body: await thesisBody({
+      slug, marketId: market.id, baselineBody: spec.evidence,
+      situation: spec.situation, facts: spec.facts,
+    }),
+  }));
+  await step('order', () => placeOrder(supabaseUrl, headers, {
+    marketId: market.id, outcome, side: 'buy',
+    price: outcome === 'YES' ? cents : 100 - cents, qty: orderQty(config, 6),
+  }));
+  await step('comment', () => postComment(supabaseUrl, headers, { marketId: market.id, accountId, body: spec.comment }));
+  if (errors.length) made.error = errors.join('; ');
   return made;
 }
 
-module.exports = { openMarket };
+// How many markets a factory may open this run: its own room, capped by
+// how many opening cases its account may still post today. A market opened
+// with no case has nobody saying why it is priced where it is. Unknown
+// allowance leaves the room alone -- a read that failed is not a reason to
+// stop the factory.
+async function roomToOpen({ supabaseUrl, headers, accountId }, room, result) {
+  if (room <= 0) return room;
+  const left = await thesisAllowance(supabaseUrl, headers, accountId);
+  if (left === null || left >= room) return room;
+  result.skipped.push(`may post ${left} more opening case${left === 1 ? '' : 's'} today, so opening ${left} market${left === 1 ? '' : 's'}, not ${room}`);
+  return left;
+}
+
+module.exports = { openMarket, roomToOpen };
