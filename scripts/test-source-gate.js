@@ -147,7 +147,7 @@ const run = (o) => sourceIsFilling('https://x.test', {}, 'my_template', o.opts |
       const src = fs.readFileSync(path.join(dir, f), 'utf8');
       if (!src.includes('sourceIsFilling')) continue;
       const gate = src.indexOf('sourceIsFilling(supabaseUrl');
-      const create = src.indexOf('createTemplatedMarket(supabaseUrl');
+      const create = Math.max(src.indexOf('createTemplatedMarket(supabaseUrl'), src.indexOf('openMarket(ctx'));
       assert.ok(gate > 0 && create > 0, `${f}: could not locate both calls`);
       assert.ok(gate < create, `${f} creates the market before asking whether to`);
     }

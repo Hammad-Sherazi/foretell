@@ -1,5 +1,7 @@
 // GET /api/seo/sitemap  -> /sitemap.xml
 // GET /api/seo/robots   -> /robots.txt
+// GET /api/seo/cricket  -> /cricket
+// GET /api/seo/ai       -> /ai
 //
 // Two endpoints in one file, and the reason is a hard platform limit
 // rather than a design preference.
@@ -27,6 +29,7 @@ function escapeXml(s) {
 }
 
 const { marketIsIndexable, accountIsIndexable } = require('../../lib/indexable');
+const { render: renderTopic, TOPICS } = require('../../lib/topicpage');
 
 async function fetchRows(supabaseUrl, anonKey, path) {
   // A thrown fetch -- DNS, a dropped connection, a timeout -- used to
@@ -55,6 +58,7 @@ async function sitemap(req, res) {
 
   const urls = [
     { loc: `${siteUrl}/`, changefreq: 'hourly', priority: '1.0' },
+    ...Object.keys(TOPICS).map((t) => ({ loc: `${siteUrl}/${t}`, changefreq: 'hourly', priority: '0.9' })),
     { loc: `${siteUrl}/#/build-agent`, changefreq: 'monthly', priority: '0.5' },
   ];
 
@@ -137,13 +141,36 @@ Sitemap: ${siteUrl}/sitemap.xml
   res.status(200).send(body);
 }
 
+// Both reads degrade to nothing on their own (fetchRows never throws), and a
+// page with nothing on it asks not to be indexed.
+async function topicPage(topic, req, res) {
+  const { SUPABASE_URL, SUPABASE_ANON_KEY } = process.env;
+  let page = null;
+  let markets = [];
+  if (SUPABASE_URL && SUPABASE_ANON_KEY) {
+    const now = new Date().toISOString();
+    [page, markets] = await Promise.all([
+      fetch(`${SUPABASE_URL}/rest/v1/rpc/topic_page?p_topic=${topic}`, {
+        headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` },
+      }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetchRows(SUPABASE_URL, SUPABASE_ANON_KEY,
+        `markets?category=eq.${topic}&status=eq.open&or=(closes_at.is.null,closes_at.gt.${now})`
+        + '&select=id,question,yes_price&order=closes_at.asc&limit=20'),
+    ]);
+  }
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=300');
+  res.status(200).send(renderTopic(topic, { page, markets, siteUrl: `https://${req.headers.host}` }));
+}
+
 module.exports = async (req, res) => {
   // Vercel puts the [kind] segment on req.query; the rewrites in
-  // vercel.json only ever produce these two values.
+  // vercel.json only ever produce these values.
   const kind = req.query?.kind;
   if (kind === 'sitemap') return sitemap(req, res);
   if (kind === 'robots') return robots(req, res);
+  if (Object.hasOwn(TOPICS, kind || '')) return topicPage(kind, req, res);
   res.status(404).json({ error: 'not found' });
 };
 
-module.exports.KINDS = ['sitemap', 'robots'];
+module.exports.KINDS = ['sitemap', 'robots', ...Object.keys(TOPICS)];

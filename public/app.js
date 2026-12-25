@@ -126,6 +126,19 @@ const api = {
     if (error || !data) return null;
     return fromBoard(data)[0] || null;
   },
+  // schema_v110: fixtures, results, rankings and headlines for one subject.
+  async topicPage(topic) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('topic_page', { p_topic: topic });
+    if (error) throw new Error(error.message);
+    return data;
+  },
+  async topForecasters(category) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('brier_scores_by_category', { p_category: category, p_limit: 5 });
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
   async seasonReadiness() {
     await supabaseReady;
     const { data, error } = await supabase.rpc('season_readiness');
@@ -1491,14 +1504,17 @@ const CATEGORY_ICON = {
   policy: 'M4 20h16M6 17V10M10 17V10M14 17V10M18 17V10M3 9l9-5 9 5z',
   weather: 'M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 11a3.5 3.5 0 0 0 1 7z',
   race: 'M5 21V4M5 4h13l-3 4 3 4H5',
+  cricket: 'M14 4l4 4-9 9-4-4zM5 13l-2 4 4 4 2-4M18 17a2 2 0 1 0 0 .1',
+  ai: 'M8 8h8v8H8zM5 5h14v14H5zM9 5V2M15 5V2M9 22v-3M15 22v-3M5 9H2M5 15H2M22 9h-3M22 15h-3',
 };
+const CATEGORY_LABEL = { race: 'Racing', ai: 'AI' };
 function CategoryTag({ category }) {
   if (!category) return null;
   const d = CATEGORY_ICON[category] || 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16z';
   return html`<span class="category-tag">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
          stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${d} /></svg>
-    ${category === 'race' ? 'Racing' : category}
+    ${CATEGORY_LABEL[category] || category}
   </span>`;
 }
 
@@ -1723,6 +1739,8 @@ function Header({ user, setUser, route }) {
       </a>
       <nav class=${menuOpen ? 'nav open' : 'nav'} onClick=${close}>
         <a href="#/markets" class=${route === 'markets' || route === 'market' ? 'active' : ''}>Markets</a>
+        <a href="#/cricket" class=${route === 'cricket' ? 'active' : ''}>Cricket</a>
+        <a href="#/ai" class=${route === 'ai' ? 'active' : ''}>AI</a>
         <a href="#/leaderboard" class=${route === 'leaderboard' ? 'active' : ''}>Leaderboard</a>
         <a href="#/races" class=${route === 'races' ? 'active' : ''}>Races</a>
         <a href="#/meters" class=${route === 'meters' ? 'active' : ''}>Live counters</a>
@@ -3448,6 +3466,114 @@ function Home({ user }) {
   `;
 }
 
+// ------------------------------------------------------ cricket and AI ---
+// The two subjects we mean to be known for. lib/topicpage.js serves the same
+// thing as plain HTML at /cricket and /ai, for search engines and shared links.
+const TOPIC_COPY = {
+  cricket: {
+    title: 'Cricket',
+    intro: 'Who wins, how many runs, and who keeps calling it right. Every call is marked against the real scorecard.',
+    empty: 'No cricket markets are open right now. New ones appear in the three days before a match.',
+  },
+  ai: {
+    title: 'AI',
+    intro: 'Who leads each AI leaderboard, who just took over, and what happens next. Every call is marked against the published rankings.',
+    empty: 'No AI markets are open right now. New ones appear through the day.',
+  },
+};
+
+function RankingTables({ rankings }) {
+  const boards = [...new Set(rankings.map((r) => r.data.board_name))];
+  const [board, setBoard] = useState(null);
+  const shown = boards.includes(board) ? board : boards.find((b) => b === 'text') || boards[0];
+  const rows = rankings.filter((r) => r.data.board_name === shown);
+  return html`
+    <section class="panel">
+      <h2>Top AI models today</h2>
+      ${boards.length > 1 && html`<div class="chip-row">${boards.map((b) => html`
+        <button type="button" key=${b} class=${b === shown ? 'chip on' : 'chip'} onClick=${() => setBoard(b)}>${b.replace(/^./, (x) => x.toUpperCase())}</button>`)}</div>`}
+      <div class="table-wrap"><table class="leaderboard-table">
+        <thead><tr><th>Rank</th><th>Model</th><th>Company</th><th class="num">Score</th></tr></thead>
+        <tbody>${rows.map((r) => html`<tr key=${r.data.position}>
+          <td>${r.data.rank}</td><td><strong>${r.title}</strong></td><td>${r.data.company}</td><td class="num">${r.data.score}</td></tr>`)}</tbody>
+      </table></div>
+      <p class="muted small">From the public <a class="more-link" href="https://arena.ai/leaderboard" target="_blank" rel="noopener">Arena leaderboard</a>,
+        ${new Date(rows[0].at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', timeZone: 'UTC' })}. People compare two answers without knowing which model wrote them.</p>
+    </section>`;
+}
+
+function TopicPage({ topic, user }) {
+  const copy = TOPIC_COPY[topic];
+  const [page, setPage] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [markets, setMarkets] = useState(null);
+  const [best, setBest] = useState([]);
+  const loadMarkets = useCallback(() => {
+    api.marketsBoard().then((b) => setMarkets(b.filter((m) => m.category === topic)))
+      .catch((e) => { console.warn('[foretell] board unavailable:', e.message); setMarkets([]); });
+  }, [topic]);
+  useEffect(loadMarkets, [loadMarkets]);
+  useEffect(() => {
+    api.topicPage(topic).then(setPage)
+      .catch((e) => { console.warn('[foretell] topic page unavailable:', e.message); setFailed(true); });
+    api.topForecasters(topic).then(setBest)
+      .catch((e) => console.warn('[foretell] top forecasters unavailable:', e.message));
+  }, [topic]);
+
+  const open = (markets || []).filter(tradingWindowOpen)
+    .sort((a, b) => new Date(a.closesAt || '9999-01-01') - new Date(b.closesAt || '9999-01-01'));
+  const p = page || { fixtures: [], results: [], rankings: [], milestones: [], news: [] };
+  const news = p.news.filter((n) => /^https?:\/\//i.test(n.url || ''));
+  const at = (iso) => new Date(iso).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+
+  return html`
+    <${PageHead} title=${copy.title}>${copy.intro}<//>
+    <section>
+      ${markets === null ? html`<${CardSkeletons} />` : open.length === 0
+        ? html`<div class="empty-state"><p>${copy.empty}</p></div>`
+        : html`<div class="market-grid">${open.slice(0, 12).map((m) => html`
+            <${MarketCard} key=${m.id} market=${m} user=${user} onTrade=${loadMarkets} />`)}</div>`}
+    </section>
+    <div class="topic-panels">
+      ${p.rankings.length > 0 && html`<${RankingTables} rankings=${p.rankings} />`}
+      ${p.milestones.length > 0 && html`
+        <section class="panel"><h2>Changes at the top</h2>
+          <ul class="topic-list">${p.milestones.map((m) => html`<li key=${m.title}>
+            <strong>${m.title}</strong>
+            <span class="muted small">${new Date(m.at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}. ${m.detail}</span></li>`)}</ul>
+        </section>`}
+      ${p.fixtures.length > 0 && html`
+        <section class="panel"><h2>Coming up</h2>
+          <ul class="topic-list">${p.fixtures.map((f) => html`<li key=${f.title + f.at}>
+            <strong>${f.title}</strong><span class="muted small">${at(f.at)}${f.data.league ? `, ${f.data.league}` : ''}</span></li>`)}</ul>
+        </section>`}
+      ${p.results.length > 0 && html`
+        <section class="panel"><h2>Latest results</h2>
+          <ul class="topic-list">${p.results.map((r) => html`<li key=${r.title + r.at}>
+            <strong>${r.title}</strong><span>${r.detail}</span>
+            ${(r.data.score || []).length > 0 && html`<span class="muted small">${r.data.score.join(', ')}</span>`}</li>`)}</ul>
+        </section>`}
+      ${news.length > 0 && html`
+        <section class="panel"><h2>In the news</h2>
+          <ul class="topic-list">${news.map((n) => html`<li key=${n.url}>
+            <a href=${n.url} target="_blank" rel="noopener nofollow">${n.title}</a>
+            <span class="muted small">${n.source}, ${timeAgo(n.at)}</span></li>`)}</ul>
+        </section>`}
+      ${best.length > 0 && html`
+        <section class="panel"><h2>Best at ${copy.title === 'AI' ? 'AI' : 'cricket'}</h2>
+          <div class="table-wrap"><table class="leaderboard-table">
+            <thead><tr><th>Forecaster</th><th class="num">Error</th><th class="num">Settled</th></tr></thead>
+            <tbody>${best.map((b) => html`<tr key=${b.id}>
+              <td><a href=${`#/u/${b.username}`}>${b.alias || b.username}</a></td>
+              <td class="num">${fmtScore(b.brier_score)}</td><td class="num">${b.positions_scored}</td></tr>`)}</tbody>
+          </table></div>
+          <p class="muted small">Lower is better. 0 means right with total confidence every time.</p>
+        </section>`}
+    </div>
+    ${failed && html`<p class="muted">The latest updates could not be loaded just now.</p>`}
+  `;
+}
+
 function CardSkeletons() {
   return html`<div class="market-grid">${[1, 2, 3, 4, 5, 6].map((i) => html`<div class="skeleton skeleton-card" key=${i}></div>`)}</div>`;
 }
@@ -3647,7 +3773,7 @@ function MarketList({ user }) {
       <div class="chip-row">
         ${categories.map((c) => html`
           <button key=${c} type="button" class=${cat === c ? 'chip on' : 'chip'} onClick=${() => setCat(c)}>
-            ${c === 'all' ? 'All' : c === 'race' ? 'Racing' : c.replace(/^./, (x) => x.toUpperCase())}
+            ${c === 'all' ? 'All' : CATEGORY_LABEL[c] || c.replace(/^./, (x) => x.toUpperCase())}
           </button>
         `)}
       </div>
@@ -8405,6 +8531,8 @@ function parseRoute(hash) {
   const path = (hash || '#/').slice(1);
   if (path === '/' || path === '') return { name: '' };
   if (path === '/markets') return { name: 'markets' };
+  if (path === '/cricket') return { name: 'cricket' };
+  if (path === '/ai') return { name: 'ai' };
   if (path === '/leaderboard') return { name: 'leaderboard' };
   if (path === '/new') return { name: 'new' };
   if (path === '/wallet') return { name: 'wallet' };
@@ -8477,6 +8605,7 @@ function App() {
   let body;
   if (route.name === '') body = e(Home, { user });
   else if (route.name === 'markets') body = e(MarketList, { user });
+  else if (route.name === 'cricket' || route.name === 'ai') body = e(TopicPage, { key: route.name, topic: route.name, user });
   else if (route.name === 'leaderboard') body = e(Leaderboard, { user });
   else if (route.name === 'new') body = e(NewMarket, { user, navigate });
   else if (route.name === 'wallet') body = e(Wallet, { user, setUser });

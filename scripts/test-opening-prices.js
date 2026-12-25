@@ -220,13 +220,17 @@ const PRODUCERS = [
   'agents/meter-factory.js',
   'agents/moltbook-bridge.js',
   'agents/platform-volume.js',
+  // Priced from a year of past editions of the leaderboard.
+  'agents/ai-leaderboard-factory.js',
 ];
 
 // Two ways to mint a market in this codebase: the createTemplatedMarket
 // helper, or the raw attach_market_template RPC. Detecting only the
 // first is how platform-volume.js escaped this check on the first
 // attempt -- it calls the RPC directly.
-const MINTS = /createTemplatedMarket\(|attach_market_template/;
+// Or a third: agents/lib/opener.js, which refuses a market with no probability
+// and writes opening_probability itself.
+const MINTS = /createTemplatedMarket\(|attach_market_template|openMarket\(ctx/;
 
 test('the producer list matches what actually calls createTemplatedMarket', () => {
   const found = fs.readdirSync(path.join(ROOT, 'agents'))
@@ -243,7 +247,8 @@ for (const rel of PRODUCERS) {
   test(`${rel} sets opening_probability`, () => {
     const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
     assert.ok(
-      /opening_probability\s*:/.test(src),
+      /opening_probability\s*:/.test(src) || (/openMarket\(ctx/.test(src) && /probability: /.test(src)
+        && /opening_probability\s*:/.test(fs.readFileSync(path.join(ROOT, 'agents/lib/opener.js'), 'utf8'))),
       `${rel} creates markets but never sets opening_probability, so schema_v37 leaves them at the 50 default`
     );
   });

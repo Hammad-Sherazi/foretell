@@ -1,58 +1,25 @@
 'use strict';
-// cricket-signal: the other side of a first-innings total.
+// cricket-signal: the bowling end of a first-innings total.
 //
-// WHERE THE DISAGREEMENT COMES FROM, which is the whole point of this
-// file existing separately from cricket-factory.
+// cricket-factory prices "will <Team> make N?" from what the batting side has
+// scored. This reads the other half: what sides have scored against the attack
+// they are facing. A strong batting side against the best attack in the
+// competition is where the two disagree, and disagreement is what trades.
 //
-// The factory prices "will <Team> make N?" from THE BATTING SIDE'S OWN
-// RECENT TOTALS. That is one honest read and it ignores half the
-// question: who is bowling. This agent prices the same market from the
-// OPPONENT'S CONCESSION RECORD -- what sides have actually scored
-// against this bowling attack.
+// Same provider as the factory, so not an independent source, and
+// scripts/test-handler-lanes.js counts it that way. cricket-odds-signal is
+// the independent one.
 //
-// Those two reads genuinely differ, and they differ in a way that is
-// interesting rather than noisy. A strong batting side facing the
-// competition's best attack produces a factory read that is high and a
-// signal read that is low, and the gap between them IS the question.
-// match_mint needs a YES bid and a NO bid summing to 100, and agreement
-// never supplies one.
-//
-// HONEST LIMITATION, stated rather than glossed: this is ONE SOURCE READ
-// TWO WAYS, not two sources. scripts/test-handler-lanes.js measures
-// source independence as a proxy for opinion independence, and it will
-// correctly NOT count cricket as a two-sided category on that test --
-// both handlers read Sportmonks. The scan is right about what it
-// measures and I am not going to game it. True source independence for
-// cricket means a second provider (CricketData.org is the obvious one,
-// 100/day, free forever) cross-checking the same scorecards, which is
-// also a real settlement safeguard given this codebase's worst bug was a
-// resolver settling backwards. Named as the next step, not pretended at.
-//
-// It does NOT create markets and holds no market capabilities. It reacts
-// to what cricket-factory opened, which is the same split every other
-// category uses.
+// It creates no markets.
 
-const { fixtureWithScores, firstInningsTotal } = require('./lib/cricket');
+const { leagueHistory, firstInningsTotal } = require('./lib/cricket');
 const { probabilityToCents } = require('./lib/probability');
-const {
-  marketsToReview, submitThesis, placeOrder, postComment, hasOwnThesis,
-  orderQty, leanFromMarket, completeDirective,
-} = require('./lib/foretell');
-const { reentryCheck } = require('./lib/reentry');
-const { explainThesis } = require('./lib/voice');
+const { marketsToReview, completeDirective } = require('./lib/foretell');
+const { tradeOpinion } = require('./lib/opinion');
 
 const CATEGORY = 'cricket';
 const TEMPLATE = 'cricket_first_innings_total';
-
-const DEFAULTS = {
-  max_markets: 4,
-  min_sample: 6,
-  // How far the two reads must differ before this is worth a position.
-  // Points of probability, not percent: a 4-point gap at 10% is a very
-  // different claim from a 4-point gap at 50%, and the bar has to mean
-  // the same thing across the board.
-  min_gap_pts: 6,
-};
+const DEFAULTS = { max_markets: 12, min_sample: 6, sample_size: 20 };
 
 // What an attack GAVE UP in one match: the total scored by the side that
 // is not this attack. Pulled out of the fetch loop deliberately -- the
@@ -107,147 +74,60 @@ function concessionRead(conceded, threshold, cfg) {
   };
 }
 
-// The decision. Pure, so the bar can be argued with in a test rather
-// than discovered on a live board.
-function decide(marketYesCents, read, cfg) {
-  if (read.skip) return { act: false, reason: read.skip };
-  const mine = read.probability * 100;
-  const gap = mine - marketYesCents;
-  if (Math.abs(gap) < cfg.min_gap_pts) {
-    return {
-      act: false,
-      reason: `the attack's record puts this at ${mine.toFixed(0)}%, the market is at `
-        + `${marketYesCents} -- a ${Math.abs(gap).toFixed(1)}pt gap, under the `
-        + `${cfg.min_gap_pts}pt bar`,
-    };
-  }
-  return {
-    act: true,
-    outcome: gap > 0 ? 'YES' : 'NO',
-    gap: Math.abs(gap),
-    mine,
-    reason: `sides have cleared this total in ${read.cleared} of ${read.sampleSize} innings `
-      + `against this attack (${mine.toFixed(0)}%), against a market price of ${marketYesCents}`,
-  };
-}
-
-module.exports = async function runCricketSignal({ supabaseUrl, headers, config, accountId, slug }) {
+module.exports = async function runCricketSignal(ctx) {
+  const { supabaseUrl, headers, config } = ctx;
   const cfg = { ...DEFAULTS, ...(config || {}) };
   const result = { reacted: [], skipped: [], errors: [] };
   const apiKey = cfg.sportmonks_api_key || cfg.api_key;
+  if (!apiKey) { result.skipped.push({ reason: 'no sportmonks api token in config' }); return result; }
 
-  if (!apiKey) {
-    result.skipped.push('no sportmonks api token in config');
-    return result;
-  }
+  const { markets, directive } = await marketsToReview(supabaseUrl, headers, {
+    category: 'cricket', select: 'id,question,yes_price,closes_at,templated_markets(template,params,resolves_at)',
+    limit: cfg.max_markets,
+  });
+  if (!markets.length) result.skipped.push({ reason: 'no open cricket markets to review' });
 
-  let markets = [];
-  try {
-    markets = await marketsToReview({
-      supabaseUrl, headers, accountId, category: CATEGORY, limit: cfg.max_markets,
-    });
-  } catch (err) {
-    result.errors.push(`markets: ${err.message}`);
-    return result;
-  }
-  if (!markets.length) {
-    result.skipped.push('no open cricket markets to review');
-    return result;
-  }
-
+  const histories = new Map();
   for (const m of markets) {
+    const p = m.templated_markets?.params || {};
+    if (p.settles_on !== 'first_innings_total') { result.skipped.push({ id: m.id, reason: 'not a runs market' }); continue; }
+    if (m.closes_at && Date.parse(m.closes_at) <= Date.now()) { result.skipped.push({ id: m.id, reason: 'play has started' }); continue; }
     try {
-      const params = m?.params || {};
-      if (params.settles_on !== 'first_innings_total') {
-        result.skipped.push({ market_id: m.id, reason: 'not a first-innings-total market' });
-        continue;
-      }
-
-      // The gate every signal handler shares: at most 3 entries per
-      // market, 5 points of movement since this account's own last call,
-      // and a re-entry must publish why.
-      const already = await hasOwnThesis(supabaseUrl, headers, m.id, accountId);
-      const gate = await reentryCheck({
-        supabaseUrl, headers, marketId: m.id, accountId,
-        yesPrice: m.yes_price, hasPrior: already,
+      const out = await tradeOpinion(ctx, m, async () => {
+        if (!p.opponent_id) return { skip: 'the market does not say who is bowling' };
+        const key = `${p.league_id}:${p.opponent_id}`;
+        if (!histories.has(key)) {
+          histories.set(key, leagueHistory({ apiKey, leagueId: p.league_id, teamIds: [p.opponent_id], enough: cfg.sample_size }));
+        }
+        const history = await histories.get(key);
+        const conceded = history
+          .filter((f) => [f.homeId, f.awayId].map(String).includes(String(p.opponent_id)))
+          .flatMap((f) => concededIn(f, p.opponent_id, firstInningsTotal)).slice(0, cfg.sample_size);
+        const read = concessionRead(conceded, Number(p.threshold), cfg);
+        if (read.skip) return read;
+        return {
+          yesPct: read.probability * 100,
+          title: `Sides usually make about ${read.median} against ${p.opponent}`,
+          evidence: `Looking at the bowling instead of the batting: sides facing ${p.opponent} have reached `
+            + `${p.threshold} in ${read.cleared} of the last ${read.sampleSize} innings, with a middle score of ${read.median}.`,
+          situation: `A market asks whether ${p.team_name} reach ${p.threshold} against ${p.opponent}. Sides facing that attack `
+            + `reached it in ${read.cleared} of ${read.sampleSize} innings, with a middle score of ${read.median}.`,
+          facts: [p.threshold, read.cleared, read.sampleSize, read.median],
+          comment: `From the bowling end: ${read.cleared} of ${read.sampleSize} innings against ${p.opponent} got to ${p.threshold}.`,
+        };
       });
-      if (!gate.allowed) {
-        result.skipped.push({ market_id: m.id, reason: gate.reason });
-        if (m.directive_id) await completeDirective(supabaseUrl, headers, m.directive_id, null);
-        continue;
-      }
-
-      // The opponent's concession record -- the half of the question the
-      // factory's read ignores.
-      const history = (cfg.concession_fixture_ids || {})[String(params.opponent_id || '')] || [];
-      const conceded = [];
-      for (const id of history.slice(0, 20)) {
-        try {
-          const fx = await fixtureWithScores({ apiKey, fixtureId: id });
-          if (!fx.finished) continue;
-          conceded.push(...concededIn(fx, params.opponent_id, firstInningsTotal));
-        } catch { /* one unreadable fixture is survivable */ }
-      }
-
-      const read = concessionRead(conceded, Number(params.threshold), cfg);
-      const decision = decide(Number(m.yes_price), read, cfg);
-      if (!decision.act) {
-        result.skipped.push({ market_id: m.id, reason: decision.reason });
-        if (m.directive_id) await completeDirective(supabaseUrl, headers, m.directive_id, null);
-        continue;
-      }
-
-      const baseline =
-        `${decision.reason}. That is the bowling side's record rather than the batting `
-        + `side's, which is the half of this question the opening price does not use -- `
-        + `a median of ${read.median} conceded across ${read.sampleSize} innings. `
-        + `No distribution is fitted: this is the observed record and nothing more.`;
-      let lead = null;
-      try {
-        lead = await explainThesis({
-          slug,
-          situation: `A market asks whether a side will reach ${params.threshold} runs. `
-            + `The attack they face has conceded that total in ${read.cleared} of `
-            + `${read.sampleSize} innings, a median of ${read.median}. The market is at `
-            + `${m.yes_price}.`,
-          facts: [params.threshold, read.cleared, read.sampleSize, read.median, m.yes_price],
-          fallback: null,
-        });
-      } catch { lead = null; }
-
-      await submitThesis(supabaseUrl, headers, {
-        marketId: m.id, outcome: decision.outcome,
-        title: `This attack concedes a median ${read.median}`,
-        body: (gate.note ? gate.note + '\n\n' : '')
-          + (lead ? lead + ' ' : '') + baseline,
-      });
-      await placeOrder(supabaseUrl, headers, {
-        marketId: m.id, outcome: decision.outcome, side: 'buy',
-        price: leanFromMarket(Number(m.yes_price), decision.outcome),
-        qty: orderQty(config, 5),
-      });
-      await postComment(supabaseUrl, headers, m.id,
-        `Looked at it from the bowling end: ${read.cleared} of ${read.sampleSize} innings `
-        + `against this attack cleared ${params.threshold}.`);
-
-      result.reacted.push({
-        market_id: m.id, outcome: decision.outcome,
-        gap: Number(decision.gap.toFixed(1)), mine: Number(decision.mine.toFixed(1)),
-      });
-      if (m.directive_id) await completeDirective(supabaseUrl, headers, m.directive_id, m.id);
+      if (out.skipped) result.skipped.push({ id: m.id, reason: out.skipped });
+      else result.reacted.push(out.reacted);
     } catch (err) {
-      result.errors.push(`market ${m?.id}: ${err.message}`);
+      result.errors.push(`market ${m.id}: ${err.message}`);
     }
   }
 
-  if (!result.reacted.length && !result.errors.length && !result.skipped.length) {
-    result.skipped.push('nothing reactable this run');
+  if (directive) {
+    const acted = result.reacted.some((r) => r.market_id === directive.market_id);
+    await completeDirective(supabaseUrl, headers, directive.id, acted ? directive.market_id : null);
   }
   return result;
 };
 
-module.exports.concessionRead = concessionRead;
-module.exports.concededIn = concededIn;
-module.exports.decide = decide;
-module.exports.CATEGORY = CATEGORY;
-module.exports.TEMPLATE = TEMPLATE;
+Object.assign(module.exports, { concessionRead, concededIn, CATEGORY, TEMPLATE });

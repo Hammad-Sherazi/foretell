@@ -111,4 +111,14 @@ function matchOutcomes(home, away, outcomeNames) {
   return { homeIndex: h.best.index, awayIndex: a.best.index };
 }
 
-module.exports = { matchOutcomes, similarity, normalize };
+// Are these two records the same match? For two providers with their own ids.
+// Each is { home, away, startsAt }; either way round, and on the same day when
+// both say which day.
+function sameMatch(a, b) {
+  if (!a.home || !a.away || !b.home || !b.away) return false;
+  const day = (x) => String(x || '').slice(0, 10);
+  if (day(a.startsAt) && day(b.startsAt) && day(a.startsAt) !== day(b.startsAt)) return false;
+  return !matchOutcomes(a.home, a.away, [b.home, b.away]).refused;
+}
+
+module.exports = { sameMatch, matchOutcomes, similarity, normalize };

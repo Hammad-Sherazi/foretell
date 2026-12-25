@@ -59,6 +59,8 @@ const FORECAST_CALLS = [
   // agents/lib/opinion.js, which places the order for a handler that
   // supplies only a reading.
   /\btradeOpinion\s*\(/,
+  // agents/lib/opener.js: the market, its opening case and its first order.
+  /\bopenMarket\s*\(/,
   /\bplaceOrder\s*\(/,
   /\bsubmitBotSignal\s*\(/,
   /rpc\/place_order/,
@@ -302,6 +304,7 @@ const EVIDENCE_CLIENTS = new Set([
   'nws',          // the US Weather Service's own edited forecast
   'deribit',      // what option buyers pay for volatility
   'cricket',      // Sportmonks fixtures and scorecards
+  'arena',        // public AI model leaderboards
 ]);
 
 // A category may be exempted ONLY with a reason, the way
@@ -341,7 +344,7 @@ function evidenceOfLib(lib) {
 // That distinction was found by the scan rather than by me, which is the
 // only reason to run a check against the real repository before trusting
 // its rule.
-const ORDER_CALLS = [/\btradeOpinion\s*\(/, /\bplaceOrder\s*\(/, /rpc\/place_order/, /'place_order'/, /"place_order"/];
+const ORDER_CALLS = [/\btradeOpinion\s*\(/, /\bopenMarket\s*\(/, /\bplaceOrder\s*\(/, /rpc\/place_order/, /'place_order'/, /"place_order"/];
 const tradesOrders = (handler) => ORDER_CALLS.some((re) => re.test(code(handler)));
 
 // Split so the transitive hop can be exercised on a synthetic source. No

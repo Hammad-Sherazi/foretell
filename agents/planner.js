@@ -124,7 +124,7 @@ const DEFAULT_CATEGORIES = ['news', 'crypto', 'weather', 'policy', 'sports'];
 // failure this repo keeps returning to. scripts/test-planner.js compares
 // this list against the categories the handlers really query.
 const REVIEW_CATEGORIES = [
-  'news', 'crypto', 'weather', 'policy', 'sports', 'finance',
+  'news', 'crypto', 'weather', 'policy', 'sports', 'finance', 'cricket', 'ai',
 ];
 
 // The shared list, not a copy of it. A directive naming a coin

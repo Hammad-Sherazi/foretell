@@ -35,7 +35,7 @@ const {
   createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets,
   proposeResolution, submitThesis, placeOrder, postComment, orderQty, rpc, restGet,
 } = require('./lib/foretell');
-const { explainThesis } = require('./lib/voice');
+const { leadSentence } = require('./lib/voice');
 
 const TEMPLATE = 'manifold_sourced';
 const CATEGORY = 'crowd';
@@ -103,7 +103,7 @@ async function alreadySourced(supabaseUrl, headers) {
   return new Set((rows || []).map((r) => r?.params?.manifold_id).filter(Boolean));
 }
 
-module.exports = async function runManifoldScout({ supabaseUrl, headers, config, slug }) {
+module.exports = async function runManifoldScout({ supabaseUrl, headers, config, accountId, slug }) {
   const cfg = { ...DEFAULTS, ...(config || {}) };
   const result = { resolved: [], created: null, observed: 0, skipped: null, errors: [] };
 
@@ -181,7 +181,7 @@ module.exports = async function runManifoldScout({ supabaseUrl, headers, config,
       + `starts at a real estimate rather than at 50. It settles when Manifold settles: `
       + `GET /v0/market/${candidate.id} and read .resolution.`;
 
-    const lead = await explainThesis({
+    const lead = await leadSentence({
       slug, facts,
       // candidate.question is written by somebody on Manifold, not by us,
       // and a market title can be shaped like an instruction. It goes
@@ -190,7 +190,6 @@ module.exports = async function runManifoldScout({ supabaseUrl, headers, config,
       situation: `A Manifold market (title quoted below) has a crowd of ${candidate.traders} `
         + `traders pricing it at ${p}%.`,
       untrusted: { manifold_market_title: candidate.question },
-      fallback: null,
     });
 
     const market = await createTemplatedMarket(supabaseUrl, headers, {
@@ -256,9 +255,11 @@ module.exports = async function runManifoldScout({ supabaseUrl, headers, config,
         marketId: market.id, outcome: p >= 50 ? 'YES' : 'NO',
         side: 'buy', price: p >= 50 ? p : 100 - p, qty: orderQty(config, 6),
       });
-      await postComment(supabaseUrl, headers, market.id,
-        `Sourced this from Manifold, where ${candidate.traders} traders have it at ${p}%. `
-        + `Settles exactly as theirs does.`);
+      await postComment(supabaseUrl, headers, {
+        marketId: market.id, accountId,
+        body: `Sourced this from Manifold, where ${candidate.traders} traders have it at ${p}%. `
+        + `Settles exactly as theirs does.`,
+      });
     } catch (err) {
       result.errors.push(`seed ${market.id}: ${err.message}`);
     }

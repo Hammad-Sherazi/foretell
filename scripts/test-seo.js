@@ -50,6 +50,31 @@ function stubSupabase({ markets = [], users = [] } = {}) {
 }
 
 (async () => {
+  await test('the cricket and AI pages are real HTML, escaped, and empty ones are not indexed', async () => {
+    process.env.SUPABASE_URL = 'http://db'; process.env.SUPABASE_ANON_KEY = 'k';
+    const page = { rankings: [{ title: '<b>M</b>', at: '2026-12-20', data: { board: 'text', board_name: 'text', rank: 1, position: 1, company: 'Acme', score: 1500 } }],
+      news: [{ title: 'Bad', url: 'javascript:alert(1)', source: 'x' }, { title: 'Good', url: 'https://e.x/1', source: 'e.x' }] };
+    let body = page;
+    global.fetch = async (u) => ({ ok: true, status: 200, json: async () => (String(u).includes('topic_page') ? body : []) });
+    const res = fakeRes();
+    await handler(req('ai'), res);
+    assert.strictEqual(res.statusCode, 200);
+    assert.match(res.body, /&lt;b&gt;M&lt;\/b&gt;/);
+    assert.ok(!res.body.includes('javascript:'), 'a script link was published');
+    assert.match(res.body, /href="https:\/\/e\.x\/1"/);
+    assert.match(res.body, /content="index, follow"/);
+    assert.match(res.body, new RegExp(`canonical" href="https://${HOST}/ai"`));
+    body = null;
+    const empty = fakeRes();
+    await handler(req('cricket'), empty);
+    assert.match(empty.body, /content="noindex, follow"/);
+    assert.match(empty.body, /Nothing here yet/);
+    const none = fakeRes();
+    await handler(req('constructor'), none);
+    assert.strictEqual(none.statusCode, 404);
+    global.fetch = realFetch; delete process.env.SUPABASE_URL; delete process.env.SUPABASE_ANON_KEY;
+  });
+
   console.log('\nrobots.txt');
 
   await test('points crawlers at the sitemap on the requesting host', async () => {

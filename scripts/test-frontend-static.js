@@ -105,7 +105,8 @@ test('no class="..." references a selector that does not exist', () => {
   const defined = classesDefinedInCss();
   const missing = [];
   let seen = 0;
-  for (const [label, src] of [['public/app.js', APP], ['api/market/[id].js', MARKET_PAGE]]) {
+  for (const [label, src] of [['public/app.js', APP], ['api/market/[id].js', MARKET_PAGE],
+    ['lib/topicpage.js', fs.readFileSync(path.join(ROOT, 'lib/topicpage.js'), 'utf8')]]) {
     const used = classesUsedIn(src);
     seen += used.size;
     for (const [cls, line] of used) {
@@ -876,7 +877,7 @@ test('the weekly digest is rendered, and says what a model wrote', () => {
 // one-off font sizes did not arrive in one commit; each was reasonable on the
 // day. So the rules are checked rather than remembered.
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
-const SHARED_PAGES = ['api/market/[id].js', 'api/card/[username].js'];
+const SHARED_PAGES = ['api/market/[id].js', 'api/card/[username].js', 'lib/topicpage.js'];
 
 test('one typeface, everywhere', () => {
   const css = read('public/styles.css').replace(/\/\*[\s\S]*?\*\//g, '');

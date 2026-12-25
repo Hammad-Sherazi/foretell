@@ -112,7 +112,7 @@ function downloadsOf(row) {
 // Returns { count, complete, oldestSeen, newest } -- `complete` is the
 // honest part: a count that may be short must not be used to settle a
 // market, and a caller that cannot tell is a caller that will.
-async function modelsCreatedSince({ tag, sinceMs, limit = 100 } = {}) {
+async function modelsCreatedSince({ tag, sinceMs, untilMs = Infinity, limit = 100 } = {}) {
   if (!tag || typeof tag !== 'string') throw new Error('a tag is required');
   if (!Number.isFinite(sinceMs)) throw new Error('sinceMs must be a timestamp');
 
@@ -136,7 +136,9 @@ async function modelsCreatedSince({ tag, sinceMs, limit = 100 } = {}) {
     if (t === null) { unreadable += 1; continue; }
     if (oldestSeen === null || t < oldestSeen) oldestSeen = t;
     if (newest === null || t > newest) newest = t;
-    if (t >= sinceMs) count += 1;
+    // The upper bound matters at settlement: the sweep runs some hours after
+    // the window ends, and what was published in between is not in the window.
+    if (t >= sinceMs && t <= untilMs) count += 1;
   }
 
   if (rows.length && unreadable === rows.length) {
@@ -147,7 +149,7 @@ async function modelsCreatedSince({ tag, sinceMs, limit = 100 } = {}) {
   // inside it can have been missed.
   const complete = rows.length < limit || (oldestSeen !== null && oldestSeen < sinceMs);
 
-  return { count, complete, oldestSeen, newest, unreadable, tag };
+  return { count, complete, oldestSeen, newest, unreadable, tag, returned: rows.length };
 }
 
 // One model's download figure. Null, never 0, when it cannot be read.

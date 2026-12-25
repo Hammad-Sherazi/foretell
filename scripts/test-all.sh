@@ -33,6 +33,8 @@ SUITES=(
   garage
   devig
   second-opinions
+  agent-contracts
+  ai-leaderboard
   threshold
   congress
   moltbook-claims

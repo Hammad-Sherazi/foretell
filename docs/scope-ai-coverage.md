@@ -1,5 +1,11 @@
 # AI coverage: what this platform could ask, and what it may ask
 
+> **Update, 25 December 2026.** 2b is built (`agents/ai-leaderboard-factory.js`).
+> The objection to it was that leaderboards are revised after the fact. This one
+> publishes a dated dataset of every edition, so a market names an edition by
+> date and stays checkable. 2a, token usage rankings, turns out to need an API
+> key and is the next one to add.
+
 A list before a build, because the hard part of an AI category is not the
 API — it is that most interesting claims about AI are not settleable, and
 this codebase has one rule that overrides enthusiasm:

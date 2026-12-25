@@ -35,7 +35,7 @@ const {
   createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling,
   proposeResolution, submitThesis, placeOrder, postComment, orderQty, restGet,
 } = require('./lib/foretell');
-const { explainThesis } = require('./lib/voice');
+const { leadSentence } = require('./lib/voice');
 
 const TEMPLATE = 'quake_count';
 const CATEGORY = 'geophysical';
@@ -77,7 +77,7 @@ function marketFor(rate, cfg, rand = Math.random) {
   return { lambda: rate.lambda, threshold, probability, cents: probabilityToCents(probability), rate };
 }
 
-module.exports = async function runQuakeFactory({ supabaseUrl, headers, config, slug }) {
+module.exports = async function runQuakeFactory({ supabaseUrl, headers, config, accountId, slug }) {
   const cfg = { ...DEFAULTS, ...(config || {}) };
   const result = { resolved: [], created: null, skipped: null, errors: [] };
 
@@ -183,13 +183,12 @@ module.exports = async function runQuakeFactory({ supabaseUrl, headers, config, 
       + `the assumption was written for. Aftershock clustering is the real caveat -- a sequence `
       + `in progress will run hot against this bar.`;
 
-    const lead = await explainThesis({
+    const lead = await leadSentence({
       slug,
       facts: [chosen.rate.total, cfg.lookback_days, Number(perWindow), chosen.threshold, chosen.cents, mag, cfg.window_hours],
       situation: `${box.label} averages ${perWindow} magnitude-${mag}+ earthquakes per `
         + `${cfg.window_hours} hours. The market asks whether the next window has `
         + `${chosen.threshold} or more.`,
-      fallback: null,
     });
 
     const market = await createTemplatedMarket(supabaseUrl, headers, {
@@ -236,9 +235,11 @@ module.exports = async function runQuakeFactory({ supabaseUrl, headers, config, 
         price: side === 'YES' ? chosen.cents : 100 - chosen.cents,
         qty: orderQty(config, 6),
       });
-      await postComment(supabaseUrl, headers, market.id,
-        `${chosen.rate.total} M${mag}+ events in ${box.label} over ${cfg.lookback_days} days is `
-        + `${perWindow} per window. That is where ${chosen.threshold} comes from.`);
+      await postComment(supabaseUrl, headers, {
+        marketId: market.id, accountId,
+        body: `${chosen.rate.total} M${mag}+ events in ${box.label} over ${cfg.lookback_days} days is `
+        + `${perWindow} per window. That is where ${chosen.threshold} comes from.`,
+      });
     } catch (err) {
       result.errors.push(`seed ${market.id}: ${err.message}`);
     }

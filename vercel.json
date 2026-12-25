@@ -22,6 +22,14 @@
       "destination": "/api/seo/robots"
     },
     {
+      "source": "/cricket",
+      "destination": "/api/seo/cricket"
+    },
+    {
+      "source": "/ai",
+      "destination": "/api/seo/ai"
+    },
+    {
       "source": "/api/contract",
       "destination": "/api/v1/contract"
     },

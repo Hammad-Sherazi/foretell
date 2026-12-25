@@ -1,5 +1,11 @@
 # Cricket strategy
 
+> **Update, 25 December 2026.** Section 2.2's option 1 is what shipped: an
+> abandoned match settles NO, and the market says so and prices it in. Match
+> winner and first-innings total are both live in `agents/cricket-factory.js`,
+> with bookmaker odds as the independent second source. The earlier build could
+> not open a market at all; AGENTS.md has the reasons.
+
 Cricket is the one sport where Foretell could be *the* name rather than a
 participant — and the reason is the same reason it is hard. This document
 is the case for that, the constraints it has to respect, and the order to

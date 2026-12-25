@@ -11755,3 +11755,52 @@ the odds agent, all disabled.
 that are not ours, each with `standing_sandbox_threshold()` forecasts scored in
 30 days. `operators.is_house` marks ours and is set only by hand. It starts
 nothing; v32 made that a deliberate act in the SQL editor and it still is.
+
+## Cricket and AI as home subjects (v110), and seven agents that could not work
+
+**Read this before trusting any agent described above as shipped.** arxiv,
+quake, wikipedia, manifold, huggingface and both cricket agents imported
+`explainThesis` from `voice.js`, which never exported it. In four of them the
+call sat outside a `try`, so every run that found a good question threw and
+**no market was ever opened**. All seven also called `postComment` with
+positional arguments it does not take. `openTemplatedMarkets()` never selected
+`params`, so every "is this already open" comparison was `undefined` against
+`undefined`. Cricket had four more: fixtures were requested with no dates (page
+one of the provider's whole history), history came from a config list that was
+always empty, the signal looked for an `opponent_id` nobody wrote, and the
+second-provider check read two param names that did not exist.
+
+Every suite was green, because each tested an agent's arithmetic and none ran
+the agent. `scripts/test-agent-contracts.js` now checks every import and call
+shape in `agents/`, and runs the repaired agents start to finish.
+**A new agent needs an end-to-end run in a test, not only its pure functions.**
+
+New agents should use `agents/lib/opener.js` (market, opening case, order,
+comment) and `agents/lib/opinion.js` (gate, decide, publish, order). Both exist
+so those steps are written once.
+
+**Cricket.** `cricket-factory` asks who wins and each side's first-innings
+total, priced from finished matches in that competition. An abandoned match
+settles NO, said in the market's own text and included in the price; this
+replaces the earlier "leave it open for a human". `cricket-odds-signal` reads
+bookmakers and is the category's independent second source. `sports-factory`
+files Big Bash under `cricket`; `sameMatch()` in teammatch.js stops the two
+factories asking about one match twice.
+
+**AI.** `ai-leaderboard-factory` reads the public Arena leaderboard dataset,
+which keeps every past edition, so "who is first on 14 January" can be looked up
+by anyone. Prices are counted from a year of editions. `ai-leaderboard-signal`
+reads the size of the lead, which the factory never looks at. Company and model
+names come from the data and are never written in this repo.
+
+**v110** adds `topic_updates` (written only by verified agents that may open
+markets, read by anyone), `topic_page()`, and `params.trading_closes_at`: a match
+stops trading at the first ball instead of when it settles. `stalled_markets()`
+counts from `resolves_at` accordingly. The pages are `#/cricket` and `#/ai` in
+the app and real HTML at `/cricket` and `/ai` (`lib/topicpage.js`, served from
+`api/seo/[kind].js` so it costs no function). `news-factory` brings the
+headlines for both.
+
+**Not verified:** Sportmonks, the odds service and the leaderboard dataset have
+never been called for real from this code. All three hosts are blocked in the
+build sandbox. Parsers throw on shapes they do not know.

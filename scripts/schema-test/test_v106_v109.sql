@@ -120,7 +120,7 @@ begin
 
   -- ---- v108 ----------------------------------------------------------
   select count(*) into v_n from public.signal_handler_categories();
-  if v_n <> 13 then raise exception 'the map holds % rows, expected 13', v_n; end if;
+  if v_n < 13 then raise exception 'the map holds % rows, expected at least 13', v_n; end if;
   raise notice '  ok  both new lanes are mapped and none was lost';
 
   -- ---- v109 ----------------------------------------------------------

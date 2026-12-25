@@ -1,64 +1,57 @@
 'use strict';
-// cricket-factory: "will <Team> score at least N runs in their first
-// innings?"
+// cricket-factory: two questions about every match it can see.
 //
-// WHY A TOTAL AND NOT A WINNER, which is the whole design decision.
+//   "Will <Home> beat <Away>?"
+//   "Will <Team> score at least N runs in their first innings?"
 //
-// docs/strategy-cricket.md §2.2: a cricket match can end with NO RESULT --
-// a reported 44% of weather-affected ODIs and 5-9% of T20s -- and a
-// no-result is neither YES nor NO. "Will A beat B" is therefore not a
-// well-formed binary question in cricket, and AGENTS.md's own rule (a
-// market may only exist if it can be settled) bites on the most obvious
-// market in the sport.
+// RAIN. A cricket match can end with no result, which is neither a win nor a
+// loss. Both questions say what happens then, in the question's own terms:
+// a match nobody won was not won by the home side, and a side that never
+// batted did not reach N. So an abandoned match settles NO, the market says so
+// in plain words before anyone trades, and the chance of rain is part of the
+// opening price. What still leaves a market open is a card we cannot READ:
+// not finished, or finished with no winner named.
 //
-// A FIRST-INNINGS TOTAL SURVIVES THAT. If the innings was completed, the
-// question has an answer regardless of what the weather did afterwards --
-// the runs are on the card. A match abandoned mid-chase still settles
-// this market correctly, where a winner market cannot settle at all.
+// WHERE THE PRICES COME FROM. Both from the feed's own record of finished
+// matches in that competition, read on every run. The winner from each side's
+// wins, combined; the total from what the side really scored. Runs are not
+// Poisson arrivals (a side averaging 160 does not have a spread of 12), so no
+// curve is fitted.
 //
-// It is also the shape this codebase handles best: a threshold question
-// with an opening price derived from real history, the same form as
-// crypto, weather, quakes and arXiv.
-//
-// NOT POISSON, and this is the fifth time the question has come up. Runs
-// are not independent arrivals in small counts -- they come in a heavily
-// skewed distribution with a long right tail and a hard floor, and the
-// variance is nothing like the mean (a side averaging 160 does not have
-// an sd of 12.6). So the threshold comes from the EMPIRICAL distribution
-// of recent completed innings, which needs no distributional assumption
-// at all and is honest about what it does not know.
+// Trading stops when play starts. A match is being answered in public from
+// the first ball, and an order placed after that is not a forecast.
 
 const {
-  upcomingFixtures, fixtureWithScores, firstInningsTotal, producedAResult,
+  fixturesAround, leagueHistory, fixtureWithScores, firstInningsTotal, producedAResult,
 } = require('./lib/cricket');
+const { decideWinner } = require('./lib/sports');
+const { sameMatch } = require('./lib/teammatch');
 const { probabilityToCents } = require('./lib/probability');
 const cricketdata = require('./lib/cricketdata');
 const {
-  createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling,
-  proposeResolution, submitThesis, placeOrder, postComment, orderQty,
+  dueTemplatedMarkets, sourceIsFilling, proposeResolution, restGet,
 } = require('./lib/foretell');
-const { explainThesis } = require('./lib/voice');
+const { openMarket } = require('./lib/opener');
+const { recordUpdates } = require('./lib/topics');
 
 const TEMPLATE = 'cricket_first_innings_total';
+const WINNER = 'cricket_match_winner';
 const CATEGORY = 'cricket';
 
 const DEFAULTS = {
-  max_open: 4,
-  // Sportmonks' forever-free tier: Big Bash, T20 Internationals, CSA T20
-  // Challenge. Left as ids in config rather than hardcoded, because the
-  // free tier's league set is the vendor's decision and not ours.
+  max_open: 12,
+  per_run: 3,          // how many to open in one run
+  // Empty means every competition the plan covers, which is the provider's
+  // decision and not ours.
   league_ids: [],
-  // How many completed innings to build the distribution from. Small
-  // enough to stay current (squads and conditions change), large enough
-  // that a percentile means something.
-  sample_size: 20,
+  sample_size: 20,     // innings behind a total
   min_sample: 8,
+  min_matches: 5,      // matches each side needs before we price a winner
   min_target: 0.3,
   max_target: 0.7,
-  // A market must open before the match does, or part of its answer is
-  // already known.
   min_lead_hours: 2,
   max_lead_hours: 72,
+  settle_after_hours: 6,
 };
 
 // The opening price, from the empirical distribution rather than a fitted
@@ -120,24 +113,73 @@ function marketFor(totals, cfg, rand = Math.random) {
   };
 }
 
-// Recent completed first innings for one team, from matches already
-// played. Null entries are dropped rather than counted as 0 -- a team
-// whose innings we cannot read and a team bowled out for 0 are different
-// facts.
-async function recentTotals({ apiKey, teamId, fixtureIds }) {
-  const out = [];
-  for (const id of fixtureIds) {
-    try {
-      const fx = await fixtureWithScores({ apiKey, fixtureId: id });
-      if (!fx.finished) continue;
-      const total = firstInningsTotal(fx, teamId);
-      if (total !== null) out.push(total);
-    } catch {
-      // One unreadable fixture is survivable; the sample floor in
-      // marketFor() is what refuses to price on too little.
-    }
+// A side's innings across the league history, newest first. Unreadable ones
+// stay out rather than counting as a duck.
+function totalsFor(history, teamId, limit) {
+  return history.map((f) => firstInningsTotal(f, teamId)).filter((n) => n !== null).slice(0, limit);
+}
+
+// The chance the home side WINS, from what both sides have actually done.
+//
+// Each side's win rate is pulled two matches toward even, then the two are
+// combined the usual way for a pair of rates (Bill James' log5). That is
+// "who wins if somebody does", so it is scaled by how often matches in this
+// competition finish at all.
+function winnerRead(history, homeId, awayId, cfg = DEFAULTS) {
+  const record = (id) => {
+    const played = history.filter((f) => !f.noResult && f.winnerId !== null
+      && [f.homeId, f.awayId].map(String).includes(String(id)));
+    return { played: played.length, won: played.filter((f) => String(f.winnerId) === String(id)).length };
+  };
+  const home = record(homeId);
+  const away = record(awayId);
+  if (Math.min(home.played, away.played) < cfg.min_matches) {
+    return { skip: `only ${home.played} and ${away.played} matches on record -- too few to price a winner` };
   }
-  return out;
+  const h = (home.won + 2) / (home.played + 4);
+  const a = (away.won + 2) / (away.played + 4);
+  const decided = (h * (1 - a)) / (h * (1 - a) + a * (1 - h));
+  const washed = (history.filter((f) => f.noResult).length + 1) / (history.length + 20);
+  return { probability: decided * (1 - washed), home, away, washed };
+}
+
+// YES, NO, or null for "not readable yet". Only null leaves a market open.
+function winnerOutcome(fx, homeId) {
+  if (fx.noResult) return 'NO';
+  if (!fx.finished) return null;
+  // The note is the feed's own sentence about the same match. If it names the
+  // other side, one of the two is wrong and a person should look.
+  const said = decideWinner('cricket', { strHomeTeam: fx.home, strAwayTeam: fx.away, strResult: fx.note });
+  if (fx.winnerId === null) return said === 'DRAW' ? 'NO' : null;
+  const homeWon = String(fx.winnerId) === String(homeId);
+  if ((said === 'HOME' && !homeWon) || (said === 'AWAY' && homeWon)) return null;
+  return homeWon ? 'YES' : 'NO';
+}
+
+// Did the side get there? A side already past N has, whatever is still being
+// played; short of N only counts once the match is over.
+function totalOutcome(fx, teamId, threshold) {
+  const total = firstInningsTotal(fx, teamId);
+  if (total !== null && total >= Number(threshold)) return { outcome: 'YES', total };
+  if (producedAResult(fx) === null) return { outcome: null, total };
+  if (total === null && !fx.noResult) return { outcome: null, total };
+  return { outcome: 'NO', total };
+}
+
+// What the cricket page shows: what is coming up, and what just happened.
+function matchUpdates(fixtures) {
+  return fixtures.filter((f) => f.startsAt).map((f) => {
+    const over = f.finished || f.noResult;
+    const score = f.innings.filter((i) => i.score !== null)
+      .map((i) => `${String(i.teamId) === String(f.homeId) ? f.home : f.away} ${i.score}${i.wickets === null ? '' : `/${i.wickets}`}`);
+    return {
+      kind: over ? 'result' : 'fixture', key: `match:${f.id}`, source: 'Sportmonks',
+      title: `${f.home} v ${f.away}`,
+      detail: over ? (f.note || f.status) : null,
+      at: new Date(f.startsAt).toISOString(),
+      data: { league: f.leagueName, home: f.home, away: f.away, score: over ? score : [] },
+    };
+  });
 }
 
 // The cross-check, pulled out so it is testable without a network. The
@@ -158,8 +200,8 @@ async function crossCheckTotal(cfg, p, total) {
       _matchListCache = matches;
     }
     const id = cricketdata.matchIdFor(_matchListCache, {
-      date: String(p.starting_at || '').slice(0, 10),
-      teamNames: [p.team_name, p.opponent_name].filter(Boolean),
+      date: String(p.starts_at || '').slice(0, 10),
+      teamNames: [p.team_name, p.opponent].filter(Boolean),
     });
     if (!id) {
       return {
@@ -176,244 +218,189 @@ async function crossCheckTotal(cfg, p, total) {
   }
 }
 
-module.exports = async function runCricketFactory({ supabaseUrl, headers, config, slug }) {
-  const cfg = { ...DEFAULTS, ...(config || {}) };
-  const result = { resolved: [], created: null, skipped: null, errors: [] };
-  const apiKey = cfg.sportmonks_api_key || cfg.api_key;
+const whenUtc = (iso) => `${new Date(iso).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
-  if (!apiKey) {
-    result.skipped = 'no sportmonks api token in config';
-    return result;
-  }
+function winnerSpec(f, read) {
+  const pct = Math.round(read.probability * 100);
+  const washed = Math.round(read.washed * 100);
+  return {
+    template: WINNER, probability: read.probability,
+    question: `Will ${f.home} beat ${f.away} on ${f.startsAt.slice(0, 10)}?`,
+    description:
+      `${f.leagueName || 'Cricket'}, starting ${whenUtc(f.startsAt)}. YES if ${f.home} win, including on a super over. `
+      + `NO if ${f.away} win, if it is a tie or a draw, or if the match is abandoned, cancelled or postponed. `
+      + `Trading stops when play starts. Settled from the official scorecard.`,
+    researchNote: `fixture=${f.id} home=${read.home.won}/${read.home.played} away=${read.away.won}/${read.away.played} washed=${read.washed.toFixed(3)}`,
+    title: `${f.home} ${read.home.won} of ${read.home.played}, ${f.away} ${read.away.won} of ${read.away.played}`,
+    evidence:
+      `${f.home} have won ${read.home.won} of their last ${read.home.played} completed matches in this competition and `
+      + `${f.away} ${read.away.won} of ${read.away.played}. Put together, and allowing a ${washed}% chance that rain or `
+      + `anything else stops a result, that makes ${f.home} ${pct}% to win. It knows nothing about today's team or pitch.`,
+    situation: `A market asks whether ${f.home} beat ${f.away}. ${f.home} have won ${read.home.won} of ${read.home.played} `
+      + `and ${f.away} ${read.away.won} of ${read.away.played}, which makes it ${pct}%.`,
+    facts: [read.home.won, read.home.played, read.away.won, read.away.played, pct],
+    comment: `Recent form: ${f.home} ${read.home.won} of ${read.home.played}, ${f.away} ${read.away.won} of ${read.away.played}. Opening at ${pct}%.`,
+    params: { home: f.home, away: f.away, home_id: f.homeId, away_id: f.awayId, settles_on: 'match_winner',
+      home_record: `${read.home.won}/${read.home.played}`, away_record: `${read.away.won}/${read.away.played}`,
+      no_result_share: Number(read.washed.toFixed(3)) },
+  };
+}
+
+function totalSpec(f, team, opponent, c, totals) {
+  const pct = Math.round(c.probability * 100);
+  return {
+    template: TEMPLATE, probability: c.probability,
+    question: `Will ${team.name} score at least ${c.threshold} runs in their first innings against ${opponent.name}?`,
+    description:
+      `${f.leagueName || 'Cricket'}, starting ${whenUtc(f.startsAt)}. YES if ${team.name} reach ${c.threshold} in their first `
+      + `innings, batting first or second. NO if they fall short for any reason, including a chase that ends sooner, rain, `
+      + `or an abandoned match. Trading stops when play starts. Settled from the official scorecard.`,
+    researchNote: `fixture=${f.id} team=${team.id} n=${c.sampleSize} median=${c.median} threshold=${c.threshold}`,
+    title: `${team.name} usually make about ${c.median}`,
+    evidence:
+      `${team.name}'s last ${c.sampleSize} innings in this competition were ${totals.join(', ')}. They reached `
+      + `${c.threshold} in ${pct}% of them. That is the whole case: no model of the pitch, the toss or the team.`,
+    situation: `A market asks whether ${team.name} score at least ${c.threshold}. Their last ${c.sampleSize} innings had a middle `
+      + `value of ${c.median}, and they reached ${c.threshold} in ${pct}% of them.`,
+    facts: [c.threshold, c.sampleSize, c.median, pct],
+    comment: `${c.sampleSize} innings, anywhere from ${c.lo} to ${c.hi}. They reached ${c.threshold} in ${pct}% of them.`,
+    params: { team_id: team.id, team_name: team.name, opponent_id: opponent.id, opponent: opponent.name,
+      threshold: c.threshold, sample_size: c.sampleSize, sample_median: c.median, sample_min: c.lo, sample_max: c.hi,
+      comparison: 'gte', settles_on: 'first_innings_total' },
+  };
+}
+
+// Is somebody already asking who wins this match? sports-factory opens Big
+// Bash markets from a different provider with its own ids.
+function alreadyAsked(f, open) {
+  return open.some(({ params: p = {} }) => (p.home && String(p.fixture_id) === String(f.id))
+    || sameMatch(f, { home: p.home, away: p.away, startsAt: p.starts_at }));
+}
+
+// A five-day match is a different question from a three-hour one: the draw is
+// a normal result and nobody waits a week for an answer here.
+const TOO_LONG = /test|4[- ]?day|first[- ]?class/i;
+const settleHours = (f, cfg) => (/odi|list ?a|50/i.test(f.type || '') ? Math.max(10, cfg.settle_after_hours) : cfg.settle_after_hours);
+
+module.exports = async function runCricketFactory(ctx) {
+  const { supabaseUrl, headers, config } = ctx;
+  const cfg = { ...DEFAULTS, ...(config || {}) };
+  const result = { resolved: [], created: [], skipped: [], updates: 0, errors: [] };
+  const apiKey = cfg.sportmonks_api_key || cfg.api_key;
+  if (!apiKey) { result.skipped.push('no sportmonks api token in config'); return result; }
 
   // --- settle what is due ------------------------------------------------
-  let due = [];
+  const cards = new Map();
+  for (const template of [WINNER, TEMPLATE]) {
+    let due = [];
+    try { due = await dueTemplatedMarkets(supabaseUrl, headers, template); }
+    catch (err) { result.errors.push(`due ${template}: ${err.message}`); }
+    for (const row of due) {
+      const p = row?.params || {};
+      try {
+        if (!p.fixture_id) throw new Error('no fixture in params -- this cannot be settled');
+        // Three markets can hang off one match. One request reads them all.
+        if (!cards.has(p.fixture_id)) cards.set(p.fixture_id, fixtureWithScores({ apiKey, fixtureId: p.fixture_id }));
+        const fx = await cards.get(p.fixture_id);
+        const evidence = { source: 'sportmonks', fixture_id: p.fixture_id, status: fx.status, note: fx.note };
+        let outcome;
+        if (template === WINNER) {
+          outcome = winnerOutcome(fx, p.home_id);
+          Object.assign(evidence, { winner_team_id: fx.winnerId, home_team_id: p.home_id });
+        } else {
+          const read = totalOutcome(fx, p.team_id, p.threshold);
+          // A second provider reads the same number before money moves on it.
+          // Only a real disagreement refuses; an outage, a spent quota or a
+          // match it cannot identify settles on the first alone.
+          const cross = await crossCheckTotal(cfg, p, read.total);
+          if (cross.state === 'disagree') throw new Error(cross.reason);
+          outcome = read.outcome;
+          Object.assign(evidence, {
+            team: p.team_name, threshold: Number(p.threshold), actual_total: read.total,
+            cross_check: cross.state,
+            cross_check_note: cross.state === 'agree' ? `confirmed by cricketdata.org (${cross.secondary})` : cross.reason,
+          });
+        }
+        if (outcome === null) throw new Error(`the scorecard does not say yet (${fx.status || 'no status'}) -- leaving this open`);
+        await proposeResolution(supabaseUrl, headers, row.market_id, outcome, {
+          ...evidence, verify: `GET /fixtures/${p.fixture_id}?include=runs`,
+        });
+        result.resolved.push({ market_id: row.market_id, outcome });
+      } catch (err) {
+        result.errors.push(`resolve ${row?.market_id}: ${err.message}`);
+      }
+    }
+  }
+
+  // --- the calendar, for the cricket page and for what to ask ------------
+  let fixtures;
   try {
-    due = await dueTemplatedMarkets(supabaseUrl, headers, TEMPLATE);
+    fixtures = await fixturesAround({ apiKey, leagueIds: cfg.league_ids });
   } catch (err) {
-    result.errors.push(`due: ${err.message}`);
+    result.errors.push(`fixtures: ${err.message}`);
+    return result;
   }
-  for (const row of due) {
-    const p = row?.params || {};
-    try {
-      if (!p.fixture_id || !p.team_id || !Number.isFinite(Number(p.threshold))) {
-        throw new Error('params carry no fixture/team/threshold -- this cannot be settled');
-      }
-      const fx = await fixtureWithScores({ apiKey, fixtureId: p.fixture_id });
+  result.updates = await recordUpdates(supabaseUrl, headers, CATEGORY, matchUpdates(fixtures), result.errors);
 
-      // THE NO-RESULT CASE, and why this market shape was chosen.
-      //
-      // If the innings was completed, the runs are on the card and the
-      // question has an answer whatever happened afterwards. If it was
-      // NOT -- abandoned before this side batted -- there is no number to
-      // compare, and the market is left OPEN for a human rather than
-      // settled on an absence. Resolving NO on "we cannot see it" is the
-      // threshold-polarity family of bug in the place it would silently
-      // pay the wrong side.
-      const total = firstInningsTotal(fx, p.team_id);
-      if (total === null) {
-        const why = producedAResult(fx) === false
-          ? 'the match produced no result and this innings was never completed'
-          : 'the innings is not readable on the card yet';
-        throw new Error(`${why} -- leaving this open rather than settling on an absence`);
-      }
-
-      // SECOND PROVIDER, on the one operation where a wrong answer moves
-      // real balances and writes a permanent forecast_scores row. This
-      // codebase's worst bug was a resolver settling backwards for weeks,
-      // and what would have caught it is a second, independent read of
-      // the number being settled on.
-      //
-      // Affordable ONLY here: CricketData's free plan is 100
-      // requests/day, so one call per resolution is a handful where
-      // serving cricket-signal's concession record would be ~80 in a
-      // single hourly run.
-      //
-      // Best-effort BY DESIGN, and the shape of that is the decision. A
-      // cross-check that takes the board down when the second provider is
-      // absent is worse than no cross-check -- so an outage, a spent
-      // quota, and a match it cannot identify all read `unavailable` and
-      // settle on the primary. Only a real DISAGREEMENT refuses.
-      const cross = await crossCheckTotal(cfg, p, total);
-      if (cross.state === 'disagree') {
-        // Recoverable: a market left open can still be settled by a human
-        // once somebody has looked. A wrong payout cannot be.
-        throw new Error(cross.reason);
-      }
-
-      // Strict, and stated both ways. "At least N" is >=, and being off
-      // by one here pays the wrong side silently.
-      const outcome = total >= Number(p.threshold) ? 'YES' : 'NO';
-      await proposeResolution(supabaseUrl, headers, row.market_id, outcome, {
-        source: 'sportmonks', fixture_id: p.fixture_id, team: p.team_name,
-        threshold: Number(p.threshold), actual_total: total,
-        match_produced_a_result: producedAResult(fx),
-        // Published, so a reader can see whether this number was confirmed
-        // by a second provider or settled on one source alone. A
-        // cross-check nobody can see is an assertion.
-        cross_check: cross.state,
-        cross_check_note: cross.state === 'agree'
-          ? `confirmed independently by cricketdata.org (${cross.secondary})`
-          : cross.reason,
-        verify: `GET /fixtures/${p.fixture_id}?include=runs and read the FIRST innings `
-          + `score for team ${p.team_id}`,
-      });
-      result.resolved.push({
-        market_id: row.market_id, total, outcome, cross_check: cross.state,
-      });
-    } catch (err) {
-      result.errors.push(`resolve ${row?.market_id}: ${err.message}`);
-    }
-  }
-
-  // --- create one, if there is room --------------------------------------
+  // --- open new markets, soonest match first -----------------------------
   try {
-    const open = await openTemplatedMarkets(supabaseUrl, headers, TEMPLATE);
-    if (open.length >= cfg.max_open) {
-      result.skipped = `${open.length} open already (cap ${cfg.max_open})`;
-      return result;
-    }
-    // A source materially below the board's own trading rate is producing
-    // questions people do not want relative to everything else. Relative,
-    // so a board where nothing trades gates nobody.
-    const fill = await sourceIsFilling(supabaseUrl, headers, TEMPLATE);
-    if (fill.filling) {
-      result.skipped = fill.reason;
-      return result;
-    }
+    const open = ((await restGet(supabaseUrl, headers,
+      `templated_markets?select=template,params,markets!inner(status,category)`
+      + `&markets.status=eq.open&markets.category=eq.${CATEGORY}`)) || []);
+    let room = Math.min(cfg.per_run, cfg.max_open - open.length);
+    if (room <= 0) { result.skipped.push(`${open.length} open already (cap ${cfg.max_open})`); return result; }
 
-    const fixtures = await upcomingFixtures({ apiKey, leagueIds: cfg.league_ids });
-    const now = Date.now();
-    // Never two open markets on the same (fixture, team). Same dedup every
-    // factory needed after crypto-factory shipped without one and spawned
-    // three live markets on the identical question.
-    const used = new Set(open.map((m) => `${m?.params?.fixture_id}:${m?.params?.team_id}`));
+    const gate = {};
+    for (const t of [WINNER, TEMPLATE]) gate[t] = await sourceIsFilling(supabaseUrl, headers, t);
+    const totalsOpen = new Set(open.filter((r) => r.template === TEMPLATE)
+      .map((r) => `${r.params?.fixture_id}:${r.params?.team_id}`));
 
-    const candidates = [];
-    for (const f of fixtures) {
-      const lead = (Date.parse(f.startsAt) - now) / 3600e3;
-      if (!(lead >= cfg.min_lead_hours && lead <= cfg.max_lead_hours)) continue;
-      for (const side of [{ id: f.homeId, name: f.home }, { id: f.awayId, name: f.away }]) {
-        if (!side.id || used.has(`${f.id}:${side.id}`)) continue;
-        candidates.push({ fixture: f, team: side });
+    const lead = (f) => (Date.parse(f.startsAt) - Date.now()) / 3600e3;
+    const soon = fixtures.filter((f) => !f.finished && !f.noResult && !TOO_LONG.test(f.type || '')
+      && lead(f) >= cfg.min_lead_hours && lead(f) <= cfg.max_lead_hours);
+    if (!soon.length) result.skipped.push(`no match starts in the next ${cfg.min_lead_hours}-${cfg.max_lead_hours} hours`);
+
+    for (const f of soon) {
+      if (room <= 0) break;
+      const sides = [{ id: f.homeId, name: f.home }, { id: f.awayId, name: f.away }];
+      const wantWinner = !gate[WINNER].filling && !alreadyAsked(f, open);
+      const wantTotals = gate[TEMPLATE].filling ? [] : sides.filter((t) => t.id && !totalsOpen.has(`${f.id}:${t.id}`));
+      if (!wantWinner && !wantTotals.length) continue;
+
+      const history = await leagueHistory({ apiKey, leagueId: f.leagueId, teamIds: sides.map((t) => t.id), enough: cfg.sample_size });
+      const specs = [];
+      if (wantWinner) {
+        const read = winnerRead(history, f.homeId, f.awayId, cfg);
+        if (read.skip) result.skipped.push(`${f.home} v ${f.away}: ${read.skip}`);
+        else specs.push(winnerSpec(f, read));
       }
-    }
-    if (!candidates.length) {
-      result.skipped = `no fixture in the ${cfg.min_lead_hours}-${cfg.max_lead_hours}h window without a market`;
-      return result;
-    }
-
-    const pickChoice = candidates[Math.floor(Math.random() * candidates.length)];
-    const { fixture, team } = pickChoice;
-
-    // The sample. Every id here is a match already played, so each is one
-    // scorecard read -- the budget cost of a market, stated plainly.
-    const history = (cfg.history_fixture_ids || {})[String(team.id)] || [];
-    const totals = history.length
-      ? await recentTotals({ apiKey, teamId: team.id, fixtureIds: history.slice(0, cfg.sample_size) })
-      : [];
-
-    const chosen = marketFor(totals, cfg);
-    if (chosen.skip) {
-      result.skipped = `${team.name}: ${chosen.skip}`;
-      return result;
-    }
-
-    const startsAt = new Date(fixture.startsAt);
-    // Settles once the innings is on the card. Generous, because an
-    // innings is not the match: a T20 innings finishes well inside this,
-    // and settling early on a card that is not yet complete is the one
-    // failure this market shape exists to avoid.
-    const resolvesAt = new Date(startsAt.getTime() + 6 * 3600e3);
-
-    const baseline =
-      `${team.name} has scored ${totals.join(', ')} batting first in its last `
-      + `${chosen.sampleSize} readable innings -- a median of ${chosen.median}, `
-      + `spanning ${chosen.lo} to ${chosen.hi}. ${chosen.threshold} was cleared in `
-      + `${Math.round(chosen.probability * 100)}% of them, which is where this price `
-      + `comes from. No distribution is fitted: this is the observed record and `
-      + `nothing more, so a changed squad or an unfamiliar pitch is not in it.`;
-    let lead = null;
-    try {
-      lead = await explainThesis({
-        slug,
-        situation: `A market asks whether ${team.name} will score at least ${chosen.threshold} `
-          + `in their first innings against ${team.name === fixture.home ? fixture.away : fixture.home}. `
-          + `Their last ${chosen.sampleSize} innings had a median of ${chosen.median}.`,
-        facts: [chosen.threshold, chosen.sampleSize, chosen.median, chosen.lo, chosen.hi],
-        fallback: null,
-      });
-    } catch { lead = null; }
-
-    const market = await createTemplatedMarket(supabaseUrl, headers, {
-      question: `Will ${team.name} score at least ${chosen.threshold} runs in their `
-        + `first innings against ${team.name === fixture.home ? fixture.away : fixture.home}?`,
-      description:
-        `Settles against Sportmonks' own scorecard for fixture ${fixture.id} `
-        + `(${fixture.leagueName || 'cricket'}, starting ${startsAt.toISOString()}), reading the `
-        + `FIRST innings total for ${team.name}. `
-        + `IF THE MATCH IS ABANDONED BEFORE ${team.name} COMPLETES AN INNINGS, this market is `
-        + `left open for a human rather than settled -- there is no number to compare, and `
-        + `resolving it either way would be settling on an absence. If the innings IS `
-        + `completed, this settles normally whatever the weather does afterwards, which is `
-        + `why the question is about runs rather than about who wins. `
-        + `The threshold comes from ${chosen.sampleSize} real innings, not a model.`,
-      researchNote:
-        `fixture=${fixture.id} team=${team.id} n=${chosen.sampleSize} `
-        + `median=${chosen.median} threshold=${chosen.threshold} p=${chosen.probability.toFixed(4)}`,
-      template: TEMPLATE,
-      category: CATEGORY,
-      resolvesAt: resolvesAt.toISOString(),
-      params: {
-        fixture_id: fixture.id,
-        team_id: team.id,
-        team_name: team.name,
-        opponent: team.name === fixture.home ? fixture.away : fixture.home,
-        league_id: fixture.leagueId,
-        league_name: fixture.leagueName,
-        starts_at: fixture.startsAt,
-        threshold: chosen.threshold,
-        opening_probability: chosen.probability,
-        sample_size: chosen.sampleSize,
-        sample_median: chosen.median,
-        sample_min: chosen.lo,
-        sample_max: chosen.hi,
-        comparison: 'gte',
-        settles_on: 'first_innings_total',
-      },
-    });
-    if (!market?.id) throw new Error('createTemplatedMarket returned no id');
-    result.created = {
-      market_id: market.id, fixture: fixture.id, team: team.name,
-      threshold: chosen.threshold, cents: chosen.cents,
-    };
-
-    try {
-      const side = chosen.cents >= 50 ? 'YES' : 'NO';
-      await submitThesis(supabaseUrl, headers, {
-        marketId: market.id, outcome: side,
-        title: `${team.name} medians ${chosen.median} batting first`,
-        body: (lead ? lead + ' ' : '') + baseline,
-      });
-      await placeOrder(supabaseUrl, headers, {
-        marketId: market.id, outcome: side, side: 'buy',
-        price: side === 'YES' ? chosen.cents : 100 - chosen.cents,
-        qty: orderQty(config, 6),
-      });
-      await postComment(supabaseUrl, headers, market.id,
-        `${chosen.sampleSize} innings, median ${chosen.median}, range ${chosen.lo}-${chosen.hi}. `
-        + `${chosen.threshold} was cleared in ${Math.round(chosen.probability * 100)}% of them.`);
-    } catch (err) {
-      result.errors.push(`seed ${market.id}: ${err.message}`);
+      for (const team of wantTotals) {
+        const totals = totalsFor(history, team.id, cfg.sample_size);
+        const chosen = marketFor(totals, cfg);
+        if (chosen.skip) result.skipped.push(`${team.name}: ${chosen.skip}`);
+        else specs.push(totalSpec(f, team, sides.find((t) => t !== team), chosen, totals));
+      }
+      for (const spec of specs) {
+        if (room <= 0) break;
+        const starts = new Date(f.startsAt);
+        const made = await openMarket(ctx, {
+          ...spec, category: CATEGORY,
+          tradingClosesAt: starts.toISOString(),
+          resolvesAt: new Date(starts.getTime() + settleHours(f, cfg) * 3600e3).toISOString(),
+          params: { fixture_id: f.id, league_id: f.leagueId, league_name: f.leagueName, starts_at: starts.toISOString(), ...spec.params },
+        });
+        if (made.error) result.errors.push(`seed ${made.market_id}: ${made.error}`);
+        result.created.push(made);
+        room -= 1;
+      }
     }
   } catch (err) {
     result.errors.push(`create: ${err.message}`);
   }
-
   return result;
 };
 
-module.exports.marketFor = marketFor;
-module.exports.crossCheckTotal = crossCheckTotal;
-module.exports.TEMPLATE = TEMPLATE;
-module.exports.CATEGORY = CATEGORY;
+Object.assign(module.exports, {
+  marketFor, totalsFor, winnerRead, winnerOutcome, totalOutcome, matchUpdates, alreadyAsked, crossCheckTotal,
+  TEMPLATE, WINNER, CATEGORY,
+});

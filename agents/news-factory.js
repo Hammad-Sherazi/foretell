@@ -40,13 +40,26 @@ const {
 } = require('./lib/foretell');
 const { thesisBody, factsFrom } = require('./lib/voice');
 const { discoverTopics } = require('./lib/discover');
+const { refreshNews } = require('./lib/topics');
 
 const TEMPLATE = 'news_mention_count';
 const DEFAULT_TOPICS = [
   'artificial intelligence', 'Federal Reserve', 'SpaceX launch', 'climate summit', 'quantum computing',
 ];
 
-module.exports = async function runNewsFactory({ supabaseUrl, headers, config, accountId, slug}) {
+// Headlines for the AI and cricket pages come along with every run. This
+// agent already reads the same news index and is already running, and a second
+// account for two requests would be one more thing to switch on. After the
+// markets, so a slow index costs the page and never a settlement.
+module.exports = async function runNewsFactory(ctx) {
+  const result = await runMarkets(ctx);
+  if (ctx.config?.topic_news !== false) {
+    result.topic_news = await refreshNews(ctx.supabaseUrl, ctx.headers, result.errors);
+  }
+  return result;
+};
+
+async function runMarkets({ supabaseUrl, headers, config, accountId, slug}) {
   const topics = config?.topics?.length ? config.topics : DEFAULT_TOPICS;
   const windowHours = config?.window_hours ?? 12;
   const fallbackThreshold = config?.threshold ?? 25;

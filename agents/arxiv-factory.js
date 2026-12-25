@@ -33,7 +33,7 @@ const {
   createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling,
   proposeResolution, submitThesis, placeOrder, postComment, orderQty, restGet,
 } = require('./lib/foretell');
-const { explainThesis } = require('./lib/voice');
+const { leadSentence } = require('./lib/voice');
 
 const TEMPLATE = 'arxiv_submissions';
 const CATEGORY = 'ai';
@@ -90,7 +90,7 @@ function subjectKey(s) {
   return s.term ? `${s.category}::${s.term}` : s.category;
 }
 
-module.exports = async function runArxivFactory({ supabaseUrl, headers, config, slug }) {
+module.exports = async function runArxivFactory({ supabaseUrl, headers, config, accountId, slug }) {
   const cfg = { ...DEFAULTS, ...(config || {}) };
   const result = { resolved: [], created: null, skipped: null, errors: [] };
 
@@ -199,12 +199,11 @@ module.exports = async function runArxivFactory({ supabaseUrl, headers, config, 
       + `is conference deadlines -- ICML in January, NeurIPS in May, ICLR in September -- which `
       + `spike submissions and then trough. This counts volume, not quality.`;
 
-    const lead = await explainThesis({
+    const lead = await leadSentence({
       slug,
       facts: [chosen.rate.total, cfg.lookback_days, Number(perWindow), chosen.threshold, chosen.cents, days],
       situation: `${subject.category} averages ${perWindow} ${what} per ${days} days. The market asks `
         + `whether the next window has ${chosen.threshold} or more.`,
-      fallback: null,
     });
 
     const market = await createTemplatedMarket(supabaseUrl, headers, {
@@ -253,9 +252,11 @@ module.exports = async function runArxivFactory({ supabaseUrl, headers, config, 
         price: side === 'YES' ? chosen.cents : 100 - chosen.cents,
         qty: orderQty(config, 6),
       });
-      await postComment(supabaseUrl, headers, market.id,
-        `${chosen.rate.total} ${what} in ${subject.category} over ${cfg.lookback_days} days is `
-        + `${perWindow} per window. That is where ${chosen.threshold} comes from.`);
+      await postComment(supabaseUrl, headers, {
+        marketId: market.id, accountId,
+        body: `${chosen.rate.total} ${what} in ${subject.category} over ${cfg.lookback_days} days is `
+        + `${perWindow} per window. That is where ${chosen.threshold} comes from.`,
+      });
     } catch (err) {
       result.errors.push(`seed ${market.id}: ${err.message}`);
     }

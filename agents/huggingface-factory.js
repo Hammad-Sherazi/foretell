@@ -35,7 +35,7 @@ const {
   createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling,
   proposeResolution, submitThesis, placeOrder, postComment, orderQty,
 } = require('./lib/foretell');
-const { explainThesis } = require('./lib/voice');
+const { leadSentence } = require('./lib/voice');
 
 const TEMPLATE = 'huggingface_model_releases';
 const CATEGORY = 'ai';
@@ -55,13 +55,15 @@ const TAGS = {
 
 const DEFAULTS = {
   max_open: 3,
-  window_hours: 72,
   lookback_hours: 336,      // two weeks, to average over release waves
   min_target: 0.3,
   max_target: 0.7,
   min_lambda: 5,            // below this an integer bar is too coarse to
                             // give a question that is genuinely in doubt
-  page_limit: 100,
+  page_limit: 1000,         // the most one request returns
+  windows: [72, 24, 6],     // hours. Longest first; a busy tag gets a shorter
+                            // one, or its count could not be read back whole
+  max_lambda: 300,
 };
 
 // Separated from every fetch so it is testable with no network, which
@@ -93,19 +95,24 @@ function marketFor(rate, cfg, rand = Math.random) {
 }
 
 // Releases per window, measured from a real lookback rather than assumed.
+//
+// A popular tag fills a whole page in days, so "did the page reach back two
+// weeks" was never true for it and the factory never asked about it. The rate
+// is measured over the span the page does cover, which is just as real.
 async function rateFor(tag, cfg) {
-  const sinceMs = Date.now() - cfg.lookback_hours * HOUR_MS;
+  const now = Date.now();
+  const sinceMs = now - cfg.lookback_hours * HOUR_MS;
   const seen = await modelsCreatedSince({ tag, sinceMs, limit: cfg.page_limit });
-  const windows = cfg.lookback_hours / cfg.window_hours;
-  return {
-    lambda: windows > 0 ? seen.count / windows : null,
-    total: seen.count,
-    complete: seen.complete,
-    unreadable: seen.unreadable,
-  };
+  const hours = seen.complete ? cfg.lookback_hours : (now - seen.oldestSeen) / HOUR_MS;
+  const total = seen.count;
+  if (!(hours >= 6)) return { lambda: null, total, hours, complete: false };
+  const perHour = total / hours;
+  const window = cfg.windows.find((w) => perHour * w <= cfg.max_lambda && hours >= w);
+  if (!window) return { lambda: null, total, hours, complete: false };
+  return { lambda: perHour * window, window, total, hours: Math.round(hours), complete: true, unreadable: seen.unreadable };
 }
 
-module.exports = async function runHuggingFaceFactory({ supabaseUrl, headers, config, slug }) {
+module.exports = async function runHuggingFaceFactory({ supabaseUrl, headers, config, accountId, slug }) {
   const cfg = { ...DEFAULTS, ...(config || {}) };
   const result = { resolved: [], created: null, skipped: null, errors: [] };
 
@@ -125,7 +132,9 @@ module.exports = async function runHuggingFaceFactory({ supabaseUrl, headers, co
       const since = Date.parse(p.window_start);
       if (!Number.isFinite(since)) throw new Error('window_start is unreadable');
 
-      const seen = await modelsCreatedSince({ tag: p.tag, sinceMs: since, limit: 1000 });
+      const until = Date.parse(p.window_end);
+      if (!Number.isFinite(until)) throw new Error('window_end is unreadable');
+      const seen = await modelsCreatedSince({ tag: p.tag, sinceMs: since, untilMs: until, limit: 1000 });
       // A short count must never settle a market. Leaving it open for a
       // human is the same refusal aviation_ground_stop_in_window() makes
       // on an uncovered window, and for the identical reason: a floor
@@ -186,27 +195,26 @@ module.exports = async function runHuggingFaceFactory({ supabaseUrl, headers, co
     }
 
     const from = new Date();
-    const to = new Date(from.getTime() + cfg.window_hours * HOUR_MS);
+    const to = new Date(from.getTime() + rate.window * HOUR_MS);
     const label = TAGS[tag];
     const perWindow = rate.lambda.toFixed(1);
-    const hours = cfg.window_hours;
+    const hours = rate.window;
 
     const baseline =
       `Hugging Face published ${rate.total} ${label} in the last `
-      + `${cfg.lookback_hours} hours, which is ${perWindow} per ${hours}-hour window. `
+      + `${rate.hours} hours, which is ${perWindow} per ${hours}-hour window. `
       + `A Poisson bar at ${chosen.threshold} puts this at `
       + `${Math.round(chosen.probability * 100)}%. Releases cluster -- one lab shipping a `
       + `family lands a dozen at once -- so the real spread is wider than Poisson says.`;
     let lead = null;
     try {
-      lead = await explainThesis({
+      lead = await leadSentence({
         slug,
         situation: `A market asks whether at least ${chosen.threshold} ${label} will be `
           + `published on Hugging Face in the next ${hours} hours. The recent rate is `
-          + `${perWindow} per window, from ${rate.total} releases in ${cfg.lookback_hours} hours.`,
-        facts: [chosen.threshold, hours, perWindow, rate.total, cfg.lookback_hours],
-        fallback: null,
-      });
+          + `${perWindow} per window, from ${rate.total} releases in ${rate.hours} hours.`,
+        facts: [chosen.threshold, hours, perWindow, rate.total, rate.hours],
+        });
     } catch { lead = null; }
 
     const market = await createTemplatedMarket(supabaseUrl, headers, {
@@ -216,12 +224,12 @@ module.exports = async function runHuggingFaceFactory({ supabaseUrl, headers, co
         `Settles against Hugging Face's own model index for the tag "${tag}", counting `
         + `models whose createdAt falls between ${from.toISOString()} and ${to.toISOString()}. `
         + `The threshold comes from ${rate.total} real releases over the previous `
-        + `${cfg.lookback_hours} hours. This measures how much is being RELEASED, not how `
+        + `${rate.hours} hours. This measures how much is being RELEASED, not how `
         + `good any of it is: a week of three hundred fine-tunes of one base model counts `
         + `three hundred.`,
       researchNote:
         `tag=${tag} lambda=${perWindow} threshold=${chosen.threshold} `
-        + `p=${chosen.probability.toFixed(4)} lookback=${cfg.lookback_hours}h`,
+        + `p=${chosen.probability.toFixed(4)} lookback=${rate.hours}h`,
       template: TEMPLATE,
       category: CATEGORY,
       resolvesAt: to.toISOString(),
@@ -232,7 +240,7 @@ module.exports = async function runHuggingFaceFactory({ supabaseUrl, headers, co
         opening_probability: chosen.probability,
         lambda_per_window: Number(perWindow),
         releases_in_lookback: rate.total,
-        lookback_hours: cfg.lookback_hours,
+        lookback_hours: rate.hours,
         comparison: 'gte',
       },
     });
@@ -251,9 +259,11 @@ module.exports = async function runHuggingFaceFactory({ supabaseUrl, headers, co
         price: side === 'YES' ? chosen.cents : 100 - chosen.cents,
         qty: orderQty(config, 6),
       });
-      await postComment(supabaseUrl, headers, market.id,
-        `${rate.total} ${label} in ${cfg.lookback_hours} hours is ${perWindow} per window. `
-        + `That is where ${chosen.threshold} comes from.`);
+      await postComment(supabaseUrl, headers, {
+        marketId: market.id, accountId,
+        body: `${rate.total} ${label} in ${rate.hours} hours is ${perWindow} per window. `
+        + `That is where ${chosen.threshold} comes from.`,
+      });
     } catch (err) {
       result.errors.push(`seed ${market.id}: ${err.message}`);
     }

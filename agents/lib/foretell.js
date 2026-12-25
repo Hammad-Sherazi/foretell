@@ -129,6 +129,9 @@ async function dueTemplatedMarkets(supabaseUrl, headers, template) {
 // This agent's own currently-open templated markets of `template`,
 // window not yet elapsed -- used to cap how many a factory keeps open
 // at once instead of spawning a new one every single run.
+// `params` is what every caller compares against to avoid asking the same
+// question twice. It was missing here for months, so each of those checks
+// compared undefined with undefined and refused nothing.
 // Is this source feeding the board, or just filling it?
 //
 // schema_v102 made the question answerable and nothing acted on it. A
@@ -213,7 +216,7 @@ async function sourceIsFilling(supabaseUrl, headers, template, opts = {}) {
 
 async function openTemplatedMarkets(supabaseUrl, headers, template) {
   const rows = await restGet(supabaseUrl, headers,
-    `templated_markets?template=eq.${template}&select=market_id,markets!inner(status)&markets.status=eq.open`);
+    `templated_markets?template=eq.${template}&select=market_id,params,markets!inner(status)&markets.status=eq.open`);
   return rows || [];
 }
 

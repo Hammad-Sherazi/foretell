@@ -54,7 +54,8 @@ async function throttled(fn) {
   return run;
 }
 
-async function get(pathAndQuery, apiKey) {
+// The whole body, for a list that comes in pages; get() is the usual one.
+async function getBody(pathAndQuery, apiKey) {
   if (!apiKey) throw new Error('a sportmonks api token is required');
   const sep = pathAndQuery.includes('?') ? '&' : '?';
   const url = `${BASE}${pathAndQuery}${sep}api_token=${encodeURIComponent(apiKey)}`;
@@ -75,8 +76,12 @@ async function get(pathAndQuery, apiKey) {
       // as "no fixtures" would be inventing a fact about the world.
       throw new Error(`sportmonks ${safe}: no data key (keys: ${Object.keys(body).join(',')})`);
     }
-    return body.data;
+    return body;
   });
+}
+
+async function get(pathAndQuery, apiKey) {
+  return (await getBody(pathAndQuery, apiKey)).data;
 }
 
 function pick(obj, names) {
@@ -108,7 +113,8 @@ function isNoResult(fixture) {
   const text = [pick(fixture, ['status']), pick(fixture, ['note']), pick(fixture, ['state'])]
     .filter(Boolean).join(' | ');
   if (!text) return false;
-  return NO_RESULT_RE.test(text);
+  // This feed also shortens the words: "Aban.", "Cancl.", "Postp.".
+  return NO_RESULT_RE.test(text) || /\b(aban|cancl|postp)\b/i.test(text);
 }
 
 function isFinished(fixture) {
@@ -116,52 +122,28 @@ function isFinished(fixture) {
   return /finished|complete|result/.test(s);
 }
 
-// Upcoming fixtures. Returns [] only when the feed really says so -- a
-// shape we cannot read throws instead.
-async function upcomingFixtures({ apiKey, leagueIds = [], limit = 50 } = {}) {
-  const filter = leagueIds.length ? `&filter[league_id]=${leagueIds.join(',')}` : '';
-  const rows = await get(`/fixtures?include=localteam,visitorteam,league&sort=starting_at${filter}`, apiKey);
-  if (!Array.isArray(rows)) {
-    throw new Error(`fixtures: expected an array, got ${typeof rows}`);
-  }
-  const now = Date.now();
-  return rows
-    .map((f) => ({
-      id: pick(f, ['id']),
-      startsAt: pick(f, ['starting_at', 'startingAt']),
-      leagueId: pick(f, ['league_id', 'leagueId']),
-      leagueName: pick(f.league || {}, ['name']),
-      home: pick(f.localteam || {}, ['name', 'code']),
-      away: pick(f.visitorteam || {}, ['name', 'code']),
-      homeId: pick(f, ['localteam_id', 'localteamId']),
-      awayId: pick(f, ['visitorteam_id', 'visitorteamId']),
-      status: matchStatusOf(f),
-      raw: f,
-    }))
-    .filter((f) => f.id && f.home && f.away)
-    .filter((f) => {
-      const t = Date.parse(f.startsAt);
-      return Number.isFinite(t) && t > now;
-    })
-    .slice(0, limit);
+function teamOf(f, side) {
+  const t = f[`${side}team`] || {};
+  return { id: pick(f, [`${side}team_id`, `${side}teamId`]) ?? pick(t, ['id']), name: pick(t, ['name', 'code']) };
 }
 
-// One fixture, with its scorecard. This is what settles a totals market.
-async function fixtureWithScores({ apiKey, fixtureId } = {}) {
-  if (!fixtureId) throw new Error('a fixture id is required');
-  const f = await get(`/fixtures/${encodeURIComponent(fixtureId)}?include=localteam,visitorteam,runs`, apiKey);
-  if (!f || typeof f !== 'object') {
-    throw new Error(`fixture ${fixtureId}: response is not an object`);
-  }
+// One fixture in our words. `innings` is [] when the scores were not asked
+// for or not posted; firstInningsTotal() turns that into null, never 0.
+function readFixture(f) {
+  const home = teamOf(f, 'local');
+  const away = teamOf(f, 'visitor');
   return {
-    id: pick(f, ['id']) || fixtureId,
+    id: pick(f, ['id']),
+    startsAt: pick(f, ['starting_at', 'startingAt']),
+    leagueId: pick(f, ['league_id', 'leagueId']),
+    leagueName: pick(f.league || {}, ['name']),
+    type: pick(f, ['type']),
+    home: home.name, away: away.name, homeId: home.id, awayId: away.id,
     status: matchStatusOf(f),
+    note: String(pick(f, ['note']) || ''),
     finished: isFinished(f),
     noResult: isNoResult(f),
-    home: pick(f.localteam || {}, ['name', 'code']),
-    away: pick(f.visitorteam || {}, ['name', 'code']),
-    homeId: pick(f, ['localteam_id', 'localteamId']),
-    awayId: pick(f, ['visitorteam_id', 'visitorteamId']),
+    winnerId: pick(f, ['winner_team_id', 'winnerTeamId']),
     innings: Array.isArray(f.runs) ? f.runs.map((r) => ({
       teamId: pick(r, ['team_id', 'teamId']),
       inning: numOrNull(pick(r, ['inning'])),
@@ -169,8 +151,90 @@ async function fixtureWithScores({ apiKey, fixtureId } = {}) {
       wickets: numOrNull(pick(r, ['wickets'])),
       overs: numOrNull(pick(r, ['overs'])),
     })) : [],
-    raw: f,
   };
+}
+
+const DAY_MS = 86400e3;
+const ymd = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+// One page of fixtures between two dates.
+//
+// The dates are the point. Asked for "all fixtures, earliest first", the feed
+// answers with page one of its whole history, so every row was years old, the
+// future-only filter dropped them all, and the factory reported a quiet
+// season for ever. A reply with rows that all fall outside the dates means the
+// filter was ignored, and says so instead of reading as an empty calendar.
+async function fixturesPage({ apiKey, fromMs, toMs, leagueIds = [], page = 1, newestFirst = false }) {
+  const q = `/fixtures?filter[starts_between]=${ymd(fromMs)},${ymd(toMs + DAY_MS)}`
+    + (leagueIds.length ? `&filter[league_id]=${leagueIds.join(',')}` : '')
+    + `&include=localteam,visitorteam,league,runs&sort=${newestFirst ? '-' : ''}starting_at&page=${page}`;
+  const body = await getBody(q, apiKey);
+  if (!Array.isArray(body.data)) throw new Error(`fixtures: expected an array, got ${typeof body.data}`);
+  const rows = body.data.map(readFixture).filter((f) => f.id && f.home && f.away);
+  const inside = rows.filter((f) => {
+    const t = Date.parse(f.startsAt);
+    return Number.isFinite(t) && t >= fromMs - DAY_MS && t <= toMs + 2 * DAY_MS;
+  });
+  if (rows.length && !inside.length) {
+    throw new Error(`fixtures: ${rows.length} returned and none between ${ymd(fromMs)} and ${ymd(toMs)} -- the date filter was ignored`);
+  }
+  const last = Number(body.meta?.last_page ?? body.meta?.pagination?.total_pages ?? 1);
+  return { rows: inside, more: Number.isFinite(last) && page < last };
+}
+
+// Matches from `days_back` ago to `days_ahead` from now, oldest first.
+async function fixturesAround({ apiKey, leagueIds, daysBack = 3, daysAhead = 7, maxPages = 5 }) {
+  const now = Date.now();
+  const out = [];
+  for (let page = 1; page <= maxPages; page += 1) {
+    const got = await fixturesPage({
+      apiKey, leagueIds, page, fromMs: now - daysBack * DAY_MS, toMs: now + daysAhead * DAY_MS,
+    });
+    out.push(...got.rows);
+    if (!got.more) break;
+  }
+  return out;
+}
+
+async function upcomingFixtures({ apiKey, leagueIds = [], limit = 50, daysAhead = 7 } = {}) {
+  const now = Date.now();
+  return (await fixturesAround({ apiKey, leagueIds, daysBack: 0, daysAhead }))
+    .filter((f) => Date.parse(f.startsAt) > now)
+    .slice(0, limit);
+}
+
+// Finished matches in one league, newest first, until both teams have enough
+// on record or the pages run out. Read from the feed on every run: the list
+// used to be fixture ids typed into config, and it was always empty.
+async function leagueHistory({ apiKey, leagueId, teamIds = [], enough = 20, days = 730, maxPages = 8 }) {
+  const now = Date.now();
+  const out = [];
+  const count = new Map(teamIds.map((t) => [String(t), 0]));
+  for (let page = 1; page <= maxPages; page += 1) {
+    const got = await fixturesPage({
+      apiKey, leagueIds: leagueId ? [leagueId] : [], page, newestFirst: true,
+      fromMs: now - days * DAY_MS, toMs: now,
+    });
+    for (const f of got.rows) {
+      if (!f.finished && !f.noResult) continue;
+      out.push(f);
+      for (const id of [f.homeId, f.awayId]) {
+        if (count.has(String(id))) count.set(String(id), count.get(String(id)) + 1);
+      }
+    }
+    if (!got.more || [...count.values()].every((n) => n >= enough)) break;
+  }
+  return out;
+}
+
+// One fixture, with its scorecard. This is what settles a market.
+async function fixtureWithScores({ apiKey, fixtureId } = {}) {
+  if (!fixtureId) throw new Error('a fixture id is required');
+  const f = await get(`/fixtures/${encodeURIComponent(fixtureId)}?include=localteam,visitorteam,league,runs`, apiKey);
+  if (!f || typeof f !== 'object') {
+    throw new Error(`fixture ${fixtureId}: response is not an object`);
+  }
+  return { ...readFixture(f), id: pick(f, ['id']) || fixtureId };
 }
 
 // A team's first-innings total. NULL, never 0, when it cannot be read --
@@ -197,7 +261,7 @@ function producedAResult(fixture) {
 }
 
 module.exports = {
-  upcomingFixtures, fixtureWithScores,
+  upcomingFixtures, fixtureWithScores, fixturesAround, leagueHistory, readFixture,
   firstInningsTotal, producedAResult,
   isNoResult, isFinished, MIN_GAP_MS, NO_RESULT_RE,
 };

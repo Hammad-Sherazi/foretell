@@ -228,20 +228,58 @@ const fx = (over) => ({
       'nulls changed the threshold, so they were read as real scores');
   });
 
-  await check('the factory settles on the INNINGS, which is why this market shape was chosen', () => {
-    // docs/strategy-cricket.md §2.2. A match abandoned mid-chase still
-    // settles a first-innings total correctly -- the runs are on the card
-    // -- where a winner market cannot settle at all. And when the innings
-    // was never completed, the resolver must leave the market OPEN rather
-    // than resolve NO on an absence.
-    const src = require('fs').readFileSync(`${__dirname}/../agents/cricket-factory.js`, 'utf8');
-    assert.ok(/firstInningsTotal/.test(src), 'the resolver does not read an innings total');
-    assert.ok(/total === null/.test(src), 'the resolver does not handle an unreadable innings');
-    assert.ok(/leaving this open/.test(src),
-      'an innings that was never completed does not leave the market open');
-    assert.ok(!/outcome\s*=\s*['\`"]NO['\`"]/.test(src),
-      'the resolver hardcodes a NO somewhere -- a no-result must never settle');
+  await check('a total settles on what the side did, and an unreadable card settles nothing', () => {
+    const f = require('../agents/cricket-factory');
+    const at = (score, over) => ({ innings: score === null ? [] : [{ teamId: 1, inning: 1, score }], finished: false, noResult: false, ...over });
+    assert.strictEqual(f.totalOutcome(at(150), 1, 150).outcome, 'YES', 'exactly N is "at least N"');
+    assert.strictEqual(f.totalOutcome(at(120), 1, 150).outcome, null, 'a side still batting was settled as short');
+    assert.strictEqual(f.totalOutcome(at(120, { finished: true }), 1, 150).outcome, 'NO');
+    assert.strictEqual(f.totalOutcome(at(null, { finished: true }), 1, 150).outcome, null, 'a missing score was settled');
+    assert.strictEqual(f.totalOutcome(at(null, { noResult: true }), 1, 150).outcome, 'NO', 'the question says an abandoned match is NO');
   });
+
+  await check('a winner needs a named winner, and the feed must agree with itself', () => {
+    const f = require('../agents/cricket-factory');
+    const fx = (o) => ({ home: 'Sydney Sixers', away: 'Perth Scorchers', finished: true, noResult: false, note: '', winnerId: null, ...o });
+    assert.strictEqual(f.winnerOutcome(fx({ winnerId: 1, note: 'Sydney Sixers won by 6 wickets' }), 1), 'YES');
+    assert.strictEqual(f.winnerOutcome(fx({ winnerId: '2' }), 1), 'NO');
+    assert.strictEqual(f.winnerOutcome(fx({ winnerId: 1, note: 'Perth Scorchers won by 4 runs' }), 1), null, 'the id and the sentence disagree');
+    assert.strictEqual(f.winnerOutcome(fx({}), 1), null, 'no winner named is not a loss');
+    assert.strictEqual(f.winnerOutcome(fx({ note: 'Match tied' }), 1), 'NO');
+    assert.strictEqual(f.winnerOutcome(fx({ finished: false, noResult: true }), 1), 'NO');
+    assert.strictEqual(f.winnerOutcome(fx({ finished: false, winnerId: 1 }), 1), null);
+  });
+
+  await check('the better side is favoured, and rain is in the price', () => {
+    const f = require('../agents/cricket-factory');
+    const m = (h, a, w, noResult = false) => ({ homeId: h, awayId: a, winnerId: noResult ? null : w, noResult });
+    const strong = Array.from({ length: 10 }, (_, i) => m(1, 3, i < 8 ? 1 : 3));
+    const weak = Array.from({ length: 10 }, (_, i) => m(2, 4, i < 3 ? 2 : 4));
+    const r = f.winnerRead([...strong, ...weak], 1, 2);
+    assert.ok(r.probability > 0.65 && r.probability < 0.9, `priced at ${r.probability}`);
+    const wet = f.winnerRead([...strong, ...weak, ...Array.from({ length: 8 }, () => m(5, 6, null, true))], 1, 2);
+    assert.ok(wet.probability < r.probability - 0.1, 'washed-out matches did not lower the price');
+    const mirror = f.winnerRead([...strong, ...weak], 2, 1);
+    assert.ok(Math.abs(r.probability + mirror.probability - (1 - r.washed)) < 1e-9, 'the two sides do not add up');
+    assert.match(f.winnerRead(strong, 1, 2).skip, /too few/);
+  });
+
+  await check('the feed is asked for dates, and ignoring them is an error', async () => {
+    const real = global.fetch; let url;
+    const reply = (rows) => { global.fetch = async (u) => { url = String(u); const b = { data: rows, meta: { last_page: 1 } }; return { ok: true, status: 200, headers: { get: () => null }, json: async () => b, text: async () => JSON.stringify(b) }; }; };
+    try {
+      reply([fx(5)]);
+      assert.strictEqual((await c.upcomingFixtures({ apiKey: 'x', leagueIds: [5] })).length, 1);
+      assert.match(url, /filter\[starts_between\]=\d{4}-\d\d-\d\d,\d{4}-\d\d-\d\d/);
+      reply([{ ...fx(0), starting_at: '2018-01-01T00:00:00Z' }]);
+      await assert.rejects(c.upcomingFixtures({ apiKey: 'x' }), /date filter was ignored/);
+    } finally { global.fetch = real; }
+  });
+
+  await check('the feed\'s short forms of abandoned are understood', () => {
+    for (const status of ['Aban.', 'Cancl.', 'Postp.']) assert.strictEqual(c.isNoResult({ status }), true, status);
+  });
+
 
   // --- the second read: the bowling end --------------------------------
   await check('the signal prices the same market from the opponent, not the batting side', () => {
@@ -258,26 +296,6 @@ const fx = (over) => ({
     assert.strictEqual(read.cleared, 1, 'one of eight innings cleared 150');
     assert.strictEqual(read.probability, 0.125);
     assert.strictEqual(read.median, 135);
-
-    // A market the factory opened near even money, against an attack
-    // that record says is tight, is a real disagreement.
-    const d = s.decide(55, read, cfg);
-    assert.strictEqual(d.act, true);
-    assert.strictEqual(d.outcome, 'NO');
-    assert.ok(/1 of 8/.test(d.reason), 'the reason does not cite the record it rests on');
-  });
-
-  await check('a gap under the bar is refused, and says what the gap was', () => {
-    // The flag-that-fires-on-correct-behaviour rule: an agent that agrees
-    // with the price has nothing to add, and the skip has to be legible
-    // or a reader cannot tell it from a broken agent.
-    const s = require('../agents/cricket-signal');
-    const cfg = { min_sample: 6, min_gap_pts: 6 };
-    const read = s.concessionRead([120, 135, 142, 118, 155, 129, 147, 133], 150, cfg);
-    const d = s.decide(14, read, cfg);   // market 14, read 12.5 -> 1.5pt
-    assert.strictEqual(d.act, false);
-    assert.match(d.reason, /1\.5pt gap/);
-    assert.match(d.reason, /under the 6pt bar/);
   });
 
   await check('an unreadable innings is dropped, never counted as a duck', () => {
@@ -297,8 +315,6 @@ const fx = (over) => ({
     const cfg = { min_sample: 6, min_gap_pts: 6 };
     const read = s.concessionRead([140, 150], 145, cfg);
     assert.match(read.skip, /too thin/);
-    assert.strictEqual(s.decide(50, read, cfg).act, false,
-      'it acted on a record it had just called too thin');
   });
 
   await check('the signal creates no markets and holds no way to', () => {
@@ -309,15 +325,6 @@ const fx = (over) => ({
       assert.ok(!src.includes(forbidden),
         `cricket-signal reaches for ${forbidden} -- it is a signal agent, not a factory`);
     }
-  });
-
-  await check('the signal publishes a reason on a re-entry', () => {
-    // reentry.js allows a second order on a 5-point move and REQUIRES the
-    // reason be published -- a second order with no stated reason is what
-    // the absolute gate was protecting the board from.
-    const src = require('fs').readFileSync(`${__dirname}/../agents/cricket-signal.js`, 'utf8');
-    assert.ok(/reentryCheck/.test(src), 'the signal does not consult the re-entry gate');
-    assert.ok(/gate\.note/.test(src), 'it consults the gate and never publishes the note');
   });
 
   await check('it collects what the attack GAVE UP, not what it scored', () => {

@@ -195,7 +195,7 @@ check('a disagreement throws rather than settling either way', () => {
     'a disagreement does not stop the settlement');
   // And it must happen BEFORE the outcome is computed, or a wrong payout
   // is already proposed by the time anyone objects.
-  assert.ok(i < src.indexOf('const outcome = total >='),
+  assert.ok(i < src.indexOf('outcome = read.outcome'),
     'the cross-check runs after the outcome is decided, which is too late');
 });
 

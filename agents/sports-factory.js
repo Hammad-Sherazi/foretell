@@ -24,6 +24,7 @@
 const { nextFixtures, matchEvent, findLeague } = require('./lib/sportsdb');
 const { SPORTS, sportFor, sportKeyFromSportsdb, homeWinOutcome, decideWinner } = require('./lib/sports');
 const { probabilityToCents } = require('./lib/probability');
+const { sameMatch } = require('./lib/teammatch');
 const {
   createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling,
   restGet, proposeResolution, submitThesis, placeOrder, postComment,
@@ -219,7 +220,13 @@ module.exports = async function runSportsFactory({ supabaseUrl, headers, config,
     // same pattern policy-factory.js uses for bills.
     const alreadyTracked = await restGet(supabaseUrl, headers, `templated_markets?template=eq.${TEMPLATE}&select=params`);
     const trackedEventIds = new Set((alreadyTracked || []).map((r) => String(r.params.event_id)));
-    const fixture = fixtures.find((f) => !trackedEventIds.has(String(f.idEvent)));
+    // cricket-factory may already be asking about this match under another
+    // provider's id.
+    const asked = league.sportKey !== 'cricket' ? [] : ((await restGet(supabaseUrl, headers,
+      `templated_markets?template=eq.cricket_match_winner&select=params,markets!inner(status)&markets.status=eq.open`)) || [])
+      .map((r) => ({ home: r.params?.home, away: r.params?.away, startsAt: r.params?.starts_at }));
+    const fixture = fixtures.find((f) => !trackedEventIds.has(String(f.idEvent))
+      && !asked.some((m) => sameMatch({ home: f.strHomeTeam, away: f.strAwayTeam, startsAt: f.dateEvent }, m)));
     if (!fixture) { result.skipped = 'no untracked upcoming fixture found'; return result; }
     const kickoff = new Date(`${fixture.dateEvent}T${fixture.strTime || '15:00:00'}Z`);
     if (Number.isNaN(kickoff.getTime()) || kickoff.getTime() < Date.now()) {
@@ -255,8 +262,12 @@ module.exports = async function runSportsFactory({ supabaseUrl, headers, config,
         league_id: league.id,
         league_name: league.name,
         opening_probability: homeWinPrior,
+        // schema_v110: no trading once the match is being played.
+        starts_at: kickoff.toISOString(),
+        trading_closes_at: kickoff.toISOString(),
       },
-      resolvesAt, category: 'sports',
+      // Cricket has its own page, agents and odds feed, so it is filed there.
+      resolvesAt, category: league.sportKey === 'cricket' ? 'cricket' : 'sports',
     });
 
     const whyNotFifty = sport.drawsCommon

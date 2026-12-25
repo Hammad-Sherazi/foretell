@@ -29,7 +29,7 @@ const {
   createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling,
   proposeResolution, submitThesis, placeOrder, postComment, orderQty, restGet,
 } = require('./lib/foretell');
-const { explainThesis } = require('./lib/voice');
+const { leadSentence } = require('./lib/voice');
 
 const TEMPLATE = 'wikipedia_pageviews';
 const CATEGORY = 'attention';
@@ -84,7 +84,7 @@ function marketFor(article, series, cfg, rand = Math.random) {
   };
 }
 
-module.exports = async function runWikipediaFactory({ supabaseUrl, headers, config, slug }) {
+module.exports = async function runWikipediaFactory({ supabaseUrl, headers, config, accountId, slug }) {
   const cfg = { ...DEFAULTS, ...(config || {}) };
   const result = { resolved: [], created: null, skipped: null, errors: [] };
 
@@ -187,12 +187,11 @@ module.exports = async function runWikipediaFactory({ supabaseUrl, headers, conf
       + `${chosen.cents}%. Every figure here is re-derivable -- the series is public, and the `
       + `question settles against the same endpoint it was built from.`;
 
-    const lead = await explainThesis({
+    const lead = await leadSentence({
       slug,
       facts: [chosen.latest, chosen.threshold, chosen.cents, Number(volPct), cfg.history_days],
       situation: `${title} drew ${chosen.latest} Wikipedia views yesterday and moves about `
         + `${volPct}% a day. The market asks whether it clears ${chosen.threshold} tomorrow.`,
-      fallback: null,
     });
 
     // Resolution waits for Wikimedia to publish, which is a day behind the
@@ -244,9 +243,11 @@ module.exports = async function runWikipediaFactory({ supabaseUrl, headers, conf
         price: side === 'YES' ? chosen.cents : 100 - chosen.cents,
         qty: orderQty(config, 6),
       });
-      await postComment(supabaseUrl, headers, market.id,
-        `Opened this from yesterday's most-read list: ${chosen.latest} views, and this article's `
-        + `own history moves about ${volPct}% a day. That is where ${chosen.threshold} comes from.`);
+      await postComment(supabaseUrl, headers, {
+        marketId: market.id, accountId,
+        body: `Opened this from yesterday's most-read list: ${chosen.latest} views, and this article's `
+        + `own history moves about ${volPct}% a day. That is where ${chosen.threshold} comes from.`,
+      });
     } catch (err) {
       result.errors.push(`seed ${market.id}: ${err.message}`);
     }

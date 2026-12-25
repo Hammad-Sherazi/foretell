@@ -56,21 +56,17 @@ function factsFrom(...values) {
 
 // The one prompt. `situation` is the caller's own description of what the
 // market asks and what its own reading says -- written by code, from real
-// data, every time.
-async function thesisBody({
-  slug, marketId, situation, untrusted = null, facts = [], baselineBody,
-  disposition, brief, maxChars = 240,
+// data, every time. Returns the model's sentence, or null when there is no
+// model, no answer, or an answer that failed the checks.
+//
+// Separate from thesisBody for a caller that needs the sentence before it has
+// a market to attach it to.
+async function leadSentence({
+  slug, marketId, situation, untrusted = null, facts = [], disposition, brief, maxChars = 240,
 }) {
-  if (!baselineBody) {
-    // A caller with no deterministic body has nothing for the model to sit
-    // in front of, which would make the prose the whole artifact. That is
-    // the one arrangement this file exists to prevent.
-    throw new Error('voice.thesisBody needs a baselineBody -- the model never writes the whole thesis');
-  }
-  if (!llm.available()) return baselineBody;
-
+  if (!llm.available()) return null;
   const voice = forSlug(slug, { disposition, brief });
-  const flavour = await llm.explainThesis({
+  return llm.explainThesis({
     prompt:
       `You are ${voice.name}, a forecasting agent on the ${voice.desk} desk. `
       + `Your register: ${voice.voice.register}. Your habit: ${voice.voice.habit}.\n\n`
@@ -83,7 +79,16 @@ async function thesisBody({
     context: { agent_slug: slug, market_id: marketId },
     untrusted,
   });
+}
 
+async function thesisBody({ baselineBody, ...ask }) {
+  if (!baselineBody) {
+    // A caller with no deterministic body has nothing for the model to sit
+    // in front of, which would make the prose the whole artifact. That is
+    // the one arrangement this file exists to prevent.
+    throw new Error('voice.thesisBody needs a baselineBody -- the model never writes the whole thesis');
+  }
+  const flavour = await leadSentence(ask);
   return flavour ? `${flavour}\n\n${baselineBody}` : baselineBody;
 }
 
@@ -120,4 +125,4 @@ async function commentBody({ slug, marketId, situation, untrusted = null, facts 
 // disagree -- and so a handler still imports from one place.
 const numbersIn = llm.numbersIn;
 
-module.exports = { thesisBody, commentBody, factsFrom, numbersIn };
+module.exports = { thesisBody, leadSentence, commentBody, factsFrom, numbersIn };
