@@ -3539,81 +3539,94 @@ is named; a future `closes_at` is named.
 `npm test` is 27 suites.
 
 
-## Every workflow stopped, and the 18% figure was wrong
+## I stopped the fleet by "fixing" a guard that was right
 
-Two faults, found within minutes of each other by triggering a run to
-verify v104/v105 rather than asking for the output.
+Two repositories, and nearly everything written in the previous version of
+this section was wrong about which is which:
 
-### The guard was pointed at the mirror
+    Hammad-Sherazi/foretell                  PUBLIC   <- runs the fleet
+    Hammad-Sherazi/Fortell-Prediction-Market PRIVATE  <- the archive, `origin`
+
+The public one is where the scheduled fleet runs. Actions minutes are
+unmetered on a public repository, and the three Supabase secrets are
+configured there. The private archive is metered, and its jobs currently
+fail before their first step.
+
+So the guard
 
     if: github.event_name != 'schedule'
         || github.repository == 'Hammad-Sherazi/foretell'
 
-`Hammad-Sherazi/foretell` is the PUBLIC MIRROR. The real repository is
-`Hammad-Sherazi/Fortell-Prediction-Market`, so the guard was completely
-inverted: it pinned the fleet to the one repo that holds no secrets and
-must never run it, and skipped every scheduled run on the repo that can.
-Four workflows -- agents, aviation, planner, model-eval -- since
-22 December.
+was **correct**. I read "every scheduled run on `origin` is skipped" as an
+inverted guard, concluded the fleet had been pinned to a secretless
+mirror, and rewrote all four workflows to name the archive. The skips I
+was "fixing" were the guard doing exactly its job.
 
-Reported as **skipped**, which is neither amber nor red, so nothing
-surfaced. Three days of no markets created, no agent resolution sweeps,
-no planner passes, no model scoring, and **no aviation observations** --
-the one irrecoverable loss, because that feed keeps no history and those
-hours cannot be requested again. Exactly the gap `scripts/droplet/` was
-built to cover, and it has never been installed.
+**That change stopped the fleet.** From the moment it was pushed the public
+repo began skipping every scheduled run and the archive began attempting
+them and failing. Reverted in the next commit; the window was about forty
+minutes.
 
-The comment directly above the guard says a rename "cannot silently stop
-the fleet with no way to run it". A wrong NAME did precisely that, and
-the comment was written in the same commit.
+### What the evidence actually said, and the order I should have read it in
 
-`scripts/test-workflow-repo.js` reads the origin remote out of
-`.git/config` and compares every `github.repository ==` literal against
-it -- no network, no credential. Falsifications fire by name, including a
-lowercase variant, since Actions compares case-sensitively and
-`hammad-sherazi/fortell-prediction-market` really would skip every run.
+The decisive comparison was one API call away the whole time and I made it
+last. The same commits, on the two repositories:
 
-### And then the runs failed instantly
+| | `Migration chain` | `Offline suites` |
+|---|---|---|
+| public, `7e74692` | success, 6 steps | success, 7 steps |
+| private, `a068564` | failure, **0 steps** | failure, **0 steps** |
 
-With the name corrected, two manual dispatches **failed in 8 seconds with
-zero steps recorded and no log blob written at all**. So did `test.yml`,
-which has no secrets, no schedule and no repository guard -- it is
-`npm test` plus a throwaway Postgres, green locally across 64 suites.
+Jobs that start, last six seconds and record **no steps** never reached a
+runner. That is the signature of billing or a repository-level block, not
+of anything in the tree -- and `test.yml` has no secrets, no schedule and
+no repo guard, so a code fault cannot produce it. The scheduled history on
+the public side is healthy for weeks: aviation succeeding every few hours,
+planner regularly, model-eval nightly.
 
-A code fault cannot do that to a test job. A job that fails before its
-first step, with no log, is stopped above the workflow.
+Also measured, and it is why the earlier quota story does not hold on its
+own: **366 wall-clock minutes** across all five workflows on the private
+repo for 1-22 December, against a 2,000-minute monthly allowance. The
+allowance is account-wide across every private repository, so this does
+not clear it -- but it is nowhere near exhausting it by itself, and I
+presented exhaustion as established when it was a guess.
 
-**The repository is PRIVATE, so Actions minutes are metered against the
-free 2,000/month**, and the cadence is far past that: agents hourly,
-aviation every 15 minutes, planner every 30, model-eval nightly, tests on
-every push. Measured where runs completed, model-eval is ~3.5 min and
-planner ~3.7.
+**This also withdraws the correction the previous version made.** It said
+the "GitHub delivers 18% of scheduled runs" finding had the right number
+and the wrong cause, and reattributed it to quota exhaustion. That
+reattribution rested on the archive's failures, which are not where the
+fleet runs. The original throttling reading stands until something
+measures it on the public repo.
 
-**This corrects a conclusion recorded earlier in this file.** The "GitHub
-delivers 18% of scheduled runs" measurement was attributed to throttling
-per repository, and treated as the real constraint on platform activity.
-18% of this cadence lands just under 2,000 minutes a month, which fits
-quota exhaustion far better than throttling. The number was right and the
-cause was wrong.
+### The test encoded the wrong invariant, which is why it passed
 
-The one page that settles it is the account's Actions billing, which a
-repo-scoped session cannot read. Three ways out, and only the first is
-free:
+`scripts/test-workflow-repo.js` was written in the same commit as the
+break and asserted **"the pin must equal `origin`"** -- so it ratified the
+break instead of catching it. Every automatic derivation available in this
+checkout (the origin remote, the directory name) yields the archive, and
+the archive must not run the fleet.
 
-1. **Make the repository public.** Actions is then unlimited. The mirror
-   is already public and this file already records the intent to publish.
-   Secrets live in repository settings, not in the tree, so they stay
-   secret. Cheapest by a distance and it is the user's call, not mine.
-2. **Move the fleet to the droplet's own cron.** Already scripted in
-   `scripts/droplet/bootstrap.sh` as one paste; the box runs 24/7 for
-   Ollama and is idle most of it. This also removes GitHub from the
-   critical path, which is worth having regardless of which option is
-   taken -- and it is what the aviation cadence measurement already
-   argued for.
-3. Raise the spending limit, or cut the cadence hard.
+`FLEET_REPO` is now a named constant with its reasoning, and the suite
+asserts the thing that actually went wrong: a pin equal to `origin` fails,
+by name, with the reason. Consolidating the two repositories is the one
+change that has to argue with that check, which is the point of it.
 
-**Until one of those happens, nothing runs.** Not the agents, not the
-observer, not the tests.
+The lesson is not about repository names. A guard whose correct behaviour
+is **silence** needs the reason it is silent recorded next to it, or the
+next reader finds the silence and treats it as the fault. The comment
+above the guard explained what it protected against and never said which
+repository holds the secrets -- so the one fact needed to read a skip
+correctly was the one fact missing.
+
+### Still unexplained
+
+Why the private archive's jobs die before their first step. The billing
+endpoint is refused through this session's proxy, check-run output comes
+back empty, and the log blob does not exist, so it cannot be settled from
+here. It does not block anything -- the fleet runs on the public repo --
+but `Tests` has been red on the archive since 22 December and will stay
+red, so **the archive's badge is not a signal to read**. The public repo's
+is.
 
 ## Running the tests
 

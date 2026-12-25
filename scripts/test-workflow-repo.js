@@ -1,26 +1,34 @@
 'use strict';
-// Every scheduled workflow is pinned to one repository, and the literal
-// it names must be the repository this checkout actually is.
+// Every scheduled workflow is pinned to ONE repository, and that
+// repository is the one holding the secrets -- which is NOT the `origin`
+// of this checkout.
 //
-// THE PRODUCTION CASE THIS OPENS ON. The guard was written with the
-// PUBLIC MIRROR's name -- Hammad-Sherazi/foretell -- which inverted it
-// completely: the fleet was pinned to the one repo that holds no secrets
-// and must never run it, and every scheduled run on the real repository
-// was skipped. Four workflows, three days, reported as `skipped` rather
-// than red, so nothing anywhere went amber.
+// THE ARRANGEMENT, because it is the thing that keeps being got wrong.
+// This history lives in two repositories:
 //
-// The aviation observations lost in those three days cannot be
-// recovered: that feed keeps no history, which is the entire reason the
-// observer exists.
+//   Hammad-Sherazi/foretell                  PUBLIC   <- runs the fleet
+//   Hammad-Sherazi/Fortell-Prediction-Market PRIVATE  <- the archive, `origin`
 //
-// The comment directly above the guard said a rename "cannot silently
-// stop the fleet with no way to run it". A wrong NAME did exactly that.
-// Two things each individually sensible -- a guard against the mirror
-// running the fleet, and the repo's actual name -- wrong only in
-// relation to each other, which is this codebase's signature defect.
+// The public one is where the scheduled fleet runs: Actions minutes are
+// unmetered on a public repository and the three Supabase secrets are
+// configured there. The private archive is metered, and its jobs
+// currently fail before their first step -- two jobs, six seconds, zero
+// steps recorded, on commits that pass on the public side.
 //
-// Reads the origin remote out of .git/config and the literals out of the
-// workflow files. No network, no credential.
+// THE PRODUCTION CASE THIS OPENS ON, and it is the second one. The pin
+// originally named the public repo, correctly. A later pass read
+// "every scheduled run is skipped on origin" as a bug, concluded the
+// guard was inverted, and rewrote all four to name the private archive.
+// That stopped the fleet: the public repo began skipping every scheduled
+// run, and the archive began attempting them and failing on billing. The
+// skips it was "fixing" were the guard working exactly as designed.
+//
+// So the invariant is NOT "the pin equals origin". Deriving it from
+// origin is the specific wrong answer that shipped, and the check below
+// fails if anyone derives it that way again. The pin names a repository
+// deliberately, and changing it has to argue with this file.
+//
+// Reads the workflow files and .git/config. No network, no credential.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -36,15 +44,17 @@ const check = (name, fn) => {
 
 const WF = path.join(__dirname, '../.github/workflows');
 
-// owner/name of the `origin` remote, from .git/config -- the one place
-// that says what this checkout IS rather than what somebody believed.
-function originSlug() {
+// The repository that runs the scheduled fleet. A named constant rather
+// than anything derived, for the reason in the header: every automatic
+// derivation available here (origin, the directory name, the package
+// name) yields the ARCHIVE, and the archive must not run the fleet.
+const FLEET_REPO = 'Hammad-Sherazi/foretell';
+
+function remoteSlug(name) {
   const cfg = fs.readFileSync(path.join(__dirname, '../.git/config'), 'utf8');
-  const m = cfg.match(/\[remote "origin"\][^[]*?url\s*=\s*(\S+)/s);
-  assert.ok(m, 'no origin remote in .git/config');
-  const slug = m[1].replace(/\.git$/, '').replace(/^.*[/:]([^/]+\/[^/]+)$/, '$1');
-  assert.ok(/^[\w.-]+\/[\w.-]+$/.test(slug), `could not read an owner/name out of "${m[1]}"`);
-  return slug;
+  const m = cfg.match(new RegExp(`\\[remote "${name}"\\][^[]*?url\\s*=\\s*(\\S+)`, 's'));
+  if (!m) return null;
+  return m[1].replace(/\.git$/, '').replace(/^.*[/:]([^/]+\/[^/]+)$/, '$1');
 }
 
 // Every `github.repository == '...'` literal, per file.
@@ -52,8 +62,8 @@ function pins() {
   const out = [];
   for (const f of fs.readdirSync(WF).filter((x) => /\.ya?ml$/.test(x))) {
     const src = fs.readFileSync(path.join(WF, f), 'utf8');
-    // Strip comment-only lines: this file's own header quotes the wrong
-    // name while explaining it, and a check a sentence can satisfy -- or
+    // Strip comment-only lines: this file's own header names both repos
+    // while explaining them, and a check a sentence can satisfy -- or
     // break -- is the vacuous pass every scan here is written to avoid.
     const code = src.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
     for (const m of code.matchAll(/github\.repository\s*==\s*'([^']+)'/g)) {
@@ -63,47 +73,50 @@ function pins() {
   return out;
 }
 
-const ORIGIN = originSlug();
+const ORIGIN = remoteSlug('origin');
 const PINS = pins();
 
-check('the scan found the origin remote and some pins', () => {
+check('the scan found some pins to check', () => {
   // A scan that matches nothing is not a passing scan.
-  assert.ok(/\//.test(ORIGIN), `origin read as "${ORIGIN}"`);
   assert.ok(PINS.length >= 3,
     `only ${PINS.length} workflow pin(s) found -- the scan is reading nothing, so a wrong `
     + 'name would pass unnoticed');
 });
 
-check('every pinned repository is the one this checkout actually is', () => {
-  // The exact production failure. Case-sensitive on purpose:
-  // github.repository is compared case-sensitively by Actions, so
-  // "foretell-prediction-market" really would skip every scheduled run.
-  const wrong = PINS.filter((p) => p.slug !== ORIGIN);
+check('every scheduled workflow pins the repository that runs the fleet', () => {
+  // Case-sensitive on purpose: github.repository is compared
+  // case-sensitively by Actions, so "hammad-sherazi/foretell" really
+  // would skip every scheduled run.
+  const wrong = PINS.filter((p) => p.slug !== FLEET_REPO);
   assert.deepStrictEqual(wrong, [],
-    `pinned to a repository this is not (origin is ${ORIGIN}):\n        `
+    `pinned to something other than the fleet repository ${FLEET_REPO}:\n        `
     + wrong.map((p) => `${p.file} pins ${p.slug}`).join('\n        ')
-    + '\n        Every SCHEDULED run of that workflow is silently skipped.');
+    + '\n        Every SCHEDULED run of that workflow is silently skipped'
+    + '\n        on the repository that holds the secrets.');
 });
 
-check('no workflow is pinned to the public mirror', () => {
-  // Named explicitly rather than left to the comparison above, because
-  // this is the specific wrong answer that actually shipped and the
-  // mirror holds no secrets -- a fleet pinned there could never run even
-  // if it were reached.
-  const cfg = fs.readFileSync(path.join(__dirname, '../.git/config'), 'utf8');
-  const m = cfg.match(/\[remote "public"\][^[]*?url\s*=\s*(\S+)/s);
-  if (!m) { console.log('        (no public remote configured; nothing to compare)'); return; }
-  const mirror = m[1].replace(/\.git$/, '').replace(/^.*[/:]([^/]+\/[^/]+)$/, '$1');
-  const bad = PINS.filter((p) => p.slug === mirror);
-  assert.deepStrictEqual(bad, [],
-    `pinned to the public mirror ${mirror}, which holds no secrets: `
-    + bad.map((p) => p.file).join(', '));
+check('the pin is not derived from this checkout\'s own remote', () => {
+  // THE SECOND PRODUCTION FAILURE, asserted directly. "origin is the
+  // repo, so the pin should be origin" is the reasoning that stopped the
+  // fleet, and it is wrong here by construction: origin is the archive.
+  // If the two repos are ever consolidated this check is what has to be
+  // argued with, which is the point of it.
+  if (ORIGIN === null) { console.log('        (no origin remote; nothing to compare)'); return; }
+  assert.notStrictEqual(ORIGIN, FLEET_REPO,
+    `origin and the fleet repository now read the same (${ORIGIN}). If the two `
+    + 'repositories really were consolidated, update FLEET_REPO and this check '
+    + 'deliberately; if not, the pin has been "fixed" to match origin again, which '
+    + 'is what stopped the fleet last time.');
+  const matchedOrigin = PINS.filter((p) => p.slug === ORIGIN);
+  assert.deepStrictEqual(matchedOrigin, [],
+    `pinned to origin (${ORIGIN}), the private archive, whose Actions are metered and `
+    + 'whose jobs fail before their first step:\n        '
+    + matchedOrigin.map((p) => p.file).join(', '));
 });
 
 check('a manual dispatch is never gated by the pin', () => {
   // The escape hatch the guard's own comment promises. Without it a wrong
-  // name stops the fleet with no way to run it at all -- which is how
-  // this went three days without anyone being able to force a run.
+  // name stops the fleet with no way to force a run at all.
   for (const f of fs.readdirSync(WF).filter((x) => /\.ya?ml$/.test(x))) {
     const src = fs.readFileSync(path.join(WF, f), 'utf8');
     const code = src.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');

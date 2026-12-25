@@ -44,14 +44,28 @@ on:
 jobs:
   score-model:
     runs-on: ubuntu-latest
-    # The fleet runs in ONE repo. This history lives in two -- the public
-    # repo and the private archive it was published from -- so without this
-    # both would run the agents hourly the moment the archive's Actions
-    # quota resets: double market creation, and Alpha Vantage's 25-a-day
-    # budget spent twice by two schedules that cannot see each other.
+    # The fleet runs in ONE repo, and it is THIS one:
+    #
+    #   Hammad-Sherazi/foretell                  PUBLIC   <- named below
+    #   Hammad-Sherazi/Fortell-Prediction-Market PRIVATE  <- the archive
+    #
+    # The public repo holds the three Supabase secrets and has unmetered
+    # Actions minutes. The private archive is the history it was published
+    # from: metered, no secrets, and its jobs currently fail before their
+    # first step. Without this guard both would run the agents hourly --
+    # double market creation, and Alpha Vantage's 25-a-day budget spent
+    # twice by two schedules that cannot see each other.
+    #
+    # SO A SKIPPED SCHEDULED RUN ON THE ARCHIVE IS THIS GUARD WORKING.
+    # It is not an inverted pin. Reading those skips as the fault, and
+    # renaming this to the archive to "fix" them, is what stopped the
+    # fleet once already -- see AGENTS.md, "I stopped the fleet by
+    # 'fixing' a guard that was right", and scripts/test-workflow-repo.js,
+    # which fails if this is set to `origin` again.
+    #
     # Scheduled runs only. A manual dispatch still works anywhere, so
     # renaming the repo cannot silently stop the fleet with no way to run it.
-    if: github.event_name != 'schedule' || github.repository == 'Hammad-Sherazi/Fortell-Prediction-Market'
+    if: github.event_name != 'schedule' || github.repository == 'Hammad-Sherazi/foretell'
     env:
       TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
     steps:
