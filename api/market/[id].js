@@ -84,6 +84,9 @@ const who = (o, p = '') => o?.[`${p}alias`] || o?.[`${p}username`] || 'an accoun
 
 function statusLine(market) {
   const yes = market.yes_price;
+  if (market.status === 'void') {
+    return 'No result. Every share paid 50c, yes and no alike.';
+  }
   if (market.status === 'resolved') {
     return `Settled ${market.winning_outcome}. The crowd gave yes a ${yes}% chance at the end.`;
   }
@@ -286,7 +289,8 @@ module.exports = async (req, res) => {
     ? `${others} forecaster${others === 1 ? ' has' : 's have'} taken a side.`
     : 'Nobody has taken a side yet.';
 
-  const statusText = resolved ? `Settled ${market.winning_outcome}`
+  const statusText = market.status === 'void' ? 'No result, 50/50'
+    : resolved ? `Settled ${market.winning_outcome}`
     : market.status === 'disputed' ? 'Under review'
       : market.status === 'pending_resolution' ? 'Awaiting result'
         : market.closes_at && new Date(market.closes_at) <= new Date() ? 'Closed' : 'Open';
@@ -324,7 +328,7 @@ module.exports = async (req, res) => {
 <main class="main">
   <section class="panel">
     <div class="chip-row">
-      <span class="badge ${escapeHtml(statusText === 'Closed' ? 'pending' : market.status)}">${escapeHtml(statusText)}</span>
+      <span class="badge ${escapeHtml(statusText === 'Closed' ? 'pending' : market.status === 'void' ? 'resolved' : market.status)}">${escapeHtml(statusText)}</span>
       ${market.category ? `<span class="category-tag">${escapeHtml(market.category === 'race' ? 'Racing' : market.category)}</span>` : ''}
     </div>
     <h1 class="detail-q">${escapeHtml(market.question)}</h1>

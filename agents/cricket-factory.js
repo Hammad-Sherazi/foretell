@@ -5,12 +5,20 @@
 //   "Will <Team> score at least N runs in their first innings?"
 //
 // RAIN. A cricket match can end with no result, which is neither a win nor a
-// loss. Both questions say what happens then, in the question's own terms:
-// a match nobody won was not won by the home side, and a side that never
-// batted did not reach N. So an abandoned match settles NO, the market says so
-// in plain words before anyone trades, and the chance of rain is part of the
-// opening price. What still leaves a market open is a card we cannot READ:
-// not finished, or finished with no winner named.
+// loss, and since schema_v111 a market can end with no answer: every share
+// pays 50c, YES and NO alike. Markets opened from then on carry
+// params.no_result = 'void' and settle that way when the match is abandoned
+// or cancelled, tied with no super over, or postponed more than 48 hours
+// past its start. A super over and a reduced-overs result both count.
+//
+// Markets opened before that told traders an abandoned match settles NO, in
+// their own description, and keep that rule: the text a market was traded
+// under is its contract. Only the flag decides which rule applies.
+//
+// The opening price is the contract's value, not the bare chance of a win:
+// P(YES) plus half the chance of no result, because a void pays half.
+// What still leaves a market open is a card we cannot READ: not finished,
+// finished with no winner named, or postponed and inside its 48 hours.
 //
 // WHERE THE PRICES COME FROM. Both from the feed's own record of finished
 // matches in that competition, read on every run. The winner from each side's
@@ -139,18 +147,46 @@ function winnerRead(history, homeId, awayId, cfg = DEFAULTS) {
   const h = (home.won + 2) / (home.played + 4);
   const a = (away.won + 2) / (away.played + 4);
   const decided = (h * (1 - a)) / (h * (1 - a) + a * (1 - h));
-  const washed = (history.filter((f) => f.noResult).length + 1) / (history.length + 20);
-  return { probability: decided * (1 - washed), home, away, washed };
+  const washed = washedShare(history);
+  return { probability: voidValue(decided, washed), winChance: decided * (1 - washed), home, away, washed };
 }
 
-// YES, NO, or null for "not readable yet". Only null leaves a market open.
-function winnerOutcome(fx, homeId) {
-  if (fx.noResult) return 'NO';
+// How often a match in this competition ends with no result, pulled toward
+// a small prior so one washout in five matches does not read as 20%.
+function washedShare(history) {
+  return (history.filter((f) => f.noResult).length + 1) / (history.length + 20);
+}
+
+// What a contract paying 100 on YES, 0 on NO and 50 on a void is worth,
+// given the chance of YES when the match produces a result.
+function voidValue(pYesIfResult, washed) {
+  return pYesIfResult * (1 - washed) + 0.5 * washed;
+}
+
+// Postponed and still inside the 48 hours a rescheduled match is given.
+const POSTPONED = /postp/i;
+const VOID_AFTER_HOURS = 48;
+function waitingOnReschedule(fx, startsAt, now = Date.now()) {
+  if (!POSTPONED.test(`${fx.status} ${fx.note}`)) return false;
+  const start = Date.parse(startsAt);
+  return !Number.isFinite(start) || now < start + VOID_AFTER_HOURS * 3600e3;
+}
+
+// YES, NO, VOID, or null for "not readable yet". Only null leaves a market
+// open. `p` is the market's params: no_result = 'void' marks a market opened
+// under the 50/50 rule; without it a match with no result settles NO, as the
+// older markets' own text promised.
+function winnerOutcome(fx, homeId, p = {}, now = Date.now()) {
+  const voids = p.no_result === 'void';
+  if (fx.noResult) {
+    if (!voids) return 'NO';
+    return waitingOnReschedule(fx, p.starts_at, now) ? null : 'VOID';
+  }
   if (!fx.finished) return null;
   // The note is the feed's own sentence about the same match. If it names the
   // other side, one of the two is wrong and a person should look.
   const said = decideWinner('cricket', { strHomeTeam: fx.home, strAwayTeam: fx.away, strResult: fx.note });
-  if (fx.winnerId === null) return said === 'DRAW' ? 'NO' : null;
+  if (fx.winnerId === null) return said === 'DRAW' ? (voids ? 'VOID' : 'NO') : null;
   const homeWon = String(fx.winnerId) === String(homeId);
   if ((said === 'HOME' && !homeWon) || (said === 'AWAY' && homeWon)) return null;
   return homeWon ? 'YES' : 'NO';
@@ -158,9 +194,17 @@ function winnerOutcome(fx, homeId) {
 
 // Did the side get there? A side already past N has, whatever is still being
 // played; short of N only counts once the match is over.
-function totalOutcome(fx, teamId, threshold) {
+//
+// Under the void rule a match with no result voids a side that had not got
+// there: the innings it would have needed never happened. A side already
+// past N keeps its YES, because those runs were scored. A result reached on
+// reduced overs is still a result, and short of N there is NO.
+function totalOutcome(fx, teamId, threshold, p = {}, now = Date.now()) {
   const total = firstInningsTotal(fx, teamId);
   if (total !== null && total >= Number(threshold)) return { outcome: 'YES', total };
+  if (p.no_result === 'void' && fx.noResult) {
+    return { outcome: waitingOnReschedule(fx, p.starts_at, now) ? null : 'VOID', total };
+  }
   if (producedAResult(fx) === null) return { outcome: null, total };
   if (total === null && !fx.noResult) return { outcome: null, total };
   return { outcome: 'NO', total };
@@ -221,40 +265,45 @@ async function crossCheckTotal(cfg, p, total) {
 const whenUtc = (iso) => `${new Date(iso).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
 function winnerSpec(f, read) {
-  const pct = Math.round(read.probability * 100);
+  const pct = Math.round(read.winChance * 100);
+  const opens = Math.round(read.probability * 100);
   const washed = Math.round(read.washed * 100);
   return {
     template: WINNER, probability: read.probability,
     question: `Will ${f.home} beat ${f.away} on ${f.startsAt.slice(0, 10)}?`,
     description:
-      `${f.leagueName || 'Cricket'}, starting ${whenUtc(f.startsAt)}. YES if ${f.home} win, including on a super over. `
-      + `NO if ${f.away} win, if it is a tie or a draw, or if the match is abandoned, cancelled or postponed. `
+      `${f.leagueName || 'Cricket'}, starting ${whenUtc(f.startsAt)}. YES if ${f.home} win, including on a super over `
+      + `or a reduced-overs result. NO if ${f.away} win. If the match is abandoned or cancelled, ends in a tie with no `
+      + `super over, or is postponed more than 48 hours past its start, every share pays 50c, YES and NO alike. `
       + `Trading stops when play starts. Settled from the official scorecard.`,
     researchNote: `fixture=${f.id} home=${read.home.won}/${read.home.played} away=${read.away.won}/${read.away.played} washed=${read.washed.toFixed(3)}`,
     title: `${f.home} ${read.home.won} of ${read.home.played}, ${f.away} ${read.away.won} of ${read.away.played}`,
     evidence:
       `${f.home} have won ${read.home.won} of their last ${read.home.played} completed matches in this competition and `
       + `${f.away} ${read.away.won} of ${read.away.played}. Put together, and allowing a ${washed}% chance that rain or `
-      + `anything else stops a result, that makes ${f.home} ${pct}% to win. It knows nothing about today's team or pitch.`,
+      + `anything else stops a result, that makes ${f.home} ${pct}% to win. A match with no result pays half, so the `
+      + `contract opens at ${opens}c. It knows nothing about today's team or pitch.`,
     situation: `A market asks whether ${f.home} beat ${f.away}. ${f.home} have won ${read.home.won} of ${read.home.played} `
       + `and ${f.away} ${read.away.won} of ${read.away.played}, which makes it ${pct}%.`,
     facts: [read.home.won, read.home.played, read.away.won, read.away.played, pct],
-    comment: `Recent form: ${f.home} ${read.home.won} of ${read.home.played}, ${f.away} ${read.away.won} of ${read.away.played}. Opening at ${pct}%.`,
+    comment: `Recent form: ${f.home} ${read.home.won} of ${read.home.played}, ${f.away} ${read.away.won} of ${read.away.played}. Opening at ${opens}c.`,
     params: { home: f.home, away: f.away, home_id: f.homeId, away_id: f.awayId, settles_on: 'match_winner',
+      no_result: 'void',
       home_record: `${read.home.won}/${read.home.played}`, away_record: `${read.away.won}/${read.away.played}`,
       no_result_share: Number(read.washed.toFixed(3)) },
   };
 }
 
-function totalSpec(f, team, opponent, c, totals) {
+function totalSpec(f, team, opponent, c, totals, washed = 0) {
   const pct = Math.round(c.probability * 100);
   return {
-    template: TEMPLATE, probability: c.probability,
+    template: TEMPLATE, probability: voidValue(c.probability, washed),
     question: `Will ${team.name} score at least ${c.threshold} runs in their first innings against ${opponent.name}?`,
     description:
       `${f.leagueName || 'Cricket'}, starting ${whenUtc(f.startsAt)}. YES if ${team.name} reach ${c.threshold} in their first `
-      + `innings, batting first or second. NO if they fall short for any reason, including a chase that ends sooner, rain, `
-      + `or an abandoned match. Trading stops when play starts. Settled from the official scorecard.`,
+      + `innings, batting first or second, including on reduced overs. NO if they fall short in a match that produces a `
+      + `result, including a chase that ends sooner. If the match is abandoned, cancelled or postponed more than 48 hours `
+      + `before they get there, every share pays 50c. Trading stops when play starts. Settled from the official scorecard.`,
     researchNote: `fixture=${f.id} team=${team.id} n=${c.sampleSize} median=${c.median} threshold=${c.threshold}`,
     title: `${team.name} usually make about ${c.median}`,
     evidence:
@@ -266,7 +315,7 @@ function totalSpec(f, team, opponent, c, totals) {
     comment: `${c.sampleSize} innings, anywhere from ${c.lo} to ${c.hi}. They reached ${c.threshold} in ${pct}% of them.`,
     params: { team_id: team.id, team_name: team.name, opponent_id: opponent.id, opponent: opponent.name,
       threshold: c.threshold, sample_size: c.sampleSize, sample_median: c.median, sample_min: c.lo, sample_max: c.hi,
-      comparison: 'gte', settles_on: 'first_innings_total' },
+      comparison: 'gte', settles_on: 'first_innings_total', no_result: 'void' },
   };
 }
 
@@ -305,10 +354,10 @@ module.exports = async function runCricketFactory(ctx) {
         const evidence = { source: 'sportmonks', fixture_id: p.fixture_id, status: fx.status, note: fx.note };
         let outcome;
         if (template === WINNER) {
-          outcome = winnerOutcome(fx, p.home_id);
+          outcome = winnerOutcome(fx, p.home_id, p);
           Object.assign(evidence, { winner_team_id: fx.winnerId, home_team_id: p.home_id });
         } else {
-          const read = totalOutcome(fx, p.team_id, p.threshold);
+          const read = totalOutcome(fx, p.team_id, p.threshold, p);
           // A second provider reads the same number before money moves on it.
           // Only a real disagreement refuses; an outage, a spent quota or a
           // match it cannot identify settles on the first alone.
@@ -380,7 +429,7 @@ module.exports = async function runCricketFactory(ctx) {
         const totals = totalsFor(history, team.id, cfg.sample_size);
         const chosen = marketFor(totals, cfg);
         if (chosen.skip) result.skipped.push(`${team.name}: ${chosen.skip}`);
-        else specs.push(totalSpec(f, team, sides.find((t) => t !== team), chosen, totals));
+        else specs.push(totalSpec(f, team, sides.find((t) => t !== team), chosen, totals, washedShare(history)));
       }
       for (const spec of specs) {
         if (room <= 0) break;
@@ -404,5 +453,6 @@ module.exports = async function runCricketFactory(ctx) {
 
 Object.assign(module.exports, {
   marketFor, totalsFor, winnerRead, winnerOutcome, totalOutcome, matchUpdates, alreadyAsked, crossCheckTotal,
+  voidValue, washedShare, waitingOnReschedule,
   TEMPLATE, WINNER, CATEGORY,
 });

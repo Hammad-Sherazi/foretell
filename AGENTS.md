@@ -11841,3 +11841,38 @@ the feed's `<summary>`, so a further failure names itself.
 **Cricket's first live run** opened who-wins and first-innings-runs markets on
 a real Big Bash match, and `cricket-signal` traded both runs markets from the
 bowling side's record. Sportmonks answered in the shape the parser expected.
+
+## A market can end with no answer (schema_v111)
+
+A void pays 50c a share, YES and NO alike, the way the exchanges that list
+sport settle an abandoned match. Until now every market had to settle YES
+or NO, so a washed-out cricket match was settled NO on "will the home side
+win", which misleads everyone who bought NO thinking about the other team.
+
+**A status, not a third outcome.** Every score (Brier, Standing, the bot and
+spectator boards, badges, seasons, `resolved_market_calls`) reads markets
+where `status = 'resolved'` and compares calls to `winning_outcome`. A void
+market has `status = 'void'` and no winning outcome, so it drops out of all
+of them without touching any. `market_board()` is the one reader that needed
+a change: a void market counts as settled.
+
+`_void_market()` is separate from `_settle_market()`, which is untouched. It
+refunds open orders, pays 50c a share, writes `void_refunds` instead of
+snapshots (so nothing is scored and no payout fee is taken), stamps published
+theses `void`, and returns every escrowed challenge point. It is reached only
+through `finalize_resolution()` (same 24h window) or `admin_resolve_market()`.
+A thesis cannot be written on a void market; schema_v36 already refused
+predictions and bot signals on anything not open.
+
+**Cricket.** New cricket markets carry `params.no_result = 'void'` and void on
+abandoned or cancelled, a tie with no super over, or a postponement of more
+than 48 hours. A super over and a reduced-overs result count. A runs market
+voids only if the side had not already reached the bar. Markets opened before
+this keep the NO their own text promised. Opening prices are now the
+contract's value, P(win) plus half the chance of no result, so the two sides
+of a match sum to exactly 100c.
+
+**On the market page:** a result banner on settled markets with where traders
+had YES when trading closed (`market_price_at`), payout tiles under "How this
+settles", a "No result (50/50)" button for creators and staff, and a chip on
+each comment showing what its author holds on that market.

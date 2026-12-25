@@ -1339,3 +1339,37 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .topic-panels .topic-list { list-style: none; margin: 0; padding: 0; }
 .topic-panels .topic-list li { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .topic-panels .topic-list li:last-child { border-bottom: none; padding-bottom: 0; }
+
+/* schema_v111: the answer on a settled market, and the payout in each case. */
+.result-banner {
+  display: flex; align-items: center; gap: 16px; margin: 12px 0 16px;
+  padding: 14px 16px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg-2);
+}
+.result-banner.yes { background: var(--yes-bg); border-color: var(--yes-border); }
+.result-banner.no { background: var(--no-bg); border-color: var(--no-border); }
+.result-word { font-size: var(--fs-3xl); font-weight: 800; line-height: 1; letter-spacing: -0.03em; }
+.result-banner.yes .result-word { color: var(--yes-strong); }
+.result-banner.no .result-word { color: var(--no-strong); }
+.result-banner.void .result-word { color: var(--muted); font-size: var(--fs-2xl); }
+.result-text { display: flex; flex-direction: column; gap: 2px; }
+.settle-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin: 6px 0 10px; }
+.settle-tile {
+  display: flex; flex-direction: column; gap: 2px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-2);
+}
+.settle-tile.yes { border-color: var(--yes-border); }
+.settle-tile.yes strong { color: var(--yes-strong); }
+.settle-tile.no { border-color: var(--no-border); }
+.settle-tile.no strong { color: var(--no-strong); }
+.settle-tile .small { color: var(--muted); }
+.pos-chip {
+  display: inline-block; padding: 1px 8px; border-radius: var(--radius-pill); border: 1px solid var(--border);
+  font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.pos-chip.yes { background: var(--yes-bg); color: var(--yes-strong); border-color: var(--yes-border); }
+.pos-chip.no { background: var(--no-bg); color: var(--no-strong); border-color: var(--no-border); }
+.result-word { white-space: nowrap; }
+@media (max-width: 560px) {
+  .result-banner { flex-direction: column; align-items: flex-start; gap: 6px; }
+  .settle-tiles { grid-template-columns: 1fr; }
+}

@@ -250,6 +250,46 @@ const fx = (over) => ({
     assert.strictEqual(f.winnerOutcome(fx({ finished: false, winnerId: 1 }), 1), null);
   });
 
+  await check('a market opened under the void rule pays 50/50 when the match has no answer', () => {
+    const f = require('../agents/cricket-factory');
+    const start = '2026-12-26T08:00:00Z';
+    const p = { no_result: 'void', starts_at: start };
+    const at = (h) => Date.parse(start) + h * 3600e3;
+    const fx = (o) => ({ home: 'Sydney Sixers', away: 'Perth Scorchers', finished: true, noResult: false, note: '', status: 'Finished', winnerId: null, ...o });
+    assert.strictEqual(f.winnerOutcome(fx({ noResult: true, status: 'Aban.' }), 1, p, at(6)), 'VOID', 'abandoned');
+    assert.strictEqual(f.winnerOutcome(fx({ noResult: true, status: 'Cancl.' }), 1, p, at(6)), 'VOID', 'cancelled');
+    assert.strictEqual(f.winnerOutcome(fx({ note: 'Match tied' }), 1, p, at(6)), 'VOID', 'a tie with no super over');
+    assert.strictEqual(f.winnerOutcome(fx({ winnerId: 1, note: 'Match tied (Sydney Sixers won the super over)' }), 1, p, at(6)), 'YES',
+      'a super over decides it');
+    assert.strictEqual(f.winnerOutcome(fx({ winnerId: 2, note: 'Perth Scorchers won by 9 runs (DLS method)' }), 1, p, at(6)), 'NO',
+      'a reduced-overs result counts');
+    // Postponed: the match gets 48 hours to be played before it voids.
+    const postponed = fx({ finished: false, noResult: true, status: 'Postp.' });
+    assert.strictEqual(f.winnerOutcome(postponed, 1, p, at(12)), null, 'voided a postponed match inside its 48 hours');
+    assert.strictEqual(f.winnerOutcome(postponed, 1, p, at(49)), 'VOID', 'a match postponed past 48 hours stayed open');
+    // The runs market: a side already past N keeps its YES; one short of
+    // it in an abandoned match voids; short of it in a real result is NO.
+    const inn = (score, o) => ({ innings: [{ teamId: 1, inning: 1, score }], finished: true, noResult: false, status: 'Finished', note: '', ...o });
+    assert.strictEqual(f.totalOutcome(inn(160, { noResult: true, status: 'Aban.' }), 1, 150, p, at(6)).outcome, 'YES');
+    assert.strictEqual(f.totalOutcome(inn(90, { noResult: true, status: 'Aban.' }), 1, 150, p, at(6)).outcome, 'VOID');
+    assert.strictEqual(f.totalOutcome(inn(140), 1, 150, p, at(6)).outcome, 'NO');
+  });
+
+  await check('a market opened before the void rule keeps the NO its own text promised', () => {
+    const f = require('../agents/cricket-factory');
+    const fx = { home: 'A', away: 'B', finished: false, noResult: true, status: 'Aban.', note: '', winnerId: null, innings: [] };
+    assert.strictEqual(f.winnerOutcome(fx, 1, {}), 'NO');
+    assert.strictEqual(f.totalOutcome(fx, 1, 150, {}).outcome, 'NO');
+  });
+
+  await check('every new cricket market says how a void pays and carries the flag that settles it', () => {
+    const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'agents', 'cricket-factory.js'), 'utf8');
+    const flags = src.match(/no_result: 'void'/g) || [];
+    assert.strictEqual(flags.length, 2, `expected the flag on both specs, found ${flags.length}`);
+    const pays = src.match(/every share pays 50c/g) || [];
+    assert.strictEqual(pays.length, 2, `both descriptions must state the 50/50 rule, found ${pays.length}`);
+  });
+
   await check('the better side is favoured, and rain is in the price', () => {
     const f = require('../agents/cricket-factory');
     const m = (h, a, w, noResult = false) => ({ homeId: h, awayId: a, winnerId: noResult ? null : w, noResult });
@@ -258,9 +298,14 @@ const fx = (over) => ({
     const r = f.winnerRead([...strong, ...weak], 1, 2);
     assert.ok(r.probability > 0.65 && r.probability < 0.9, `priced at ${r.probability}`);
     const wet = f.winnerRead([...strong, ...weak, ...Array.from({ length: 8 }, () => m(5, 6, null, true))], 1, 2);
-    assert.ok(wet.probability < r.probability - 0.1, 'washed-out matches did not lower the price');
+    assert.ok(wet.winChance < r.winChance - 0.1, 'washed-out matches did not lower the chance of a win');
+    assert.ok(wet.probability < r.probability, 'more washouts did not pull a favourite toward 50c');
+    // A void pays half to BOTH contracts, so the two sides' prices sum to
+    // exactly one dollar. Under the old rule they summed to 1 - washed and
+    // the missing share was a free NO for whoever sold the favourite.
     const mirror = f.winnerRead([...strong, ...weak], 2, 1);
-    assert.ok(Math.abs(r.probability + mirror.probability - (1 - r.washed)) < 1e-9, 'the two sides do not add up');
+    assert.ok(Math.abs(r.probability + mirror.probability - 1) < 1e-9, 'the two sides do not add up to 100c');
+    assert.ok(Math.abs(r.probability - f.voidValue(r.winChance / (1 - r.washed), r.washed)) < 1e-9);
     assert.match(f.winnerRead(strong, 1, 2).skip, /too few/);
   });
 

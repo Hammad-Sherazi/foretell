@@ -1100,4 +1100,19 @@ test('the race grid distinguishes a sealed strategy from a missing one', () => {
     'the deadline is never shown, so a reader cannot tell when strategies appear');
 });
 
+// schema_v111. A void is reachable from the page and reads as itself. The
+// database accepts 'VOID' from the creator and from staff; a button nobody
+// can press is a feature with no door, and a void market drawn as "Settled"
+// with no outcome would read as a broken page.
+test('a market with no result can be posted, reads as no result, and stops taking calls', () => {
+  const src = fs.readFileSync(`${__dirname}/../public/app.js`, 'utf8');
+  assert.ok(/propose\('VOID'\)/.test(src), 'the creator has no way to post a no-result outcome');
+  const staff = src.match(/adminResolve\('VOID'\)/g) || [];
+  assert.strictEqual(staff.length, 2, `staff need the 50/50 on both the posted and the disputed panel, found ${staff.length}`);
+  assert.ok(/void: 'No result'/.test(src), 'a void market has no label of its own');
+  assert.ok(/marketOpen=\$\{!isSettled\(market\)\}/.test(src), 'theses are still offered on a void market');
+  assert.ok(/market\.status === 'void'/.test(src.slice(src.indexOf('function TradeTicket('), src.indexOf('function TradeTicket(') + 4000)),
+    'the closed ticket does not say a void paid 50c');
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ', SOME FAILED' : ', all green'}\n`);

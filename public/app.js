@@ -1107,6 +1107,28 @@ const api = {
     if (error) throw new Error(error.message);
     return data;
   },
+  // Who holds what on one market, for the chip beside each comment. Positions
+  // are public (schema.sql) and zeroed at settlement, so a settled market
+  // simply shows none.
+  async marketHolders(marketId) {
+    await supabaseReady;
+    const { data, error } = await supabase.from('positions')
+      .select('user_id, outcome, shares').eq('market_id', marketId).gt('shares', 0);
+    if (error) throw new Error(error.message);
+    const held = {};
+    for (const r of data || []) {
+      if (!held[r.user_id] || r.shares > held[r.user_id].shares) held[r.user_id] = { outcome: r.outcome, shares: r.shares };
+    }
+    return held;
+  },
+  // The chance of YES at a given moment, the way the scorer reads it
+  // (schema_v34/v74): the last trade at or before then, or the opening price.
+  async priceAt(marketId, at) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('market_price_at', { p_market_id: marketId, p_outcome: 'YES', p_at: at });
+    if (error) throw new Error(error.message);
+    return data === null || data === undefined ? null : Math.round(Number(data));
+  },
   async comments(marketId) {
     await supabaseReady;
     const { data, error } = await supabase.from('comments')
@@ -1466,8 +1488,12 @@ const KIND_LABEL = {
 };
 const STATUS_LABEL = {
   open: 'Open', closed: 'Closed', pending_resolution: 'Awaiting result',
-  disputed: 'Under review', resolved: 'Settled',
+  disputed: 'Under review', resolved: 'Settled', void: 'No result',
 };
+// schema_v111: a market can end with no answer and pay 50c a share both ways.
+// Settled means either; scoring only ever reads 'resolved'.
+const isSettled = (m) => m.status === 'resolved' || m.status === 'void';
+const outcomeWord = (o) => (o === 'VOID' ? 'No result' : o);
 const STYLE_LABEL = {
   contrarian: 'Contrarian', momentum: 'Momentum',
   slow_updating: 'Patient', aggressive_updating: 'Quick to act',
@@ -1481,8 +1507,9 @@ function marketState(m) {
 
 function StatusBadge({ market }) {
   const st = marketState(market);
-  return html`<span class="badge ${st === 'closed' ? 'pending' : st}">${
-    st === 'resolved' && market.winning_outcome ? `Settled ${market.winning_outcome}` : statusLabel(st)}</span>`;
+  return html`<span class="badge ${st === 'closed' ? 'pending' : st === 'void' ? 'resolved' : st}">${
+    st === 'resolved' && market.winning_outcome ? `Settled ${market.winning_outcome}`
+      : st === 'void' ? 'No result \u00b7 50/50' : statusLabel(st)}</span>`;
 }
 
 const Side = ({ value, children }) => (value
@@ -3792,7 +3819,7 @@ function MarketList({ user }) {
   return html`
     ${controls}
     <div class="board-count muted small">${filtered.length} market${filtered.length === 1 ? '' : 's'}${
-      status !== 'open' && markets.settledTotal > markets.filter((m) => m.status === 'resolved').length
+      status !== 'open' && markets.settledTotal > markets.filter(isSettled).length
         ? `, from the latest of ${markets.settledTotal.toLocaleString('en-US')} settled` : ''}</div>
     ${events.map((ev) => html`
       <section class="event-group" key=${ev.key}>
@@ -4029,7 +4056,8 @@ function TradeTicket({ market, book, user, onTrade }) {
   if (!tradingWindowOpen(market)) {
     return html`<div class="panel ticket"><h3>Trading has closed</h3><p class="muted small">${
       market.status === 'resolved' ? `This market settled ${market.winning_outcome}.`
-        : 'The result will be posted here once it is confirmed.'}</p></div>`;
+        : market.status === 'void' ? 'This market had no result, so every share paid 50\u00a2, YES and NO alike.'
+          : 'The result will be posted here once it is confirmed.'}</p></div>`;
   }
 
   return html`
@@ -4252,7 +4280,9 @@ function ResolutionPanel({ market, user, onChange }) {
   }, [market.id, market.status]);
 
   const propose = async (outcome) => {
-    if (!await ask({ title: `Post ${outcome} as the result?`, body: `Anyone can object for the next ${market.dispute_window_hours} hours. After that it is final.`, confirm: `Post ${outcome}` })) return;
+    const what = outcome === 'VOID' ? 'no result' : outcome;
+    const pays = outcome === 'VOID' ? ' Every share then pays 50\u00a2, YES and NO alike.' : '';
+    if (!await ask({ title: `Post ${what} as the result?`, body: `Anyone can object for the next ${market.dispute_window_hours} hours. After that it is final.${pays}`, confirm: `Post ${what}` })) return;
     try { await api.proposeResolution(market.id, outcome); onChange(); } catch (e) { toast(e.message, 'error'); }
   };
   const dispute = async (ev) => {
@@ -4264,7 +4294,11 @@ function ResolutionPanel({ market, user, onChange }) {
     try { await api.finalizeResolution(market.id); onChange(); } catch (e) { toast(e.message, 'error'); }
   };
   const adminResolve = async (outcome) => {
-    if (!await ask({ title: `Settle this market ${outcome}?`, body: 'This pays out straight away and cannot be undone.', confirm: `Settle ${outcome}`, danger: true })) return;
+    const what = outcome === 'VOID' ? 'as no result' : outcome;
+    const body = outcome === 'VOID'
+      ? 'Every share pays 50\u00a2, YES and NO alike, straight away. This cannot be undone.'
+      : 'This pays out straight away and cannot be undone.';
+    if (!await ask({ title: `Settle this market ${what}?`, body, confirm: outcome === 'VOID' ? 'Settle 50/50' : `Settle ${outcome}`, danger: true })) return;
     try { await api.resolveMarket(market.id, outcome); onChange(); } catch (e) { toast(e.message, 'error'); }
   };
 
@@ -4276,6 +4310,7 @@ function ResolutionPanel({ market, user, onChange }) {
         <div class="btn-row">
           <button class="btn small ghost" onClick=${() => propose('YES')}>It was YES</button>
           <button class="btn small ghost" onClick=${() => propose('NO')}>It was NO</button>
+          <button class="btn small ghost" onClick=${() => propose('VOID')}>No result (50/50)</button>
         </div>
       </div>
     `;
@@ -4286,7 +4321,8 @@ function ResolutionPanel({ market, user, onChange }) {
     const canFinalizeNow = Date.now() >= deadline.getTime();
     return html`
       <div class="panel">
-        <h3>Result posted: ${market.proposed_outcome}</h3>
+        <h3>Result posted: ${outcomeWord(market.proposed_outcome)}</h3>
+        ${market.proposed_outcome === 'VOID' && html`<p class="small">If this stands, every share pays 50\u00a2, YES and NO alike.</p>`}
         <p class="muted small">${canFinalizeNow ? 'The time to object has passed.' : `If it looks wrong, you can object until ${deadline.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.`}</p>
         ${user && !isCreator && !canFinalizeNow && html`
           <form class="comment-form" onSubmit=${dispute}>
@@ -4300,6 +4336,7 @@ function ResolutionPanel({ market, user, onChange }) {
             <span class="muted small">Staff:</span>
             <button class="btn small danger" onClick=${() => adminResolve('YES')}>Settle YES</button>
             <button class="btn small danger" onClick=${() => adminResolve('NO')}>Settle NO</button>
+            <button class="btn small danger" onClick=${() => adminResolve('VOID')}>Settle 50/50</button>
           </div>
         `}
       </div>
@@ -4316,6 +4353,7 @@ function ResolutionPanel({ market, user, onChange }) {
           <div class="btn-row">
             <button class="btn small danger" onClick=${() => adminResolve('YES')}>Settle YES</button>
             <button class="btn small danger" onClick=${() => adminResolve('NO')}>Settle NO</button>
+            <button class="btn small danger" onClick=${() => adminResolve('VOID')}>Settle 50/50</button>
           </div>`}
       </div>
     `;
@@ -4402,7 +4440,8 @@ function ThesisSection({ marketId, user, marketOpen, showList = true }) {
             <span class="muted small">${timeAgo(t.created_at)}</span>
             ${t.status === 'pending_review' && html`<span class="badge pending">Awaiting review</span>`}
             ${t.status === 'rejected' && html`<span class="badge missed">Not published</span>`}
-            ${t.result && html`<span class="badge ${t.result === 'called_it' ? 'verified' : 'missed'}">${t.result === 'called_it' ? 'Called it' : 'Missed it'}</span>`}
+            ${t.result === 'void' && html`<span class="badge resolved">No result</span>`}
+            ${t.result && t.result !== 'void' && html`<span class="badge ${t.result === 'called_it' ? 'verified' : 'missed'}">${t.result === 'called_it' ? 'Called it' : 'Missed it'}</span>`}
           </div>
           <p><strong>${t.title}</strong></p>
           <p>${t.body}</p>
@@ -4582,9 +4621,14 @@ function RankRevealTeaser({ user }) {
 
 function CommentSection({ marketId, user }) {
   const [comments, setComments] = useState([]);
+  const [held, setHeld] = useState({});
   const [body, setBody] = useState('');
-  const load = useCallback(() => { api.comments(marketId).then(setComments)
-    .catch((e) => console.warn('[foretell] comments unavailable:', e.message)); }, [marketId]);
+  const load = useCallback(() => {
+    api.comments(marketId).then(setComments)
+      .catch((e) => console.warn('[foretell] comments unavailable:', e.message));
+    api.marketHolders(marketId).then(setHeld)
+      .catch((e) => console.warn('[foretell] holdings unavailable:', e.message));
+  }, [marketId]);
   useEffect(load, [load]);
   useRealtime(['comments'], `market_id=eq.${marketId}`, load);
   const submit = async (ev) => {
@@ -4601,6 +4645,8 @@ function CommentSection({ marketId, user }) {
       ${comments.map((c) => html`
         <div class="comment" key=${c.id}>
           <div class="line"><a class="comment-user" href="#/u/${c.username}">${c.alias || c.username}<${VerifiedTick} verifiedAt=${c.verified_at} isBot=${c.is_bot} /></a>
+          ${held[c.user_id] && html`<span class="pos-chip ${held[c.user_id].outcome.toLowerCase()}"
+            title="What this account holds on this market right now">${held[c.user_id].outcome} \u00b7 ${held[c.user_id].shares}</span>`}
           <span class="muted small">${timeAgo(c.created_at)}</span></div>
           <p>${c.body}</p>
         </div>
@@ -4626,7 +4672,9 @@ function ShareButtons({ market }) {
   const [copied, setCopied] = useState(false);
   const marketUrl = `${window.location.origin}/market/${market.id}`;
   const resolved = market.status === 'resolved';
-  const text = resolved
+  const text = market.status === 'void'
+    ? `"${market.question}" ended with no result on Foretell. Every share paid 50\u00a2.`
+    : resolved
     ? `"${market.question}" settled ${market.winning_outcome} on Foretell.`
     : `"${market.question}" The crowd says ${market.yes_price}%. What do you think?`;
   const xUrl = `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(marketUrl)}`;
@@ -4810,6 +4858,46 @@ function MarketPriceChart({ trades, currentYes }) {
   `;
 }
 
+// What a settled market comes down to, in one block: the answer, and where
+// traders had it when trading stopped. The second line is the part worth
+// reading -- a market that had YES at 20% and settled YES is a story.
+function ResultBanner({ market }) {
+  const [closing, setClosing] = useState(null);
+  // When trading stopped: the close, unless the market settled before it.
+  const closes = market.closes_at ? Date.parse(market.closes_at) : NaN;
+  const settled = market.resolved_at ? Date.parse(market.resolved_at) : NaN;
+  const at = Number.isFinite(closes) && !(closes > settled) ? market.closes_at : market.resolved_at;
+  useEffect(() => {
+    if (!at) return;
+    api.priceAt(market.id, at).then(setClosing)
+      .catch((e) => console.warn('[foretell] closing price unavailable:', e.message));
+  }, [market.id, at]);
+  const voided = market.status === 'void';
+  const won = market.winning_outcome;
+  return html`
+    <div class="result-banner ${voided ? 'void' : String(won || '').toLowerCase()}">
+      <div class="result-word">${voided ? 'No result' : won}</div>
+      <div class="result-text">
+        <strong>${voided ? 'Every share paid 50\u00a2, YES and NO alike.' : `Every ${won} share paid $1.`}</strong>
+        ${closing !== null && html`<span class="muted small">Traders gave YES <span class="num">${closing}%</span> when trading closed.</span>`}
+        ${market.resolved_at && html`<span class="muted small">Settled ${timeAgo(market.resolved_at)}.</span>`}
+      </div>
+    </div>`;
+}
+
+// The payout in each case, before the words that define each case. A market
+// whose rules provide for a 50/50 says so in its own description.
+function SettleTiles({ market }) {
+  const voids = /pays 50c|pays 50\u00a2|50\/50/i.test(market.description || '');
+  const tiles = [
+    ['yes', 'If YES', '$1 per YES share'],
+    ['no', 'If NO', '$1 per NO share'],
+    ...(voids ? [['void', 'If no result', '50\u00a2 per share, either side']] : []),
+  ];
+  return html`<div class="settle-tiles">${tiles.map(([k, head, pays]) => html`
+    <div class="settle-tile ${k}" key=${k}><span class="small">${head}</span><strong>${pays}</strong></div>`)}</div>`;
+}
+
 function MarketDetail({ id, user }) {
   const [data, setData] = useState(null);
   const [allTrades, setAllTrades] = useState(false);
@@ -4863,15 +4951,17 @@ function MarketDetail({ id, user }) {
 
           <h1 class="detail-q">${market.question}</h1>
 
+          ${isSettled(market) ? html`<${ResultBanner} market=${market} />` : html`
           <div class="detail-price">
             <span class="mc-cents num">${yes}<span class="mc-unit">%</span></span>
             <span class="detail-price-label muted">chance of yes</span>
             ${chg !== null && chg !== 0 && html`<${ChanceChange} change=${chg} />`}
-          </div>
+          </div>`}
 
           <${MarketPriceChart} trades=${recentTrades} currentYes=${yes} />
           ${market.description && html`
             <h4 class="gap-top">How this settles</h4>
+            <${SettleTiles} market=${market} />
             <p class="muted">${market.description}</p>`}
           <p class="muted small">
             Opened by <a href="#/u/${creatorName}">${market.creator?.alias || creatorName}</a> ${timeAgo(market.created_at)}
@@ -4918,7 +5008,7 @@ function MarketDetail({ id, user }) {
         ${market.status === 'resolved' && html`<${ResolvedCalls} marketId=${id} />`}
         <${SpectatorPredictions} marketId=${id} user=${user} marketOpen=${windowOpen} />
         <${ThesisSection} marketId=${id} user=${user}
-                          marketOpen=${market.status !== 'resolved'}
+                          marketOpen=${!isSettled(market)}
                           showList=${market.status !== 'resolved'} />
         <${ChallengeSection} marketId=${id} user=${user} />
         <${CommentSection} marketId=${id} user=${user} />
@@ -6303,6 +6393,7 @@ function challengeBadge(status) {
     settled: ['resolved', 'Settled'],
     declined: ['missed', 'Declined'],
     expired: ['missed', 'Not answered'],
+    void: ['resolved', 'No result, stakes returned'],
   };
   const [cls, label] = map[status] || ['pending', status];
   return html`<span class="badge ${cls}">${label}</span>`;
