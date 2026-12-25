@@ -488,7 +488,12 @@ async function rawCall(prompt, opts = {}) {
           finishReason: data?.choices?.[0]?.finish_reason ?? null,
         };
       }
-      const err = new Error(`${routed ? 'openrouter' : 'ollama'} ${res.status}`);
+      // The provider's own sentence, cut short: "openrouter 404" alone cannot
+      // say whether a model is gone, a privacy setting excludes every
+      // provider, or the account has no credit.
+      let why = '';
+      try { const j = await res.json(); why = String(j?.error?.message || j?.message || '').slice(0, 160); } catch { /* no body */ }
+      const err = new Error(`${routed ? 'openrouter' : 'ollama'} ${res.status}${why ? `: ${why}` : ''} (${model})`);
       if (!RETRYABLE_STATUS.has(res.status)) throw Object.assign(err, { fatal: true });
       throw err;
     } catch (e) {

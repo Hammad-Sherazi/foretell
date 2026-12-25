@@ -169,6 +169,19 @@ const catalogue = [
     assert.ok(/catch \(e\) \{\s*llm\.setRunBudgetUsd\(0\);\s*llm\.setRunCallBudget\(0\)/.test(body), 'a failed read still allows calls');
   });
 
-  if (attempted < 11) { process.exitCode = 1; console.log(`only ${attempted} of 11 tests ran`); }
+  await test('a refused call says why, in the provider\'s words, and names the model', async () => {
+    process.env.OPENROUTER_API_KEY = 'k';
+    const llm = fresh();
+    llm.configureModels(catalogue, ['a/one']);
+    const real = global.fetch; const warn = console.warn; let said = '';
+    console.warn = (m) => { said += m; };
+    global.fetch = async () => ({ ok: false, status: 402, json: async () => ({ error: { message: 'Insufficient credits' } }) });
+    try { await llm.explainThesis({ prompt: 'p', facts: ['5'], fallback: null }); }
+    finally { global.fetch = real; console.warn = warn; }
+    assert.match(said, /openrouter 402: Insufficient credits \(a\/one\)/, `the reason was dropped: ${said}`);
+    delete process.env.OPENROUTER_API_KEY;
+  });
+
+  if (attempted < 12) { process.exitCode = 1; console.log(`only ${attempted} of 12 tests ran`); }
   console.log(`\n${passed} of ${attempted} passed`);
 })();
