@@ -3606,10 +3606,29 @@ break instead of catching it. Every automatic derivation available in this
 checkout (the origin remote, the directory name) yields the archive, and
 the archive must not run the fleet.
 
-`FLEET_REPO` is now a named constant with its reasoning, and the suite
-asserts the thing that actually went wrong: a pin equal to `origin` fails,
-by name, with the reason. Consolidating the two repositories is the one
-change that has to argue with that check, which is the point of it.
+`FLEET_REPO` is now a named constant with its reasoning. Getting the
+replacement check right took three attempts, and **every one was found by
+running it rather than by reading it**:
+
+1. It compared `origin` to `FLEET_REPO` at runtime and failed if they
+   matched. Right in the archive, and **wrong in the fleet repo itself**,
+   where origin correctly IS the pin -- so it went red in CI on the one
+   repository that matters. The same error as the break, one layer up: an
+   invariant that holds in the checkout I happened to be sitting in.
+2. Rewritten to scan its own source instead, it matched the phrase "a git
+   remote" in its own check name and message, and **fired on itself**.
+3. Given code-shaped patterns, the regex literal in its own pattern list
+   matched itself.
+
+A scan that can never pass is the vacuous pass's mirror image and just as
+useless. The patterns are now assembled from fragments so the file does
+not contain its own needles, and the rule is checkout-independent by
+construction: `FLEET_REPO` must be a plain literal, and this suite must
+compute nothing from the checkout. Both halves falsified -- reintroducing
+a `.git/config` read and making the constant a `join()` each fail by name.
+
+Consolidating the two repositories is the one change that has to argue
+with that check, which is the point of it.
 
 The lesson is not about repository names. A guard whose correct behaviour
 is **silence** needs the reason it is silent recorded next to it, or the

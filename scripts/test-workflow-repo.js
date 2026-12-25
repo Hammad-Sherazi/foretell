@@ -50,13 +50,6 @@ const WF = path.join(__dirname, '../.github/workflows');
 // name) yields the ARCHIVE, and the archive must not run the fleet.
 const FLEET_REPO = 'Hammad-Sherazi/foretell';
 
-function remoteSlug(name) {
-  const cfg = fs.readFileSync(path.join(__dirname, '../.git/config'), 'utf8');
-  const m = cfg.match(new RegExp(`\\[remote "${name}"\\][^[]*?url\\s*=\\s*(\\S+)`, 's'));
-  if (!m) return null;
-  return m[1].replace(/\.git$/, '').replace(/^.*[/:]([^/]+\/[^/]+)$/, '$1');
-}
-
 // Every `github.repository == '...'` literal, per file.
 function pins() {
   const out = [];
@@ -73,7 +66,6 @@ function pins() {
   return out;
 }
 
-const ORIGIN = remoteSlug('origin');
 const PINS = pins();
 
 check('the scan found some pins to check', () => {
@@ -95,23 +87,39 @@ check('every scheduled workflow pins the repository that runs the fleet', () => 
     + '\n        on the repository that holds the secrets.');
 });
 
-check('the pin is not derived from this checkout\'s own remote', () => {
-  // THE SECOND PRODUCTION FAILURE, asserted directly. "origin is the
-  // repo, so the pin should be origin" is the reasoning that stopped the
-  // fleet, and it is wrong here by construction: origin is the archive.
-  // If the two repos are ever consolidated this check is what has to be
-  // argued with, which is the point of it.
-  if (ORIGIN === null) { console.log('        (no origin remote; nothing to compare)'); return; }
-  assert.notStrictEqual(ORIGIN, FLEET_REPO,
-    `origin and the fleet repository now read the same (${ORIGIN}). If the two `
-    + 'repositories really were consolidated, update FLEET_REPO and this check '
-    + 'deliberately; if not, the pin has been "fixed" to match origin again, which '
-    + 'is what stopped the fleet last time.');
-  const matchedOrigin = PINS.filter((p) => p.slug === ORIGIN);
-  assert.deepStrictEqual(matchedOrigin, [],
-    `pinned to origin (${ORIGIN}), the private archive, whose Actions are metered and `
-    + 'whose jobs fail before their first step:\n        '
-    + matchedOrigin.map((p) => p.file).join(', '));
+check('this suite does not derive its expectation from a git remote', () => {
+  // THE SECOND PRODUCTION FAILURE, asserted where it is actually true.
+  // "origin is the repo, so the pin should be origin" is the reasoning
+  // that stopped the fleet. The first attempt at this check compared
+  // ORIGIN to FLEET_REPO at runtime -- which is right in the archive and
+  // WRONG in the fleet repo itself, where origin correctly IS the pin, so
+  // it failed CI on the one repository that matters.
+  //
+  // The invariant is not about the remote at all. It is that this file
+  // names the repository deliberately and computes it from nothing, so
+  // the same check holds whichever of the two checkouts it runs in.
+  const self = fs.readFileSync(__filename, 'utf8')
+    .split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  assert.ok(/const FLEET_REPO\s*=\s*'[\w.-]+\/[\w.-]+'/.test(self),
+    'FLEET_REPO is no longer a plain literal -- if it is computed, it will be '
+    + 'computed from something that yields the archive');
+  // Code-shaped patterns, assembled from fragments so this check's own
+  // source does not contain the needles it looks for. Two earlier versions
+  // fired on themselves -- first on the phrase "a git remote" in its own
+  // name, then on the regex literal in its own pattern list. A scan that
+  // can never pass is the vacuous pass's mirror image, and just as useless.
+  const R = (a, b) => new RegExp(a + b);
+  const derives = [
+    R('readFileSync\\([^)]*', '\\.git[/\\\\]'),
+    R('\\[rem', 'ote "'),
+    R('execSync\\([^)]*', 'rem' + 'ote'),
+  ];
+  const hit = derives.find((r) => r.test(self));
+  assert.ok(!hit,
+    `this suite computes its expectation from the checkout again (${hit}). Every `
+    + 'derivation available here yields the archive, and the archive must not run '
+    + 'the fleet -- see AGENTS.md, "I stopped the fleet by \'fixing\' a guard that '
+    + 'was right".');
 });
 
 check('a manual dispatch is never gated by the pin', () => {
