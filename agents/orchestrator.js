@@ -14,7 +14,8 @@
 
 const path = require('path');
 const { fetchWithRetry, fetchWithTimeout, jsonOrThrow } = require('./lib/http');
-const { talkOnBoard } = require('./lib/board');
+const { talkOnBoard, TALKERS } = require('./lib/board');
+const { fanPass } = require('./lib/fandom');
 const llm = require('./lib/llm');
 const { chooseStrategy } = require('./lib/racing');
 const { rpc, restGet } = require('./lib/foretell');
@@ -280,6 +281,13 @@ async function main() {
   // same sign-in, the same per-account attribution, the same top-ups and the
   // same telemetry flush as the hourly run.
   const onlyHandler = (process.env.ONLY_HANDLER || '').trim();
+  // The crowd (a hundred cheap agents, agents/crowd.js) has its own hourly
+  // pass (.github/workflows/crowd.yml); in the full run it would push every
+  // other agent past the run deadline.
+  if (!onlyHandler) {
+    const skip = new Set(String(process.env.SKIP_HANDLERS ?? 'crowd').split(',').map((x) => x.trim()).filter(Boolean));
+    agents = agents.filter((a) => !skip.has(a.handler));
+  }
   if (onlyHandler) {
     const before = agents.length;
     agents = agents.filter((a) => a.handler === onlyHandler);
@@ -568,6 +576,19 @@ async function main() {
         slug: agent.slug,
       }), AGENT_DEADLINE_MS, agent.slug);
       console.log('  result:', JSON.stringify(result));
+
+      // The supporter's bet (agents/lib/fandom.js): desk agents only, after
+      // the agent's own evidence-backed run, so it can never steer that.
+      if (TALKERS[agent.handler]) {
+        try {
+          const fan = await fanPass({
+            supabaseUrl: SUPABASE_URL, headers, accountId: agent.account_id, slug: agent.slug, config: agent.config || {},
+          });
+          if (fan.bought) { console.log(`  fan: backed ${fan.bought.team} (${fan.bought.league}) -- ${fan.bought.qty} ${fan.bought.side} at ${fan.bought.price}c`); result.fan = fan.bought; }
+        } catch (e) {
+          console.error('  fan:', e.message);
+        }
+      }
 
       // One reply a day on the discussion board, from this run's own result
       // (agents/lib/board.js). After the handler, so it can only talk about

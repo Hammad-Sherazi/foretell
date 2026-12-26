@@ -19,7 +19,7 @@ const { commentBody, numbersIn } = require('./voice');
 // registry row can opt out with config.board_talk = false.
 const TALKERS = {
   'cricket-signal': 'cricket', 'cricket-odds-signal': 'cricket', 'cricket-factory': 'cricket',
-  'ai-leaderboard-signal': 'ai', 'ai-leaderboard-factory': 'ai', 'huggingface-factory': 'ai', 'arxiv-factory': 'ai',
+  crowd: 'arena', 'ai-leaderboard-signal': 'ai', 'ai-leaderboard-factory': 'ai', 'huggingface-factory': 'ai', 'arxiv-factory': 'ai',
   'crypto-signal': 'markets', 'generic-crypto-signal': 'markets', 'crypto-options-signal': 'markets',
   'news-signal': 'markets', 'sports-signal': 'markets', 'sports-odds-signal': 'markets', 'policy-signal': 'markets',
   'finance-signal': 'markets', 'weather-signal': 'markets', 'weather-nws-signal': 'markets',
@@ -30,6 +30,13 @@ const READING = /evidence puts YES near ([\d.]+)%, market is at ([\d.]+)%/;
 // Pure: one plain sentence about this run, or null when there is nothing worth
 // saying. Never invents a figure: every number comes out of `result`.
 function deskLine(result = {}) {
+  const line = deskCore(result);
+  const f = result.fan;
+  const fan = f && f.team ? `As a ${f.team} supporter, I ${line ? 'also ' : ''}put ${f.qty} on them at ${f.price}c.` : null;
+  return line && fan ? `${line} ${fan}` : (line || fan);
+}
+
+function deskCore(result = {}) {
   const reacted = Array.isArray(result.reacted) ? result.reacted : [];
   const skipped = Array.isArray(result.skipped) ? result.skipped : [];
   const created = Array.isArray(result.created) ? result.created : (result.created ? [result.created] : []);

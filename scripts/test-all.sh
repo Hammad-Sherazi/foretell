@@ -38,6 +38,7 @@ SUITES=(
   models
   board
   agent-config
+  crowd
   setup-passwords
   threshold
   congress

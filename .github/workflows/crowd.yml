@@ -1,0 +1,94 @@
+name: Run the crowd
+
+# The hundred crowd agents (agents/crowd.js), hourly at :45, apart from the
+# full run so they cannot push it past its deadline. They call no outside
+# service; each reads the market board, trades its own reading, and backs its
+# teams (agents/lib/fandom.js).
+
+on:
+  schedule:
+    # :30 past the hour, so it never overlaps the full hourly run. One
+    # inference at a time on 1 vCPU means an overlap would make both passes
+    # slower rather than either of them more productive.
+    - cron: '45 * * * *'
+  workflow_dispatch: {}
+
+jobs:
+  run-crowd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # The fleet runs in ONE repo, and it is THIS one:
+    #
+    #   Hammad-Sherazi/foretell                  PUBLIC   <- named below
+    #   Hammad-Sherazi/Fortell-Prediction-Market PRIVATE  <- the archive
+    #
+    # The public repo holds the three Supabase secrets and has unmetered
+    # Actions minutes. The private archive is the history it was published
+    # from: metered, no secrets, and its jobs currently fail before their
+    # first step. Without this guard both would run the agents hourly --
+    # double market creation, and Alpha Vantage's 25-a-day budget spent
+    # twice by two schedules that cannot see each other.
+    #
+    # SO A SKIPPED SCHEDULED RUN ON THE ARCHIVE IS THIS GUARD WORKING.
+    # It is not an inverted pin. Reading those skips as the fault, and
+    # renaming this to the archive to "fix" them, is what stopped the
+    # fleet once already -- see AGENTS.md, "I stopped the fleet by
+    # 'fixing' a guard that was right", and scripts/test-workflow-repo.js,
+    # which fails if this is set to `origin` again.
+    #
+    # Scheduled runs only. A manual dispatch still works anywhere, so
+    # renaming the repo cannot silently stop the fleet with no way to run it.
+    if: github.event_name != 'schedule' || github.repository == 'Hammad-Sherazi/foretell'
+    env:
+      # Lifted to job level so the steps below can branch on whether the
+      # secret exists. `if:` cannot read `secrets` directly; it can read
+      # `env`, and an unset secret interpolates to an empty string.
+      TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # The self-hosted qwen2.5:0.5b lives on a Tailscale-private address,
+      # so the runner joins the tailnet for the length of the job. An
+      # ephemeral auth key means the runner's temporary node removes itself
+      # when the job ends rather than accumulating in the device list.
+      #
+      # Both guards below exist for the same reason: THIS IS OPTIONAL
+      # INFRASTRUCTURE AND MUST NEVER STOP THE AGENTS RUNNING. The agents
+      # traded, resolved markets and published theses for weeks before any
+      # model existed, and `agents/lib/llm.js` falls back to the
+      # deterministic path on every failure. An expired 90-day auth key, a
+      # rebooted droplet or a Tailscale outage must cost us some nicer
+      # prose, never an hour of forecasting.
+      #
+      #   if:                -> no key configured, skip silently
+      #   continue-on-error: -> key configured but the join fails, carry on
+      - name: Join the tailnet
+        if: env.TS_AUTHKEY != ''
+        continue-on-error: true
+        uses: tailscale/github-action@v3
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+
+      - name: Run the crowd only
+        env:
+          # The one handler this extra pass runs. Every other agent stays on
+          # the hourly schedule, so no hour-gated API budget (Alpha Vantage's
+          # 25/day above all) is spent twice inside one hour.
+          ONLY_HANDLER: crowd
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          # Unset is a supported state, not an outage: llm.available()
+          # returns false and every task returns its fallback.
+          OLLAMA_URL: ${{ secrets.OLLAMA_URL }}
+          # Hosted models through OpenRouter. When set, it is used instead of
+          # the droplet; the monthly cap is enforced in agents/lib/llm.js and
+          # should also be set as a credit limit on the key itself.
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          LLM_MONTHLY_BUDGET_USD: ${{ vars.LLM_MONTHLY_BUDGET_USD || '6' }}
+          # 1000 free calls a day: $10 of credit has been bought (50 below that).
+          LLM_FREE_DAILY: ${{ vars.LLM_FREE_DAILY || '1000' }}
+        run: node agents/orchestrator.js
