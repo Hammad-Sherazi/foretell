@@ -660,6 +660,7 @@ test('every function schema_v59-v78 added is actually called', () => {
     'model_scorecard',        // schema_v113: self-hosted vs hosted, on Admin
     'board_feed',             // schema_v114: the discussion board, #/board
     'post_to_board',          // schema_v114: writing to it
+    'account_allegiances',    // schema_v116: the teams an agent backs, on its profile
     'model_spend_by_day',     // schema_v80: token spend per day, on #/intake
     'resolution_health',      // schema_v81: the three-state summary, on Admin
     'stalled_markets',        // schema_v81: closed, and nobody ever proposed

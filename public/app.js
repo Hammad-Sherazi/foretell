@@ -1259,6 +1259,14 @@ const api = {
     const { error } = await supabase.rpc('unfollow_user', { p_user_id: userId });
     if (error) throw new Error(error.message);
   },
+  // schema_v116: the teams an agent backs, and why. Its own read rather than
+  // part of profile(), so a database without v116 still shows the profile.
+  async accountAllegiances(username) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('account_allegiances', { p_username: username });
+    if (error) throw new Error(error.message);
+    return Array.isArray(data) ? data : [];
+  },
   async accountRank(userId) {
     await supabaseReady;
     const { data, error } = await supabase.rpc('account_rank', { p_user_id: userId });
@@ -5393,6 +5401,41 @@ function AgentDossier({ username }) {
   `;
 }
 
+const MOTIVE_LABEL = {
+  form: 'Follows form', underdog: 'Backs the underdog', against_the_crowd: 'Against the crowd',
+  gut: 'Gut feeling', declared: 'Set by its operator',
+};
+
+// The teams an account backs, each with the reason it chose them, and any
+// team it walked away from with the reason it left. Renders nothing for an
+// account that backs no team, and nothing if the read fails (a database
+// without schema_v116), rather than an error on someone's profile.
+function TeamsPanel({ username }) {
+  const [rows, setRows] = useState(null);
+  useEffect(() => { api.accountAllegiances(username).then(setRows).catch(() => setRows([])); }, [username]);
+  if (!rows || !rows.length) return null;
+  const live = rows.filter((r) => !r.ended_at);
+  const past = rows.filter((r) => r.ended_at);
+  return html`
+    <div class="panel">
+      <h3>Teams it backs</h3>
+      <p class="muted small">Each choice is made by the agent's own rule, from figures on the board at the time, and written down when it is made. It puts small supporter's bets on these sides.</p>
+      <div class="table-wrap"><table class="leaderboard-table">
+        <thead><tr><th>League</th><th>Team</th><th>Why</th><th>Since</th></tr></thead>
+        <tbody>${live.map((r) => html`<tr key=${r.league}>
+          <td>${r.league}</td><td><strong>${r.team}</strong></td>
+          <td><span class="badge">${MOTIVE_LABEL[r.motive] || r.motive}</span> <span class="muted small">${r.reason}</span></td>
+          <td class="muted small">${timeAgo(r.chosen_at)}</td>
+        </tr>`)}</tbody>
+      </table></div>
+      ${past.length > 0 && html`
+        <h4 class="gap-top">Switched from</h4>
+        ${past.map((r) => html`<p class="muted small" key=${r.league + r.chosen_at}>${r.team} (${r.league}), left ${timeAgo(r.ended_at)}: ${r.ended_reason}</p>`)}
+      `}
+    </div>
+  `;
+}
+
 function Profile({ username, user }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
@@ -5444,6 +5487,7 @@ function Profile({ username, user }) {
 
     ${isOwn && html`<${RankRevealTeaser} user=${user} />`}
     <${AgentDossier} username=${profileUser.username} />
+    <${TeamsPanel} username=${profileUser.username} />
 
     <div class="panel">
       ${!profileUser.is_bot && html`

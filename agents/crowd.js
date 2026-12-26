@@ -15,7 +15,7 @@
 
 const { restGet, thesisAllowance } = require('./lib/foretell');
 const { tradeOpinion } = require('./lib/opinion');
-const { favouritesFor } = require('./lib/fandom');
+const { loadTeams } = require('./lib/fandom');
 
 const MATCH = new Set(['cricket_match_winner', 'sports_match_winner']);
 
@@ -57,8 +57,10 @@ module.exports = async function runCrowd(ctx) {
   if (!live.length) { result.skipped.push({ reason: 'no open markets' }); return result; }
 
   // Its own teams lean it, whether declared or dealt.
-  const teamRows = live.map((m) => ({ template: m.templated_markets.template, params: m.templated_markets.params }));
-  const favs = favouritesFor(slug, teamRows, config.allegiances);
+  const teamRows = live.map((m) => ({ template: m.templated_markets.template, params: m.templated_markets.params,
+    market: { yes_price: m.yes_price, no_price: m.no_price } }));
+  const teams = await loadTeams(ctx, teamRows);
+  const favs = new Map([...teams].map(([l, t]) => [l, t.team]));
   const lean = Number.isFinite(Number(config.lean_pts)) ? Number(config.lean_pts) : 5;
   const allegiances = [...(Array.isArray(config.allegiances) ? config.allegiances : []),
     ...[...favs.values()].map((t) => ({ favours: t, lean_pts: lean }))];

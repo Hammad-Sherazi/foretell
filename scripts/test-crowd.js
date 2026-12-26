@@ -41,6 +41,67 @@ const match = (home, away, extra = {}) => ({ template: 'cricket_match_winner', p
     const closing = [{ ...rows[0], params: { ...rows[0].params, trading_closes_at: '2026-12-26T00:05:00Z' } }];
     assert.strictEqual(pickFanBet('x', closing, [{ favours: 'Strikers' }], new Set(), now), null, 'bet as trading closed');
   });
+  await test('each temperament chooses by its own rule and says why, with the figures it used', () => {
+    const { sideStats, chooseTeam } = require('../agents/lib/fandom');
+    const rows = [
+      { ...match('Scorchers', 'Stars', { home_record: '4/5', away_record: '1/5' }), market: { yes_price: 62, no_price: 38 } },
+      { ...match('Sixers', 'Heat', { home_record: '3/6', away_record: '2/5' }), market: { yes_price: 55, no_price: 45 } },
+    ];
+    const sides = sideStats(rows).get('Cricket: League A');
+    const pickOf = (temperament, counts) => chooseTeam({ slug: 'x', league: 'Cricket: League A', sides, temperament, counts });
+    const form = pickOf('form'); const under = pickOf('underdog');
+    assert.strictEqual(form.team, 'Scorchers'); assert.match(form.reason, /won 4 of their last 5/);
+    assert.strictEqual(under.team, 'Stars'); assert.match(under.reason, /won 1 of their last 5/);
+    const crowd = pickOf('against_the_crowd', new Map([['scorchers', 5], ['stars', 1], ['sixers', 0], ['heat', 2]]));
+    assert.strictEqual(crowd.team, 'Sixers'); assert.match(crowd.reason, /had 0 supporters/);
+    const gut = pickOf('gut');
+    assert.strictEqual(gut.motive, 'gut'); assert.match(gut.reason, /Gut feeling, not a reading of the data/);
+    for (const c of [form, under, crowd, gut]) assert.ok(c.reason && c.reason.length > 20, `${c.motive} gave no reason`);
+  });
+  await test('temperament follows the trading style unless set, and an operator\'s team still wins', () => {
+    const { temperamentOf, sideStats, chooseTeam } = require('../agents/lib/fandom');
+    assert.strictEqual(temperamentOf('x', { disposition: 'momentum' }), 'form');
+    assert.strictEqual(temperamentOf('x', { disposition: 'contrarian' }), 'underdog');
+    assert.strictEqual(temperamentOf('x', { disposition: 'contrarian', temperament: 'gut' }), 'gut');
+    const sides = sideStats([match('Heat', 'Strikers', { home_record: '5/5', away_record: '0/5' })]).get('Cricket: League A');
+    const d = chooseTeam({ slug: 'x', league: 'L', sides, temperament: 'form', declared: 'Strikers' });
+    assert.strictEqual(d.team, 'Strikers'); assert.strictEqual(d.motive, 'declared');
+  });
+  await test('only a form follower switches teams, only for a clear gap, and it says why', () => {
+    const { sideStats, reconsider } = require('../agents/lib/fandom');
+    const at = (h, a) => sideStats([match('Heat', 'Strikers', { home_record: h, away_record: a })]).get('Cricket: League A');
+    const live = { team: 'Heat', motive: 'form' };
+    const sw = reconsider(live, { slug: 'x', league: 'L', sides: at('1/6', '5/6'), temperament: 'form' });
+    assert.ok(sw && sw.team === 'Strikers' && /won 1 of their last 6/.test(sw.switchReason), 'a form fan stayed with a fading side');
+    assert.strictEqual(reconsider(live, { slug: 'x', league: 'L', sides: at('3/6', '4/6'), temperament: 'form' }), null, 'switched for a small gap');
+    assert.strictEqual(reconsider({ team: 'Heat', motive: 'gut' }, { slug: 'x', league: 'L', sides: at('0/6', '6/6'), temperament: 'gut' }), null, 'a gut fan walked away');
+    assert.strictEqual(reconsider({ team: 'Heat', motive: 'underdog' }, { slug: 'x', league: 'L', sides: at('0/6', '6/6'), temperament: 'underdog' }), null, 'an underdog fan walked away');
+  });
+  await test('a team is recorded with its reason before it is bet on, and the run survives a missing table', async () => {
+    const { loadTeams } = require('../agents/lib/fandom');
+    const rows = [{ ...match('Heat', 'Strikers', { home_record: '4/5', away_record: '1/5' }), market: { yes_price: 60, no_price: 40 } }];
+    const calls = []; const real = global.fetch;
+    try {
+      global.fetch = async (url, opts = {}) => {
+        calls.push({ url: String(url), body: opts.body ? JSON.parse(opts.body) : null });
+        if (String(url).includes('team_allegiances?')) return new Response('[]', { status: 200 });
+        if (String(url).endsWith('/rpc/declare_allegiance')) {
+          const b = JSON.parse(opts.body);
+          return new Response(JSON.stringify({ team: b.p_team, motive: b.p_motive, reason: b.p_reason }), { status: 200 });
+        }
+        return new Response('[]', { status: 200 });
+      };
+      const t = await loadTeams({ supabaseUrl: 'http://x', headers: {}, accountId: 'a', slug: 's', config: { disposition: 'momentum' } }, rows);
+      const decl = calls.find((c) => c.url.endsWith('/rpc/declare_allegiance'));
+      assert.ok(decl, 'the choice was never recorded');
+      assert.strictEqual(decl.body.p_team, 'Heat'); assert.strictEqual(decl.body.p_motive, 'form');
+      assert.match(decl.body.p_reason, /won 4 of their last 5/);
+      assert.strictEqual(t.get('Cricket: League A').team, 'Heat');
+      global.fetch = async () => new Response('{"code":"PGRST205"}', { status: 404 });
+      const fb = await loadTeams({ supabaseUrl: 'http://x', headers: {}, accountId: 'a', slug: 's', config: {} }, rows);
+      assert.ok(fb.get('Cricket: League A')?.team, 'no table, no team: the fan bets stopped');
+    } finally { global.fetch = real; }
+  });
   await test('the plan is four teams of 25, every name unique, every agent leaning its own way', () => {
     const p = crowdPlan();
     assert.strictEqual(p.length, 100);
@@ -58,6 +119,6 @@ const match = (home, away, extra = {}) => ({ template: 'cricket_match_winner', p
     assert.match(strip('agents/crowd.js'), /recentChangePct: moved/, 'the crowd no longer computes the market\'s move since it opened');
   });
 
-  if (attempted < 5) process.exitCode = 1;
+  if (attempted < 9) process.exitCode = 1;
   console.log(`\n${passed} of ${attempted} passed`);
 })();
