@@ -35,5 +35,31 @@ async function main() {
     const m = rows.find((x) => x.id === id);
     console.log(`  pool: ${id}  ${m ? `${m.in.toFixed(3)} / ${m.out.toFixed(3)}` : 'not in catalogue'}`);
   }
+
+  // Which free models answer right now. One short sentence each, spaced to
+  // stay under the free limit of 20 requests a minute. Free calls cost
+  // nothing; the key is used only for this and never printed.
+  const orKey = process.env.OPENROUTER_API_KEY;
+  if (!orKey) { console.log('\n=== FREE PROBE skipped: OPENROUTER_API_KEY not set ==='); return; }
+  const textFree = (cat?.data || []).filter((m) => Number(m.pricing?.prompt) === 0 && Number(m.pricing?.completion) === 0
+    && (m.architecture?.output_modalities || ['text']).includes('text') && m.id !== 'openrouter/free');
+  console.log(`\n=== FREE PROBE (${textFree.length} text models) ===`);
+  const prompt = 'Bitcoin is at 76741 and the market says 42% it closes above 77259 tomorrow. In one plain sentence, using only those figures, say what the market thinks.';
+  for (const m of textFree) {
+    const t0 = Date.now(); let line;
+    try {
+      const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST', signal: AbortSignal.timeout(30000),
+        headers: { authorization: `Bearer ${orKey}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: m.id, max_tokens: 92, temperature: 0.4, messages: [{ role: 'user', content: prompt }] }),
+      });
+      const j = await r.json().catch(() => ({}));
+      const text = String(j?.choices?.[0]?.message?.content || '').trim().replace(/\s+/g, ' ');
+      line = r.ok ? (text ? `OK    ${text.slice(0, 140)}` : `EMPTY finish=${j?.choices?.[0]?.finish_reason}`)
+        : `${r.status}   ${String(j?.error?.message || '').slice(0, 90)}`;
+    } catch (e) { line = `ERR   ${e.message}`; }
+    console.log(`  ${m.id}  ${Date.now() - t0}ms  ${line}`);
+    await new Promise((res) => setTimeout(res, 3500));
+  }
 }
 main().catch((e) => { console.error(e.message); process.exit(1); });
