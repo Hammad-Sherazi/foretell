@@ -62,6 +62,10 @@ const FORECAST_CALLS = [
   // agents/lib/opener.js: the market, its opening case and its first order.
   /\bopenMarket\s*\(/,
   /\bplaceOrder\s*\(/,
+  // agents/lib/model-decider.js: a model agent's call, which places the
+  // order itself. Not when the caller passes trade: false -- that is the
+  // advocate, which states positions and never buys.
+  { test: (src) => /\bdecideMarket\s*\(/.test(src) && !/trade:\s*false/.test(src) },
   /\bsubmitBotSignal\s*\(/,
   /rpc\/place_order/,
   /rpc\/submit_bot_signal/,
@@ -508,8 +512,13 @@ test('no category-scoped handler is left out of the map', () => {
   // mapped falls through to the platform-wide count, which is the bug
   // v70 exists to fix -- silently, for that one agent.
   const map = sqlCategoryMap();
+  const exempt = new Set(listedInSql());
   const missing = handlers().filter((h) => {
     if (map[h]) return false;
+    // A handler that never forecasts is never judged over a category (its
+    // lane is 'none'), so scoping a read to one is not a claim to map: the
+    // preacher reads cricket markets to argue about them, and buys nothing.
+    if (exempt.has(h)) return false;
     return categoriesQueriedBy(h).length > 0;
   });
   assert.deepStrictEqual(missing, [],

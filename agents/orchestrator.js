@@ -16,6 +16,7 @@ const path = require('path');
 const { fetchWithRetry, fetchWithTimeout, jsonOrThrow } = require('./lib/http');
 const { talkOnBoard, TALKERS } = require('./lib/board');
 const { fanPass } = require('./lib/fandom');
+const { applyPersonality } = require('./lib/personality');
 const llm = require('./lib/llm');
 const { chooseStrategy } = require('./lib/racing');
 const { rpc, restGet } = require('./lib/foretell');
@@ -481,6 +482,10 @@ async function main() {
     // Each agent keeps its own model across runs (llm.modelFor), so two
     // agents on one market are two different models, not one talking to itself.
     llm.useModel(llm.modelFor(agent.slug, agent.config?.model));
+    // Its personality (agents/lib/personality.js) fills in how far it
+    // listens, how hard it leans and how readily it acts twice, for the
+    // handler, the supporter's bet and the board alike.
+    const agentConfig = applyPersonality(agent.config || {}, agent.slug, agent.handler).config;
     const username = agent.users?.username;
     console.log(`--- running agent "${agent.slug}" (${agent.handler}) as ${username} ---`);
 
@@ -569,7 +574,7 @@ async function main() {
       if (raced.set.length) console.log('  strategy:', raced.set.join('; '));
 
       const result = await withDeadline(handlerFn({
-        supabaseUrl: SUPABASE_URL, headers, config: agent.config || {}, accountId: agent.account_id,
+        supabaseUrl: SUPABASE_URL, headers, config: agentConfig, accountId: agent.account_id,
         // Backward-compatible addition, the same shape accountId arrived
         // in: a handler that ignores slug is unaffected. It is what lets
         // an agent be given a voice of its own (agents/lib/persona.js).
@@ -582,7 +587,7 @@ async function main() {
       if (TALKERS[agent.handler]) {
         try {
           const fan = await fanPass({
-            supabaseUrl: SUPABASE_URL, headers, accountId: agent.account_id, slug: agent.slug, config: agent.config || {},
+            supabaseUrl: SUPABASE_URL, headers, accountId: agent.account_id, slug: agent.slug, config: agentConfig,
           });
           if (fan.bought) { console.log(`  fan: backed ${fan.bought.team} (${fan.bought.league}) -- ${fan.bought.qty} ${fan.bought.side} at ${fan.bought.price}c`); result.fan = fan.bought; }
         } catch (e) {
@@ -596,7 +601,7 @@ async function main() {
       try {
         const said = await talkOnBoard({
           supabaseUrl: SUPABASE_URL, headers, accountId: agent.account_id, slug: agent.slug,
-          config: agent.config || {}, handler: agent.handler,
+          config: agentConfig, handler: agent.handler,
         }, result);
         if (said.posted) console.log('  board: replied under today\'s briefing');
       } catch (e) {

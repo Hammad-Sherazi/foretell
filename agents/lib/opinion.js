@@ -15,6 +15,7 @@ const {
 const { DISPOSITIONS, strengthToOrder } = require('./dispositions');
 const { thesisBody, factsFrom } = require('./voice');
 const { leanFor, applyLean } = require('./allegiance');
+const influence = require('./influence');
 
 // read(): { skip } or { yesPct, title, evidence, situation, facts, comment,
 // leanContext? } where yesPct is the chance of YES out of 100. leanContext is
@@ -41,6 +42,18 @@ async function tradeOpinion(ctx, market, read) {
     throw new Error(`reading is ${opinion.yesPct}, not a chance out of 100`);
   }
 
+  // Other forecasters' published numbers move it next, by how much this
+  // agent listens (config.listen, from its personality) and by how much each
+  // voice has earned (agents/lib/influence.js). Before the team lean, so
+  // what it publishes for others to weigh is its evidence plus what it
+  // heard, not its fandom.
+  const sway = config?.listen
+    ? influence.swayReading({ reading: opinion.yesPct, voices: await influence.loadVoices(ctx, market.id), listen: config.listen })
+    : null;
+  const swayNote = influence.swayNote(sway);
+  if (sway) opinion.yesPct = sway.after;
+  const published = opinion.yesPct;
+
   // A declared allegiance moves the reading before anything decides on it,
   // and the thesis says by how much. Applied here, once, so no handler can
   // lean without disclosing it.
@@ -63,6 +76,7 @@ async function tradeOpinion(ctx, market, read) {
   const pct = opinion.yesPct.toFixed(1);
   const baselineBody = `${gate.note ? `${gate.note}\n\n` : ''}${opinion.evidence} `
     + `That makes YES ${pct}% likely, against a market price of ${price}%.`
+    + (swayNote ? ` ${swayNote}` : '')
     + (leaned.disclosure ? ` ${leaned.disclosure}` : '');
   const thesis = await submitThesis(supabaseUrl, headers, {
     title: opinion.title, marketId: market.id, outcome: call.outcome,
@@ -71,12 +85,15 @@ async function tradeOpinion(ctx, market, read) {
       allegiance: lean ? lean.favours : null,
       situation: `${opinion.situation} That puts YES at ${pct}% against a market price of ${price}%.`,
       facts: [...opinion.facts, ...factsFrom(pct, price),
+        ...(swayNote ? factsFrom(sway.before.toFixed(1), sway.after.toFixed(1)) : []),
         ...(lean ? factsFrom(Math.abs(lean.pts), leaned.raw.toFixed(1)) : [])],
     }),
   });
   await placeOrder(supabaseUrl, headers, {
     marketId: market.id, outcome: call.outcome, side: 'buy', price: order.price, qty: order.qty,
   });
+
+  const heard = await influence.publish(ctx, market.id, published, sway);
 
   const target = await banterTarget(supabaseUrl, headers, market.id, accountId, call.outcome);
   await postComment(supabaseUrl, headers, {
@@ -99,6 +116,8 @@ async function tradeOpinion(ctx, market, read) {
     reacted: {
       market_id: market.id, outcome: call.outcome, yes_pct: Number(pct), market_pct: price,
       ...(lean ? { lean_pts: lean.pts, favours: lean.favours } : {}),
+      ...(sway && sway.total ? { swayed_from: sway.before, swayed_by: sway.events.length } : {}),
+      ...(heard.error ? { record_error: heard.error } : {}),
       price: order.price, qty: order.qty, thesis_id: thesis?.id, challenge_id: challenge?.id,
     },
   };

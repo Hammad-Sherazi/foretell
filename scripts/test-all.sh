@@ -39,6 +39,7 @@ SUITES=(
   board
   agent-config
   crowd
+  agent-minds
   setup-passwords
   threshold
   congress

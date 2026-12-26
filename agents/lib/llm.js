@@ -157,6 +157,10 @@ const TASK_TOKENS = {
   // the model is explaining itself instead of choosing, and the prose is
   // discarded either way.
   select_from: 40,
+  // A small JSON object with one short reason in it (agents/lib/
+  // model-decider.js, captains' and the advocate's calls). The reason is
+  // capped at 300 characters by the caller's own check.
+  judge_json: 160,
 };
 
 // Retried, because they mean "not now" rather than "not this".
@@ -493,7 +497,10 @@ async function rawCall(prompt, opts = {}) {
     const started = Date.now();
     try {
       const routed = provider() === 'openrouter';
-      const free = freeModel();
+      // A judged answer (judgeJson) goes straight to the paid pool: free
+      // models answer unreliably, and a call that decides something should
+      // not depend on which free model happened to be up.
+      const free = opts.paidOnly ? null : freeModel();
       if (!free && opts.allowPaid === false) throw Object.assign(new Error('no free call left and the paid allowance is spent'), { fatal: true, budget: true });
       // Free models allow 20 calls a minute: space them three seconds apart.
       if (free && Date.now() < models.freeNextAt) await sleep(models.freeNextAt - Date.now());
@@ -623,14 +630,14 @@ async function askDetailed(prompt, opts = {}) {
     // agent's share of it once the reserve owed to later agents is set aside.
     if (spentMs > CONFIG.runBudgetMs || spentMs > spendCeiling()
         || money.spentUsd >= money.runCapUsd || money.spentUsd >= moneyCeiling()
-        || (stats.paidCalls >= money.callCap && !freeModel())) {
+        || (!opts.reserved && stats.paidCalls >= money.callCap && !freeModel())) {
       stats.budgetSkipped++;
       return { text: null, reason: 'budget_exhausted', ms: 0, promptTokens: null, completionTokens: null, finishReason: null };
     }
     stats.calls++;
     const started = Date.now();
     try {
-      const r = await rawCall(prompt, { ...opts, allowPaid: stats.paidCalls < money.callCap });
+      const r = await rawCall(prompt, { ...opts, allowPaid: opts.reserved || stats.paidCalls < money.callCap });
       return {
         text: r.text, model: r.model, reason: null, ms: Date.now() - started,
         promptTokens: r.promptTokens, completionTokens: r.completionTokens,
@@ -1013,6 +1020,35 @@ async function selectFrom({ prompt, items, max = 3, fallback = [], context = {} 
   return picked;
 }
 
+// A JSON answer judged by the CALLER's own rules. This module still decides
+// nothing: it asks, parses, and hands the object to `validate`, which returns
+// { ok: true, value } or { ok: false, reason }. Only the caller knows what a
+// valid answer is, and agents/lib/model-decider.js is the one caller whose
+// answer becomes a position (see the boundary note at the top of this file).
+//
+// reserved: the call may run past the ramp's per-day paid call allowance,
+// because a decision that cannot be asked is a decision not taken. Every
+// dollar ceiling still applies: the monthly budget is the hard limit.
+async function judgeJson({ prompt, validate, context = {}, reserved = true }) {
+  if (typeof validate !== 'function') throw new Error('judgeJson needs a validate function');
+  const { text: raw, reason, ms, promptTokens, completionTokens, costUsd, model: usedModel } = await askDetailed(
+    prompt, { maxTokens: TASK_TOKENS.judge_json, paidOnly: true, reserved });
+  const log = (accepted, reject_reason) => record({
+    task: 'judge_json', prompt, raw_output: raw,
+    accepted, reject_reason, duration_ms: ms,
+    prompt_tokens: promptTokens, completion_tokens: completionTokens, cost_usd: costUsd,
+    ...(usedModel ? { model: usedModel } : {}), ...context,
+  });
+  if (raw === null) { log(false, reason); return { value: null, reason, model: usedModel || null }; }
+  const obj = extractJson(raw);
+  if (!obj) { stats.invalid++; log(false, 'bad_json'); return { value: null, reason: 'bad_json', model: usedModel || null }; }
+  const v = validate(obj);
+  if (!v || !v.ok) { stats.invalid++; log(false, v?.reason || 'bad_json'); return { value: null, reason: v?.reason || 'bad_json', model: usedModel || null }; }
+  stats.ok++;
+  log(true, null);
+  return { value: v.value, reason: null, model: usedModel || null };
+}
+
 function report() {
   return {
     ...stats, spentMs, available: available(), provider: provider(),
@@ -1031,7 +1067,7 @@ function report() {
 module.exports = {
   sanitizeUntrusted, quoteUntrusted, UNTRUSTED_MAX,
   available, ask, askDetailed, report, drain,
-  explainThesis, classify, extractField, selectFrom,
+  explainThesis, classify, extractField, selectFrom, judgeJson,
   beginAgent, spendCeiling,
   provider, configureModels, assignModels, modelFor, useModel, currentModel, costOf, budgetForRun, setRunBudgetUsd,
   rampCallsForRun, setRunCallBudget, setFreeCallBudget, FREE_POOL,

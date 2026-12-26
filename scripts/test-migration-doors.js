@@ -44,6 +44,7 @@ const DELIBERATELY_DOORLESS = {
   // door in the sense it measures. It is a lookup table for the database
   // to read, not a feature for anyone to open.
   signal_handler_categories: 'a lookup other SQL functions read; schema_v67 and v70 call it',
+  voice_record: 'a per-speaker accuracy read that market_voices() (schema_v117) calls for every voice',
 
   backfill_operator_links:
     'a one-time backfill, called by its own migration and by its test',

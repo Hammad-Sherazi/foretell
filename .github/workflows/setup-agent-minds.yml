@@ -1,0 +1,25 @@
+name: Set up agent minds
+# Gives every agent its kind, role and personality, and creates the Cricket
+# Judge and the four squad captains (scripts/setup-agent-minds.js). Manual
+# only, and safe to run again. Needs schema_v117 applied first.
+on:
+  workflow_dispatch:
+    inputs:
+      enable:
+        description: 'Switch the new model agents on'
+        type: boolean
+        default: true
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: node scripts/setup-agent-minds.js
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          ENABLE: ${{ inputs.enable }}

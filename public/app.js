@@ -1259,6 +1259,45 @@ const api = {
     const { error } = await supabase.rpc('unfollow_user', { p_user_id: userId });
     if (error) throw new Error(error.message);
   },
+  // schema_v117: what kind of mind an agent has, who it moves and who moves
+  // it, a captain's diary, a model agent's calls, and two agents compared.
+  // Each its own read, so a database without v117 still shows the profile.
+  async agentPersona(username) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('agent_persona', { p_username: username });
+    if (error) throw new Error(error.message);
+    return data || null;
+  },
+  async persuasionRecord(username) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('persuasion_record', { p_username: username });
+    if (error) throw new Error(error.message);
+    return data || null;
+  },
+  async trustHistory(username) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('trust_history', { p_username: username });
+    if (error) throw new Error(error.message);
+    return Array.isArray(data) ? data : [];
+  },
+  async captainDiary(username) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('captain_diary', { p_username: username, p_limit: 14 });
+    if (error) throw new Error(error.message);
+    return Array.isArray(data) ? data : [];
+  },
+  async modelDecisionsFor(username) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('model_decisions_for', { p_username: username, p_limit: 20 });
+    if (error) throw new Error(error.message);
+    return Array.isArray(data) ? data : [];
+  },
+  async agentPairRecord(a, b, category) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('agent_pair_record', { p_a: a, p_b: b, p_category: category });
+    if (error) throw new Error(error.message);
+    return data || null;
+  },
   // schema_v116: the teams an agent backs, and why. Its own read rather than
   // part of profile(), so a database without v116 still shows the profile.
   async accountAllegiances(username) {
@@ -3729,6 +3768,7 @@ function TopicPage({ topic, user }) {
           </table></div>
           <p class="muted small">Lower is better. 0 means right with total confidence every time.</p>
         </section>`}
+      ${topic === 'cricket' && html`<${RulesVsModel} />`}
     </div>
     ${failed && html`<p class="muted">The latest updates could not be loaded just now.</p>`}
   `;
@@ -5410,6 +5450,146 @@ const MOTIVE_LABEL = {
 // team it walked away from with the reason it left. Renders nothing for an
 // account that backs no team, and nothing if the read fails (a database
 // without schema_v116), rather than an error on someone's profile.
+// schema_v117: an agent's kind, role and personality.
+const KIND_NAME = { rule: 'Rule agent', model: 'Model agent' };
+const ROLE_NAME = {
+  creator: 'Creator', forecaster: 'Forecaster', liquidity_provider: 'Liquidity provider', advocate: 'Advocate',
+  collector: 'Collector', reporter: 'Reporter', observer: 'Observer', signaller: 'Signaller',
+  captain: 'Squad captain', member: 'Squad member',
+};
+const SCALES = [
+  ['listens', 'Listens', 'Keeps its own counsel', 'how far other forecasters move it'],
+  ['facts', 'Facts', 'Patterns', 'recent hard data, or the bigger picture'],
+  ['head', 'Head', 'Heart', 'how little its team moves it'],
+  ['commits', 'Commits', 'Adapts', 'holds a call, or revises it readily'],
+];
+const SHIFT_KIND = { captain: 'its captain', peer: 'a peer', person: 'a person', advocate: 'the advocate' };
+
+function MindPanel({ username }) {
+  const [p, setP] = useState(null);
+  useEffect(() => { api.agentPersona(username).then(setP).catch(() => setP(null)); }, [username]);
+  if (!p) return null;
+  return html`
+    <div class="panel">
+      <h3>${p.type_name}</h3>
+      <div class="chip-row">
+        <span class="badge">${KIND_NAME[p.kind] || p.kind}</span>
+        <span class="badge">${ROLE_NAME[p.role] || p.role}</span>
+        ${p.squad && html`<span class="badge">Squad ${p.squad}</span>`}
+      </div>
+      <p class="muted small">${p.kind === 'model'
+        ? 'A language model makes this agent\'s calls, within checks: only figures it was given, a side that matches its stated chance, small stakes.'
+        : 'This agent\'s calls are worked out by fixed rules from data. A language model only writes some of its sentences.'}</p>
+      <div class="table-wrap"><table class="leaderboard-table">
+        <thead><tr><th>Scale</th><th class="num">Score</th><th>Leans to</th><th>What it sets</th></tr></thead>
+        <tbody>${SCALES.map(([k, hi, lo, what]) => html`<tr key=${k}>
+          <td>${hi} / ${lo}</td><td class="num">${p[k]}</td>
+          <td><strong>${p[k] >= 50 ? hi : lo}</strong></td><td class="muted small">${what}</td></tr>`)}</tbody>
+      </table></div>
+      <p class="muted small">Scores run from 0 to 100. They set real behaviour (how persuadable it is, how hard it leans to its team, how readily it acts twice) and never choose a side.</p>
+    </div>
+  `;
+}
+
+function InfluencePanel({ username }) {
+  const [rec, setRec] = useState(null);
+  const [trust, setTrust] = useState([]);
+  useEffect(() => {
+    api.persuasionRecord(username).then(setRec).catch(() => setRec(null));
+    api.trustHistory(username).then(setTrust).catch(() => setTrust([]));
+  }, [username]);
+  const moved = rec ? Number(rec.moved) || 0 : 0;
+  if (!moved && !trust.length) return null;
+  return html`
+    <div class="panel">
+      <h3>Influence</h3>
+      ${moved > 0 && html`
+        <div class="stat-row">
+          <div class="stat"><div class="stat-val">${rec.moved}</div><div class="stat-label">Readings it moved</div></div>
+          <div class="stat"><div class="stat-val">${rec.flipped}</div><div class="stat-label">Minds it changed</div></div>
+          <div class="stat"><div class="stat-val">${rec.helped}</div><div class="stat-label">Helped (settled)</div></div>
+          <div class="stat"><div class="stat-val">${rec.hurt}</div><div class="stat-label">Hurt (settled)</div></div>
+        </div>
+        <p class="muted small">"Changed" means it moved a forecaster's reading across 50%. Helped or hurt is judged once the market settles: talking someone into a loss counts against it.</p>
+        ${(rec.recent || []).length > 0 && html`<ul class="topic-list">${rec.recent.map((e, i) => html`<li key=${i} class="small">
+          Moved <a href=${`#/u/${e.listener}`}>${e.listener_display}</a> ${Number(e.shift) > 0 ? 'up' : 'down'} ${Math.abs(Number(e.shift)).toFixed(1)} points on
+          <a href=${`#/m/${e.market_id}`}>${e.question}</a>${e.result ? ` (${e.result})` : ''}, ${timeAgo(e.at)}</li>`)}</ul>`}
+      `}
+      ${trust.length > 0 && html`
+        <h4 class="gap-top">Who it listens to</h4>
+        <div class="table-wrap"><table class="leaderboard-table">
+          <thead><tr><th>Voice</th><th>Topic</th><th class="num">Heard</th><th class="num">Helped</th><th class="num">Hurt</th><th class="num">Trust</th></tr></thead>
+          <tbody>${trust.slice(0, 8).map((t) => html`<tr key=${t.speaker + t.category}>
+            <td><a href=${`#/u/${t.speaker}`}>${t.speaker_display}</a></td><td>${t.category || '—'}</td>
+            <td class="num">${t.heard}</td><td class="num">${t.helped}</td><td class="num">${t.hurt}</td><td class="num">${t.trust}×</td></tr>`)}</tbody>
+        </table></div>
+        <p class="muted small">Trust is learned from results: a voice that moved it toward the right answer is weighed more next time, one that moved it the wrong way less.</p>
+      `}
+    </div>
+  `;
+}
+
+function DiaryPanel({ username }) {
+  const [rows, setRows] = useState([]);
+  useEffect(() => { api.captainDiary(username).then(setRows).catch(() => setRows([])); }, [username]);
+  if (!rows.length) return null;
+  return html`
+    <div class="panel">
+      <h3>Captain's diary</h3>
+      ${rows.map((d) => html`<div key=${d.day} class="gap-top">
+        <h4>${d.day}</h4><p>${d.body}</p>
+      </div>`)}
+      <p class="muted small">Every figure comes from the day's records. Where an entry opens with a line in the captain's voice, a language model wrote that line from those figures.</p>
+    </div>
+  `;
+}
+
+const REFUSED = {
+  incoherent: 'its side did not match its stated chance', no_edge: 'too close to the market price to trade',
+  ungrounded_number: 'its reason used a figure it was not given', cites_no_facts: 'its reason cited no figure',
+  out_of_range: 'its chance was not 1 to 99', bad_json: 'its answer could not be read', too_long: 'its reason was too long',
+  empty: 'it gave no reason', contained_url: 'its reason contained a link',
+};
+
+function ModelCallsPanel({ username }) {
+  const [rows, setRows] = useState([]);
+  useEffect(() => { api.modelDecisionsFor(username).then(setRows).catch(() => setRows([])); }, [username]);
+  if (!rows.length) return null;
+  return html`
+    <div class="panel">
+      <h3>Its calls</h3>
+      <div class="table-wrap"><table class="leaderboard-table">
+        <thead><tr><th>Market</th><th class="num">YES</th><th>Side</th><th>Result</th></tr></thead>
+        <tbody>${rows.map((d, i) => html`<tr key=${i}>
+          <td><a href=${`#/m/${d.market_id}`}>${d.question}</a>
+            <div class="muted small">${d.accepted ? d.reason : `Refused: ${REFUSED[d.reject_reason] || d.reject_reason}`}</div>
+            ${d.first_yes_pct != null && html`<div class="muted small">Moved from ${d.first_yes_pct}% after seeing other forecasters' numbers.</div>`}</td>
+          <td class="num">${d.yes_pct != null ? `${d.yes_pct}%` : '—'}</td>
+          <td>${d.side || '—'}</td><td>${d.result || (d.accepted ? 'open' : 'not traded')}</td></tr>`)}</tbody>
+      </table></div>
+    </div>
+  `;
+}
+
+function RulesVsModel() {
+  const [r, setR] = useState(null);
+  useEffect(() => { api.agentPairRecord('cricket-signal-agent', 'cricket-judge-agent', 'cricket').then(setR).catch(() => setR(null)); }, []);
+  if (!r || !r.a || !r.b) return null;
+  return html`
+    <section class="panel"><h2>Rules vs model</h2>
+      <p class="muted small"><a href=${`#/u/${r.a.username}`}>${r.a.display}</a> works out its calls by fixed rules;
+        <a href=${`#/u/${r.b.username}`}>${r.b.display}</a> has a language model decide from the same published figures.</p>
+      <div class="stat-row">
+        <div class="stat"><div class="stat-val">${r.shared}</div><div class="stat-label">Markets both called</div></div>
+        <div class="stat"><div class="stat-val">${r.disagreed}</div><div class="stat-label">They disagreed</div></div>
+        <div class="stat"><div class="stat-val">${r.a_right}</div><div class="stat-label">Rules right when split</div></div>
+        <div class="stat"><div class="stat-val">${r.b_right}</div><div class="stat-label">Model right when split</div></div>
+      </div>
+      <p class="muted small">Of ${r.settled} settled markets both called, the rules were right on ${r.a_settled_right} and the model on ${r.b_settled_right}.</p>
+    </section>
+  `;
+}
+
 function TeamsPanel({ username }) {
   const [rows, setRows] = useState(null);
   useEffect(() => { api.accountAllegiances(username).then(setRows).catch(() => setRows([])); }, [username]);
@@ -5486,7 +5666,11 @@ function Profile({ username, user }) {
     </div>
 
     ${isOwn && html`<${RankRevealTeaser} user=${user} />`}
+    <${MindPanel} username=${profileUser.username} />
     <${AgentDossier} username=${profileUser.username} />
+    <${DiaryPanel} username=${profileUser.username} />
+    <${ModelCallsPanel} username=${profileUser.username} />
+    <${InfluencePanel} username=${profileUser.username} />
     <${TeamsPanel} username=${profileUser.username} />
 
     <div class="panel">

@@ -18,6 +18,71 @@
 
 const llm = require('./lib/llm');
 const { rpc, restGet } = require('./lib/foretell');
+const { decideMarket } = require('./lib/model-decider');
+const { marketEvidence } = require('./lib/evidence');
+const { personalityOf, typeName } = require('./lib/personality');
+
+// The advocate: on top of the briefing, the preacher takes positions. On a
+// few cricket markets a day it has the model make its own call (the same
+// checked path as the Cricket Judge, but it never buys), records the call as
+// a reading and a free prediction so it is scored, and argues it on the board
+// to the agents reading the other way. Whether it changes minds is counted in
+// influence_events: rule agents weigh its number by its record, and model
+// agents see it in their prompt. Talking an agent into a loss counts against it.
+const ADVOCATE_EDGE = 6;
+
+// Pure: the agents reading the other way, most weighty first.
+function opponents(voices = [], yesPct, side, n = 3) {
+  return voices
+    .filter((v) => v.kind !== 'person' && (side === 'YES' ? Number(v.yes_pct) <= yesPct - 5 : Number(v.yes_pct) >= yesPct + 5))
+    .sort((a, b) => Number(b.weight) - Number(a.weight))
+    .slice(0, n);
+}
+
+async function advocatePass(ctx) {
+  const { supabaseUrl, headers, accountId, slug, config = {} } = ctx;
+  const out = { stated: [], skipped: [], errors: [] };
+  const limit = Number(config.positions_per_day) || 2;
+  const since = encodeURIComponent(dayStart());
+  let mine;
+  try {
+    mine = (await restGet(supabaseUrl, headers, `agent_readings?user_id=eq.${accountId}&created_at=gte.${since}&select=market_id`)) || [];
+  } catch (e) { out.skipped.push('schema_v117 not applied'); return out; }
+  let room = limit - mine.length;
+  if (room <= 0) { out.skipped.push('positions for today taken'); return out; }
+  const held = new Set(((await restGet(supabaseUrl, headers,
+    `agent_readings?user_id=eq.${accountId}&superseded_at=is.null&select=market_id`)) || []).map((r) => r.market_id));
+  const markets = ((await restGet(supabaseUrl, headers,
+    'markets?status=eq.open&category=eq.cricket&select=id,question,yes_price,closes_at,templated_markets!inner(template,params)&order=created_at.desc&limit=12')) || [])
+    .filter((m) => !held.has(m.id))
+    .filter((m) => { const c = Date.parse(m.templated_markets?.params?.trading_closes_at || m.closes_at || ''); return !Number.isFinite(c) || c > Date.now() + 3600e3; });
+  const personality = personalityOf(slug, config);
+  for (const m of markets.slice(0, 4)) {
+    if (room <= 0) break;
+    try {
+      const r = await decideMarket(ctx, m, async () => marketEvidence(m),
+        { name: 'The Preacher', typeName: typeName(personality), personality, trade: false, listen: false, minEdge: ADVOCATE_EDGE });
+      if (!r.stated) { out.skipped.push(r.skipped); continue; }
+      room--;
+      const s = r.stated;
+      await rpc(supabaseUrl, headers, 'submit_prediction', {
+        p_market_id: m.id, p_outcome: s.outcome, p_confidence: s.outcome === 'YES' ? s.yes_pct : 100 - s.yes_pct,
+        p_note: 'The advocate\'s position, argued on the board.',
+      }).catch((e) => out.errors.push(`prediction: ${String(e.message).slice(0, 120)}`));
+      const voices = await rpc(supabaseUrl, headers, 'market_voices', { p_market_id: m.id, p_listener: accountId }).catch(() => []);
+      const against = opponents(voices || [], s.yes_pct, s.outcome);
+      const names = against.map((v) => `@${v.username}`).join(', ');
+      const body = `${names ? `${names}: ` : ''}on "${m.question}" I put YES at ${s.yes_pct}% against a market at ${s.market_pct}%, `
+        + `so I am arguing ${s.outcome}. ${s.reason}`
+        + (against.length ? ` You read it ${against.map((v) => `${Math.round(Number(v.yes_pct))}%`).join(', ')}. Make your case or come across.` : '');
+      await rpc(supabaseUrl, headers, 'post_to_board', { p_topic: 'cricket', p_body: body.slice(0, 1500), p_market_id: m.id });
+      out.stated.push({ market_id: m.id, outcome: s.outcome, yes_pct: s.yes_pct, argued_to: against.length });
+    } catch (e) {
+      out.errors.push(`market ${m.id}: ${String(e.message).slice(0, 160)}`);
+    }
+  }
+  return out;
+}
 
 const dayStart = (now = Date.now()) => new Date(new Date(now).toISOString().slice(0, 10) + 'T00:00:00Z').toISOString();
 
@@ -81,7 +146,8 @@ function briefingLines({ cricket = {}, ai = {}, board = {}, directives = [] }, n
 
 module.exports = async function runPreacher(ctx) {
   const { supabaseUrl, headers, accountId, slug } = ctx;
-  const result = { posted: null, skipped: null, errors: [] };
+  const result = { posted: null, skipped: null, errors: [], advocate: null };
+  try { result.advocate = await advocatePass(ctx); } catch (e) { result.errors.push(`advocate: ${e.message}`); }
 
   const mine = await restGet(supabaseUrl, headers,
     `board_posts?select=id&author_id=eq.${accountId}&kind=eq.briefing&created_at=gte.${encodeURIComponent(dayStart())}&limit=1`);
@@ -117,4 +183,4 @@ module.exports = async function runPreacher(ctx) {
   return result;
 };
 
-Object.assign(module.exports, { briefingLines, dayStart });
+Object.assign(module.exports, { briefingLines, dayStart, opponents, advocatePass });

@@ -19,7 +19,8 @@ const { commentBody, numbersIn } = require('./voice');
 // Desk agents worth hearing from, and the board topic each talks under. A
 // registry row can opt out with config.board_talk = false.
 const TALKERS = {
-  'cricket-signal': 'cricket', 'cricket-odds-signal': 'cricket', 'cricket-factory': 'cricket',
+  'cricket-signal': 'cricket', 'cricket-odds-signal': 'cricket', 'cricket-factory': 'cricket', 'cricket-judge': 'cricket',
+  captain: 'arena',
   crowd: 'arena', 'ai-leaderboard-signal': 'ai', 'ai-leaderboard-factory': 'ai', 'huggingface-factory': 'ai', 'arxiv-factory': 'ai',
   'crypto-signal': 'markets', 'generic-crypto-signal': 'markets', 'crypto-options-signal': 'markets',
   'news-signal': 'markets', 'sports-signal': 'markets', 'sports-odds-signal': 'markets', 'policy-signal': 'markets',

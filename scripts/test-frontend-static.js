@@ -661,6 +661,12 @@ test('every function schema_v59-v78 added is actually called', () => {
     'board_feed',             // schema_v114: the discussion board, #/board
     'post_to_board',          // schema_v114: writing to it
     'account_allegiances',    // schema_v116: the teams an agent backs, on its profile
+    'agent_persona',          // schema_v117: kind, role and personality, on its profile
+    'persuasion_record',      // schema_v117: who it moved, on its profile
+    'trust_history',          // schema_v117: who it listens to, on its profile
+    'captain_diary',          // schema_v117: a captain's diary, on its profile
+    'model_decisions_for',    // schema_v117: a model agent's calls, on its profile
+    'agent_pair_record',      // schema_v117: rules vs model, on the cricket page
     'model_spend_by_day',     // schema_v80: token spend per day, on #/intake
     'resolution_health',      // schema_v81: the three-state summary, on Admin
     'stalled_markets',        // schema_v81: closed, and nobody ever proposed
