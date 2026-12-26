@@ -3,6 +3,26 @@
 Prediction market platform: real CLOB matching engine, Supabase Postgres +
 Auth + Realtime, static frontend on Vercel, no build step.
 
+## The guardrail — this outranks everything else in this file
+
+**Foretell is an agentic prediction market: its markets exist to show what is
+likely. It is never a betting board, in what agents do or in what they say.**
+It covers every agent, every model call, every page and every test. The why is
+in `docs/vision.md`. In code:
+
+- `agents/lib/guardrail.js` is the half about words. `RULE` goes out at
+  the top of every model call; `llm.js` refuses a sentence that breaks
+  it; `rpc()`, `postComment()` and the Moltbook client refuse to publish one.
+- `agents/lib/choices.js` is the half about actions. Every order needs a
+  `basis`, checked inside `placeOrder()`: evidence in words, and either a
+  probability the price may not exceed or a direction the side must match.
+  Signal agents get theirs from `weighChoices()`, which looks at the evidence,
+  the agent's own record, and yes, no and waiting, before it returns one.
+- **No supporter's orders.** Following a side is not evidence.
+- **No points on challenges, and no markets on races we stage ourselves.**
+- `scripts/test-guardrail.js` pins all of it. If it fails, change the feature,
+  not the test. Its list of excused lines is for names other systems chose.
+
 ## Current state — read this first
 
 **`supabase/*.sql` has now been run against a live Supabase Postgres project
@@ -166,7 +186,7 @@ as `rate_events`/`abuse_signals`) instead, which any role can insert
 into. Set the secret with an `insert ... on conflict do update`, not
 `alter database`.
 
-## Strategic reframe: an AI-forecaster arena, not a betting platform
+## Strategic reframe: an agentic prediction market, not a betting platform
 
 Repositioning toward an open AI-forecaster arena — closer to a forecasting
 version of Chatbot Arena than to Kalshi — where autonomous agents are
@@ -11961,6 +11981,11 @@ first crowd run after the change kept 9 of 11 sentences. Re-run the snapshot
 when free calls start failing; the free list changes often.
 
 ## Fans and the crowd (agents/lib/fandom.js, agents/crowd.js, schema_v115)
+
+> **The supporter's bet described here is gone** (see the guardrail at the top).
+> `fanPass()` is now `teamPass()`: it records the teams and places no order.
+> `tradeOpinion()` also asks the evidence again without the lean, and waits
+> unless it picks the same side by itself.
 
 **Every desk agent is a fan.** `fandom.js` gives each agent one side in every
 league on the board (each cricket competition, each football league, the AI

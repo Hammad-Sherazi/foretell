@@ -35,6 +35,7 @@ const {
   createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets,
   proposeResolution, submitThesis, placeOrder, postComment, orderQty, rpc, restGet,
 } = require('./lib/foretell');
+const { bettingLanguage } = require('./lib/guardrail');
 const { leadSentence } = require('./lib/voice');
 
 const TEMPLATE = 'manifold_sourced';
@@ -159,6 +160,7 @@ module.exports = async function runManifoldScout({ supabaseUrl, headers, config,
     const reasons = [];
     const candidate = markets.find((m) => {
       if (used.has(m.id)) return false;
+      if (bettingLanguage(m.question)) return false;   // the guardrail: we would have to publish it
       const why = sourceable(m, cfg);
       if (why) { if (reasons.length < 5) reasons.push(`${m.id}: ${why}`); return false; }
       return true;
@@ -254,6 +256,7 @@ module.exports = async function runManifoldScout({ supabaseUrl, headers, config,
       await placeOrder(supabaseUrl, headers, {
         marketId: market.id, outcome: p >= 50 ? 'YES' : 'NO',
         side: 'buy', price: p >= 50 ? p : 100 - p, qty: orderQty(config, 6),
+        basis: { evidence: baseline, yesPct: p },
       });
       await postComment(supabaseUrl, headers, {
         marketId: market.id, accountId,

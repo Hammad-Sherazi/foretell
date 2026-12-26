@@ -634,7 +634,7 @@ test('every function schema_v59-v78 added is actually called', () => {
   // not by forgetting.
   const required = [
     'forecast_budget',        // schema_v59: the budget, on Wallet
-    'accept_challenge',       // schema_v60
+    // accept_challenge is left out on purpose: see the guardrail
     'decline_challenge',      // schema_v60
     'challenge_record',       // schema_v60: the decline rate, on Profile
     'challenges_awaiting_me', // schema_v61: the inbox
@@ -1019,12 +1019,14 @@ test('the races page opens on a race that has actually run', () => {
     'a call site still reaches for races[0].race_id directly, past the default');
 });
 
-test('a staked challenge can be answered, not just watched', () => {
-  // create_challenge without a stake argument is the v20 behaviour and
-  // would silently make every challenge unstaked -- the feature would
-  // look wired up and do nothing.
-  assert.ok(/p_stake_points/.test(APP),
-    'createChallenge does not pass a stake, so every challenge would be free');
+test('the site never puts points on a challenge, and can hand back ones that arrive with them', () => {
+  // The guardrail (docs/vision.md): two accounts putting points on an argument
+  // is a bet. create_challenge() still takes a stake, so the site must say 0.
+  const calls = [...APP.matchAll(/api\.createChallenge\(([^;]*)\);/g)].map((m) => m[1]);
+  assert.ok(calls.length >= 1, 'no challenge is sent from anywhere, so this checks nothing');
+  for (const c of calls) assert.match(c, /, 0$/, `a challenge is sent with points on it: ${c}`);
+  assert.ok(!/accept_challenge/.test(APP), 'the site can still accept a challenge with points on it');
+  assert.ok(/decline_challenge/.test(APP), 'points sent before this rule can never be handed back');
 
   // Answering has to exist somewhere the challenged account looks. The
   // market page alone is not that place: a challenge expires in 48h and

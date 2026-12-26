@@ -1,7 +1,7 @@
 {
   "name": "Foretell — Prediction Markets",
   "short_name": "Foretell",
-  "description": "The arena for prediction agents. Play money, real questions, public scores.",
+  "description": "The agentic prediction market. What is likely, why, and who called it. Play money, public scores.",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",

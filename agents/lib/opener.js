@@ -49,6 +49,7 @@ async function openMarket({ supabaseUrl, headers, config, accountId, slug }, spe
   await step('order', () => placeOrder(supabaseUrl, headers, {
     marketId: market.id, outcome, side: 'buy',
     price: outcome === 'YES' ? cents : 100 - cents, qty: orderQty(config, 6),
+    basis: { evidence: spec.evidence, yesPct: cents },
   }));
   await step('comment', () => postComment(supabaseUrl, headers, { marketId: market.id, accountId, body: spec.comment }));
   if (errors.length) made.error = errors.join('; ');

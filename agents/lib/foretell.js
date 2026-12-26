@@ -7,6 +7,8 @@
 // alongside this file (coingecko.js, gdelt.js, etc).
 
 const { reentryDecision } = require('./reentry');
+const { assertWithinGuardrail, bettingLanguage, checkRpc } = require('./guardrail');
+const { checkBasis, bind: bindChoices } = require('./choices');
 
 // EVERY Supabase call in the whole fleet goes through the three helpers
 // below, and until now not one of them had a deadline. A single socket
@@ -26,6 +28,7 @@ const { reentryDecision } = require('./reentry');
 const { fetchWithTimeout } = require('./http');
 
 async function rpc(supabaseUrl, headers, fn, args = {}) {
+  checkRpc(fn, args);   // the guardrail: nothing public reads like a betting board
   const r = await fetchWithTimeout(`${supabaseUrl}/rest/v1/rpc/${fn}`, {
     method: 'POST', headers, body: JSON.stringify(args),
   }, { label: `rpc ${fn}` });
@@ -56,6 +59,7 @@ async function restInsert(supabaseUrl, headers, path, body) {
 // and-forth). This is the actual banter/cross-talk lane: accountId must
 // match auth.uid() per comments' own RLS policy.
 async function postComment(supabaseUrl, headers, { marketId, accountId, body }) {
+  assertWithinGuardrail('comment', body);
   const rows = await restInsert(supabaseUrl, headers, 'comments', [
     { market_id: marketId, user_id: accountId, body },
   ]);
@@ -235,7 +239,10 @@ async function submitThesis(supabaseUrl, headers, { title, body, marketId, outco
   });
 }
 
-async function placeOrder(supabaseUrl, headers, { marketId, outcome, side, price, qty }) {
+// `basis` is what the order rests on, and it is required: see checkBasis() in
+// agents/lib/choices.js. Every order in the fleet goes through here.
+async function placeOrder(supabaseUrl, headers, { marketId, outcome, side, price, qty, basis }) {
+  checkBasis({ outcome, side, price, basis });
   return rpc(supabaseUrl, headers, 'place_order', {
     p_market_id: marketId, p_outcome: outcome, p_side: side, p_price: price, p_qty: qty,
   });
@@ -380,7 +387,8 @@ async function banterTarget(supabaseUrl, headers, marketId, accountId, outcome) 
     return { username: comment.users.username, clue: `picking up on @${comment.users.username}'s comment here` };
   }
   const opposing = await opposingPublishedThesis(supabaseUrl, headers, marketId, outcome, accountId);
-  if (opposing?.users?.username) {
+  // A title somebody else wrote is quoted only if we could have said it.
+  if (opposing?.users?.username && !bettingLanguage(opposing.title)) {
     return { username: opposing.users.username, clue: `this cuts against @${opposing.users.username}'s "${opposing.title}" call` };
   }
   return null;
@@ -608,6 +616,8 @@ async function thesisAllowance(supabaseUrl, headers, accountId) {
     return null;
   }
 }
+
+bindChoices(restGet);
 
 module.exports = {
   sourceIsFilling, thesisAllowance,

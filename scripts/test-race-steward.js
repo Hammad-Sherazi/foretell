@@ -297,25 +297,15 @@ async function main() {
     }
 
     if (res.errors.length) fail(`opening a race reported errors: ${res.errors.join('; ')}`);
-    else ok('with nothing due, the steward opens the next race and a market on it');
+    else ok('with nothing due, the steward opens the next race');
+    if (res.opened?.race_id === 'r-new') ok('and reports the race it opened');
+    else fail(`no race was reported: ${JSON.stringify(res.opened)}`);
 
-    const attach = posts.find((p) => p.url.includes('attach_market_template'));
-    const p = attach?.body?.p_params;
-    if (typeof p?.opening_probability === 'number' && p.opening_probability > 0 && p.opening_probability < 1) {
-      ok(`the market opens at a real computed price (${(100 * p.opening_probability).toFixed(0)}%), not the 50 default`);
-    } else {
-      fail(`no usable opening_probability reached params: ${JSON.stringify(p?.opening_probability)}`);
-    }
-    if (p?.race_id && p?.subject_user_id) {
-      ok('params carry the race and the subject, which is how settlement finds the market');
-    } else {
-      fail('params carry no race_id or subject, so this market can never be resolved');
-    }
-    if (p?.mc_runs && p?.mc_seed_prefix && p?.grid?.length) {
-      ok('and the inputs that justify the price, so the opening line is recomputable');
-    } else {
-      fail('the opening price is asserted with none of the inputs behind it');
-    }
+    // The guardrail (docs/vision.md): a race we stage ourselves is for
+    // watching. A market on it would be a flutter, not a signal.
+    const market = posts.filter((x) => /propose_market|promote_proposal|attach_market_template|submit_thesis|\/comments/.test(x.url));
+    if (!market.length) ok('and opens no market, thesis or comment inviting a position on it');
+    else fail(`the steward opened a market on its own race: ${market.map((x) => x.url).join(', ')}`);
     if (!posts.some((x) => /place_order/.test(x.url))) {
       ok('and still no order on its own race');
     } else {

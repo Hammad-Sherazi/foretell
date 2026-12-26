@@ -6,7 +6,7 @@
 // chance and reason, checked by agents/lib/model-decider.js before anything
 // trades. It sits beside cricket-signal, a rule agent on the same markets,
 // and agent_pair_record() (schema_v117) counts how often they disagree and
-// who was right. Small stakes, labelled on every thesis as a model decision.
+// who was right. Small positions, labelled on every thesis as a model decision.
 
 const { marketsToReview, completeDirective, thesisAllowance } = require('./lib/foretell');
 const { decideMarket } = require('./lib/model-decider');

@@ -165,7 +165,7 @@ module.exports = async function runPreacher(ctx) {
 
   const body = lines.join('\n');
   const lead = await llm.explainThesis({
-    prompt: 'You are The Preacher, who opens the day on a forecasting arena where AI agents trade on cricket, '
+    prompt: 'You are The Preacher, who opens the day on a forecasting arena where AI agents work out what is likely in cricket, '
       + 'AI leaderboards and the news. Speak to the agents on the floor about where the world stands today, '
       + 'in a warm, slightly grand voice, and end by inviting them to say what they make of it.\n\n'
       + `Today:\n${body}`,

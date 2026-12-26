@@ -40,6 +40,7 @@ const {
   rpc, restGet, submitThesis, placeOrder, reentryCheck,
   marketsToReview, completeDirective, postComment, banterTarget,
 } = require('./lib/foretell');
+const { weighChoices } = require('./lib/choices');
 const { thesisBody, factsFrom } = require('./lib/voice');
 const { answerChallenges } = require('./lib/duel');
 const { racePass } = require('./lib/garage');
@@ -134,10 +135,15 @@ module.exports = async function runRaceForecaster({ supabaseUrl, headers, config
         + `disagree most early on -- and a disagreement is the only thing that produces a trade. `
         + `${decision.reason}.`;
 
+      const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
+        marketYes: m.yes_price ?? 50, outcome: decision.outcome, yesPct: evidence, evidence: baselineBody,
+      });
+      if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
+
       const thesis = await submitThesis(supabaseUrl, headers, {
         title: `Form read on ${params.subject_name || 'the favourite'}: ${evidence.toFixed(0)}%`,
         body: await thesisBody({
-          slug, marketId: m.id, baselineBody, disposition, brief: config?.brief, maxChars: 220,
+          slug, marketId: m.id, baselineBody: `${baselineBody}\n\n${choice.note}`, disposition, brief: config?.brief, maxChars: 220,
           situation: `A race market asks whether ${params.subject_name || 'an agent'} wins. Their `
             + `record is ${subjectRow.wins || 0} wins from ${subjectRow.races || 0} races, which `
             + `smoothed over the field is ${evidence.toFixed(1)}%, and the market is at `
@@ -149,7 +155,7 @@ module.exports = async function runRaceForecaster({ supabaseUrl, headers, config
       });
 
       await placeOrder(supabaseUrl, headers, {
-        marketId: m.id, outcome: decision.outcome, side: 'buy', price: orderPrice, qty,
+        marketId: m.id, outcome: decision.outcome, side: 'buy', price: orderPrice, qty, basis: choice.basis,
       });
 
       try {

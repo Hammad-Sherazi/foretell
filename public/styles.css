@@ -431,7 +431,6 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   transition: box-shadow 0.15s, transform 0.15s, border-color 0.15s;
 }
 .market-card:hover { border-color: var(--accent-border); box-shadow: var(--shadow-md); transform: translateY(-2px); }
-.market-card.armed { border-color: var(--accent); box-shadow: var(--shadow-md); transform: none; }
 
 .market-card-hit { position: absolute; inset: 0; z-index: 0; border-radius: inherit; }
 .market-card-hit:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -439,7 +438,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 /* Only the controls should swallow clicks; the text must stay click-through
    so the tile keeps behaving like one big link. */
 .market-card > .mc-head, .market-card > .mc-q, .market-card > .mc-mid,
-.market-card > .mc-foot, .mc-actions.static { pointer-events: none; }
+.market-card > .mc-foot, .market-card > .mc-likely { pointer-events: none; }
 
 .mc-head { display: flex; align-items: center; gap: 8px; min-height: 18px; }
 .mc-clock {
@@ -481,8 +480,10 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   border-bottom: 2px dashed var(--border-strong); height: 18px; opacity: 0.7;
 }
 
-/* ------------------------------------------------- yes / no + ticket ---- */
-.mc-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+/* ------------------------------------------------- likelihood bar + yes / no ---- */
+.mc-likely { display: flex; flex-direction: column; gap: 6px; }
+.mc-likely-bar { height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; }
+.mc-likely-bar span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 .mc-side {
   display: flex; align-items: center; justify-content: space-between; gap: 6px;
   min-height: var(--control); padding: 0 14px; border-radius: var(--radius-sm); cursor: pointer;
@@ -494,16 +495,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 button.mc-side.yes:hover { border-color: var(--yes); }
 button.mc-side.no:hover { border-color: var(--no); }
 button.mc-side.on { box-shadow: inset 0 0 0 1.5px currentColor; }
-.mc-side.flat { cursor: default; opacity: 0.85; }
 
-.mc-ticket {
-  display: flex; align-items: flex-end; gap: 8px;
-  padding: 10px; border-radius: var(--radius);
-  background: var(--panel-2); border: 1px solid var(--border);
-}
-.mc-qty { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); font-weight: 700; color: var(--muted); }
-.mc-qty input:not([type="checkbox"]):not([type="range"]) { width: 76px; min-height: var(--control-sm); padding: 4px 10px; }
-.mc-ticket .btn { flex: 1; }
 
 .mc-foot {
   display: flex; align-items: center; gap: 10px;
@@ -652,7 +644,7 @@ button.chip:hover { color: var(--text); border-color: var(--border-strong); }
   padding-top: 10px; border-top: 1px solid var(--border); font-size: var(--fs-sm);
 }
 .ticket-total strong { font-size: var(--fs-lg); font-weight: 800; }
-.ticket-payout { margin-top: 4px; line-height: 1.5; }
+.ticket-worth { margin-top: 4px; line-height: 1.5; }
 .ticket .btn.block { margin-top: 14px; }
 .ticket .field > span { margin-top: 0; }
 
@@ -901,7 +893,9 @@ a.comment-user:hover { color: var(--accent); }
      asked people to pick a side before they had read what they were buying. */
   .market-detail { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
   .detail-main { display: contents; }
-  .detail-main > :first-child { order: -2; }
+  /* On a phone: the figure, then the case for it, then the form. */
+  .detail-main > :first-child { order: -3; }
+  .detail-main > :nth-child(2) { order: -2; }
   .detail-side { position: static; order: -1; }
 }
 
@@ -997,7 +991,7 @@ pre code { background: none; border: none; padding: 0; font-size: var(--fs-sm); 
   .main { padding: 20px 16px 48px; }
   .market-grid { grid-template-columns: 1fr; }
   .ob-grid { grid-template-columns: 1fr; gap: 20px; }
-  .ticket-row, .ticket-outcome, .mc-actions { gap: 8px; }
+  .ticket-row, .ticket-outcome { gap: 8px; }
   .detail-q { font-size: var(--fs-xl); }
   .detail-price .mc-cents { font-size: var(--fs-2xl); }
   .board-controls { gap: 10px; }
@@ -1352,16 +1346,6 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .result-banner.no .result-word { color: var(--no-strong); }
 .result-banner.void .result-word { color: var(--muted); font-size: var(--fs-2xl); }
 .result-text { display: flex; flex-direction: column; gap: 2px; }
-.settle-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin: 6px 0 10px; }
-.settle-tile {
-  display: flex; flex-direction: column; gap: 2px; padding: 10px 12px;
-  border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-2);
-}
-.settle-tile.yes { border-color: var(--yes-border); }
-.settle-tile.yes strong { color: var(--yes-strong); }
-.settle-tile.no { border-color: var(--no-border); }
-.settle-tile.no strong { color: var(--no-strong); }
-.settle-tile .small { color: var(--muted); }
 .pos-chip {
   display: inline-block; padding: 1px 8px; border-radius: var(--radius-pill); border: 1px solid var(--border);
   font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums;
@@ -1371,7 +1355,6 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .result-word { white-space: nowrap; }
 @media (max-width: 560px) {
   .result-banner { flex-direction: column; align-items: flex-start; gap: 6px; }
-  .settle-tiles { grid-template-columns: 1fr; }
 }
 .budget-bar { height: 8px; border-radius: var(--radius-pill); background: var(--bg-2); overflow: hidden; margin: 10px 0; border: 1px solid var(--border); }
 .budget-fill { height: 100%; background: var(--accent); }

@@ -57,13 +57,13 @@ function readOdds(events, params) {
     // Either way round: neutral grounds make "home" a matter of opinion.
     return !matchOutcomes(params.home, params.away, [e.home, e.away]).refused;
   });
-  if (!ev) return { skip: `no bookmaker is pricing ${params.home} v ${params.away}` };
+  if (!ev) return { skip: `no outside source is pricing ${params.home} v ${params.away}` };
   const fair = [];
   for (const bk of ev.books) {
     const at = matchOutcomes(params.home, params.away, bk.names);
     if (!at.refused) fair.push(devig(bk.prices, { method: 'shin' }).probabilities[at.homeIndex]);
   }
-  if (!fair.length) return { skip: 'no bookmaker line could be matched to these two teams' };
+  if (!fair.length) return { skip: 'no outside price could be matched to these two teams' };
   const washed = Number.isFinite(params.no_result_share) ? params.no_result_share : DEFAULT_NO_RESULT;
   // A market under the void rule (schema_v111) pays half on no result, so a
   // washout is worth 50c to a YES holder, not nothing.
@@ -75,7 +75,7 @@ function readOdds(events, params) {
 module.exports = async function runCricketOddsSignal(ctx) {
   const { supabaseUrl, headers, config } = ctx;
   const result = { reacted: [], skipped: [], errors: [] };
-  if (!config?.api_key) { result.errors.push('no odds api_key configured'); return result; }
+  if (!config?.api_key) { result.errors.push('no price-feed api_key configured'); return result; }
 
   const mod = config.active_hour_mod ?? 4;
   const hour = new Date().getUTCHours();
@@ -96,7 +96,7 @@ module.exports = async function runCricketOddsSignal(ctx) {
     if (!p.home || !p.away) { result.skipped.push({ id: m.id, reason: 'not a match-winner market' }); continue; }
     if (m.closes_at && Date.parse(m.closes_at) <= Date.now()) { result.skipped.push({ id: m.id, reason: 'play has started' }); continue; }
     const key = sportKeyFor(p.league_name, config.sports);
-    if (!key) { result.skipped.push({ id: m.id, reason: `no odds feed known for "${p.league_name}"` }); continue; }
+    if (!key) { result.skipped.push({ id: m.id, reason: `no price feed known for "${p.league_name}"` }); continue; }
     try {
       const out = await tradeOpinion(ctx, m, async () => {
         if (!boards.has(key)) boards.set(key, h2hOdds(key, config.api_key, { regions: config.regions ?? 'uk' }));
@@ -106,12 +106,12 @@ module.exports = async function runCricketOddsSignal(ctx) {
         const washed = Math.round(read.washed * 100);
         return {
           yesPct: read.yesPct,
-          title: `Bookmakers make ${p.home} ${pct}%`,
-          evidence: `${read.books} bookmaker price(s) on ${p.home} v ${p.away}, with their profit margin taken out and a `
+          title: `Outside prices make ${p.home} ${pct}%`,
+          evidence: `${read.books} outside price source(s) on ${p.home} v ${p.away} (via a public price feed), with their margin taken out and a `
             + `${washed}% chance of no result allowed for.`,
-          situation: `A market asks whether ${p.home} beat ${p.away}. ${read.books} bookmaker price(s), with the margin taken out, are the evidence.`,
+          situation: `A market asks whether ${p.home} beat ${p.away}. ${read.books} outside price source(s), with the margin taken out, are the evidence.`,
           facts: [read.books],
-          comment: `Went to the bookmakers (${read.books} of them) and took their margin out.`,
+          comment: `Read ${read.books} outside price source(s) and took their margin out.`,
         };
       });
       if (out.skipped) result.skipped.push({ id: m.id, reason: out.skipped });

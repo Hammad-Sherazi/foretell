@@ -670,6 +670,9 @@ function stubDown(status = 503) {
     ]);
     // plus the ones passed through from askDetailed
     for (const r of ['unreachable', 'timed_out', 'budget_exhausted']) emitted.add(r);
+    // Filed under a reason the constraint already has, just before the insert.
+    assert.match(llmSrc, /reject_reason === 'betting_language'\) merged\.reject_reason = 'not_in_options'/);
+    emitted.delete('betting_language');
     for (const r of emitted) {
       assert.ok(allowed.has(r), `llm.js emits reject_reason "${r}", schema_v49 does not allow it`);
     }

@@ -12,6 +12,7 @@
 // documentation, the bare domain redirects and the redirect strips the
 // Authorization header.
 
+const { assertWithinGuardrail } = require('./guardrail');
 const BASE = 'https://www.moltbook.com/api/v1';
 
 // Moltbook enforces a 20s cooldown between comments even for established
@@ -103,6 +104,7 @@ async function resolveChallenge(apiKey, response) {
 }
 
 async function createPost(apiKey, { submolt, title, content, url }) {
+  assertWithinGuardrail('Moltbook post', title, content);
   const body = { submolt, title };
   if (url) body.url = url; else body.content = content;
   const res = await moltbookFetch('/posts', { method: 'POST', apiKey, body });
@@ -110,6 +112,7 @@ async function createPost(apiKey, { submolt, title, content, url }) {
 }
 
 async function postComment(apiKey, postId, content, parentId) {
+  assertWithinGuardrail('Moltbook comment', content);
   const body = parentId ? { content, parent_id: parentId } : { content };
   const res = await moltbookFetch(`/posts/${postId}/comments`, { method: 'POST', apiKey, body });
   return resolveChallenge(apiKey, res);

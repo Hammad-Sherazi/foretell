@@ -22,6 +22,7 @@ const {
   restGet, proposeResolution, submitThesis, placeOrder, postComment,
   orderQty,
 } = require('./lib/foretell');
+const { bettingLanguage } = require('./lib/guardrail');
 const { thesisBody, factsFrom } = require('./lib/voice');
 
 const TEMPLATE = 'policy_vote_occurred';
@@ -91,7 +92,8 @@ module.exports = async function runPolicyFactory({ supabaseUrl, headers, config,
     // Avoid re-tracking a bill we already have an open market on.
     const alreadyTracked = await restGet(supabaseUrl, headers, `templated_markets?template=eq.${TEMPLATE}&select=params`);
     const trackedKeys = new Set((alreadyTracked || []).map((r) => `${r.params.congress}-${r.params.bill_type}-${r.params.bill_number}`));
-    const bill = bills.find((b) => !trackedKeys.has(`${b.congress}-${b.type}-${b.number}`) && !looksLikeARecordedVote(b.latestAction?.text));
+    const bill = bills.find((b) => !trackedKeys.has(`${b.congress}-${b.type}-${b.number}`) && !looksLikeARecordedVote(b.latestAction?.text)
+      && !bettingLanguage(`${b.title} ${b.latestAction?.text || ''}`));   // e.g. a gambling bill: we would have to publish its title
     if (!bill) { result.skipped = 'no untracked, still-pending bill found'; return result; }
 
     const resolvesAt = new Date(Date.now() + windowHours * 3600 * 1000).toISOString();
@@ -135,7 +137,8 @@ module.exports = async function runPolicyFactory({ supabaseUrl, headers, config,
     });
     // Bid the agent's own number instead of a flat 60. Buying NO at
     // (100 - openCents) is the same view the opening price states.
-    await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome: 'NO', side: 'buy', price: 100 - openCents, qty: orderQty(config, 6) });
+    await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome: 'NO', side: 'buy', price: 100 - openCents, qty: orderQty(config, 6),
+    basis: { evidence: baselineBody, yesPct: openCents } });
     await postComment(supabaseUrl, headers, {
       marketId: market.id, accountId,
       body: `congress.gov's latest on ${bill.type} ${bill.number}: "${bill.latestAction?.text || 'unknown'}" ` +

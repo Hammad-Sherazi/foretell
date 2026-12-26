@@ -243,7 +243,8 @@ module.exports = async function runCryptoFactory({ supabaseUrl, headers, config,
       body,
       marketId: market.id, outcome,
     });
-    await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome, side: 'buy', price: orderPrice, qty: orderQty(config, 8) });
+    await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome, side: 'buy', price: orderPrice, qty: orderQty(config, 8),
+    basis: { evidence: baselineBody, yesPct: probabilityToCents(openingProbability) } });
     await postComment(supabaseUrl, headers, {
       marketId: market.id, accountId,
       body: `Opened this off CoinGecko's live ${coin.symbol} price ($${price.toLocaleString()}) -- ` +

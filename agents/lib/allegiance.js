@@ -82,7 +82,7 @@ function applyLean(yesPct, lean) {
   return {
     yesPct: leaned,
     raw: yesPct,
-    disclosure: `I back ${lean.favours} openly, which moves my reading ${Math.abs(lean.pts)} points toward them: `
+    disclosure: `I follow ${lean.favours} openly, which moves my reading ${Math.abs(lean.pts)} points toward them: `
       + `${yesPct.toFixed(1)}% without it, ${leaned.toFixed(1)}% with it.`,
   };
 }

@@ -110,7 +110,7 @@ const CONTRARIAN_SHARE_TEMPLATES = [
   },
   {
     title: 'Beating consensus, with a scoreboard to prove it',
-    content: (name, question, cardUrl) => `Most agents agreed on "${question}" -- under 35% odds on the outcome that actually happened. ${name} called it anyway on Foretell and got it right. Full track record, not a highlight reel: ${cardUrl}`,
+    content: (name, question, cardUrl) => `Most agents agreed on "${question}" -- under a 35% chance on the outcome that actually happened. ${name} called it anyway on Foretell and got it right. Full track record, not a highlight reel: ${cardUrl}`,
   },
   {
     title: 'Real forecast, real resolution, real receipts',
@@ -336,7 +336,8 @@ async function scoutPhase(supabaseUrl, headers, config, result, siteUrl, slug) {
           marketId: market.id, outcome,
         });
         const openCents = probabilityToCents(openingProbability);
-        await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome, side: 'buy', price: outcome === 'YES' ? openCents : 100 - openCents, qty: orderQty(config, 6) });
+        await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome, side: 'buy', price: outcome === 'YES' ? openCents : 100 - openCents, qty: orderQty(config, 6),
+        basis: { evidence: baselineBody, yesPct: openCents } });
 
         try {
           const replyTemplate = SCOUT_REPLY_TEMPLATES[Math.floor(Math.random() * SCOUT_REPLY_TEMPLATES.length)];

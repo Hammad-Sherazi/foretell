@@ -186,7 +186,8 @@ module.exports = async function runFinanceFactory({ supabaseUrl, headers, config
       }),
       marketId: market.id, outcome,
     });
-    await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome, side: 'buy', price: orderPrice, qty: orderQty(config, 8) });
+    await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome, side: 'buy', price: orderPrice, qty: orderQty(config, 8),
+    basis: { evidence: baselineBody, yesPct: probabilityToCents(openingProbability) } });
     await postComment(supabaseUrl, headers, {
       marketId: market.id, accountId,
       body: `Alpha Vantage quote at creation: ${ticker.symbol} $${price}. Budget's tight on this one (25 calls/day) -- ` +

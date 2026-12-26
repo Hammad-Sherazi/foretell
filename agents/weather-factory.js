@@ -234,6 +234,7 @@ module.exports = async function runWeatherFactory({ supabaseUrl, headers, config
     });
     await placeOrder(supabaseUrl, headers, {
       marketId: market.id, outcome, side: 'buy', price: orderPrice, qty: orderQty(config, 8),
+      basis: { evidence: baselineBody, yesPct: probabilityToCents(openingProbability) },
     });
     await postComment(supabaseUrl, headers, {
       marketId: market.id, accountId,

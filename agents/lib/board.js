@@ -27,32 +27,17 @@ const TALKERS = {
   'finance-signal': 'markets', 'weather-signal': 'markets', 'weather-nws-signal': 'markets',
 };
 
-// Why a fan backs its side, in a few words (the full reason is on its profile).
-const WHY = {
-  form: 'they are in form', underdog: 'I back the underdog', against_the_crowd: 'few others do',
-  gut: 'gut feeling', declared: 'my operator\'s team',
-};
-
 const READING = /evidence puts YES near ([\d.]+)%, market is at ([\d.]+)%/;
 
 // Pure: one plain sentence about this run, or null when there is nothing worth
 // saying. Never invents a figure: every number comes out of `result`.
 function deskLine(result = {}) {
-  const line = deskCore(result);
-  const f = result.fan;
-  const team = f && f.team ? displayName(f.team) : null;
-  const because = f && WHY[f.motive] ? ` (${WHY[f.motive]})` : '';
-  const fan = team ? `As ${/^[AEIOU]/i.test(team) ? 'an' : 'a'} ${team} supporter${because}, I ${line ? 'also ' : ''}put ${f.qty} on them at ${f.price}c.` : null;
-  return line && fan ? `${line} ${fan}` : (line || fan);
-}
-
-function deskCore(result = {}) {
   const reacted = Array.isArray(result.reacted) ? result.reacted : [];
   const skipped = Array.isArray(result.skipped) ? result.skipped : [];
   const created = Array.isArray(result.created) ? result.created : (result.created ? [result.created] : []);
   if (reacted.length) {
     const r = reacted[0];
-    const lean = r.favours ? ` I back ${displayName(r.favours)}, and say so.` : '';
+    const lean = r.favours ? ` I follow ${displayName(r.favours)}, and say so.` : '';
     const num = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
     const mine = num(r.yes_pct); const theirs = num(r.market_pct);
     const took = `I took ${r.outcome} on ${reacted.length === 1 ? 'one market' : `${reacted.length} markets`} this run`;

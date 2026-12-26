@@ -38,6 +38,7 @@ const {
   postComment, rpc, claimDirective, completeDirective,
   orderQty,
 } = require('./lib/foretell');
+const { bettingLanguage } = require('./lib/guardrail');
 const { thesisBody, factsFrom } = require('./lib/voice');
 const { discoverTopics } = require('./lib/discover');
 const { refreshNews } = require('./lib/topics');
@@ -183,7 +184,7 @@ async function runMarkets({ supabaseUrl, headers, config, accountId, slug}) {
       result.errors.push(`topics_for_factory: ${e.message}`);
     }
     const pool = [...new Set([...topics, ...discovered.map((d) => d.topic)])];
-    const candidates = pool.filter((t) => !openTopics.has(t));
+    const candidates = pool.filter((t) => !openTopics.has(t) && !bettingLanguage(t));
 
     // THE PLANNER GETS FIRST SAY. agents/planner.js reads real headlines
     // and files a directive naming a subject it judged worth a market;
@@ -304,7 +305,8 @@ async function runMarkets({ supabaseUrl, headers, config, accountId, slug}) {
       }),
       marketId: market.id, outcome,
     });
-    await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome, side: 'buy', price: bidCents, qty: orderQty(config, 8) });
+    await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome, side: 'buy', price: bidCents, qty: orderQty(config, 8),
+    basis: { evidence: baselineBody, ...(openingProbability === null ? { favours: outcome } : { yesPct: openCents }) } });
     await postComment(supabaseUrl, headers, {
       marketId: market.id, accountId,
       body: `GDELT baseline on "${topic}": ${baseline} articles in the trailing ${windowHours}h. ` +

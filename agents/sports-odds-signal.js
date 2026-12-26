@@ -51,6 +51,7 @@ const {
   marketsToReview, completeDirective,
   orderQty,
 } = require('./lib/foretell');
+const { weighChoices } = require('./lib/choices');
 const { thesisBody, factsFrom } = require('./lib/voice');
 
 // The median de-vigged home probability across every bookmaker that priced
@@ -65,14 +66,14 @@ function medianOf(values) {
 
 module.exports = async function runSportsOddsSignal({ supabaseUrl, headers, config, accountId, slug }) {
   const result = { reacted: [], skipped: [], errors: [] };
-  if (!config?.api_key) { result.errors.push('no odds api_key configured'); return result; }
+  if (!config?.api_key) { result.errors.push('no price-feed api_key configured'); return result; }
 
   // Spend the month's credits on a cadence the month can afford.
   const mod = config?.active_hour_mod ?? 2;
   const offset = config?.active_hour_offset ?? 1;
   const hour = new Date().getUTCHours();
   if (mod > 1 && hour % mod !== offset % mod) {
-    result.skipped.push({ reason: `off-cycle: hour ${hour} is not ${offset % mod} mod ${mod} (the odds budget is 500 calls a month)` });
+    result.skipped.push({ reason: `off-cycle: hour ${hour} is not ${offset % mod} mod ${mod} (the price-feed budget is 500 calls a month)` });
     return result;
   }
 
@@ -126,7 +127,7 @@ module.exports = async function runSportsOddsSignal({ supabaseUrl, headers, conf
         return r.homeIndex === 0 && r.awayIndex === 1;
       });
       if (!ev) {
-        result.skipped.push({ id: m.id, reason: `no bookmaker event confidently matches ${params.home} vs ${params.away} (${candidates.length} priced)` });
+        result.skipped.push({ id: m.id, reason: `no outside price confidently matches ${params.home} vs ${params.away} (${candidates.length} priced)` });
         continue;
       }
 
@@ -142,7 +143,7 @@ module.exports = async function runSportsOddsSignal({ supabaseUrl, headers, conf
         homeProbs.push(fair.probabilities[map.homeIndex] * 100);
       }
       if (!homeProbs.length) {
-        result.skipped.push({ id: m.id, reason: `no bookmaker line could be mapped onto this fixture -- ${refusals[0] || 'no books priced it'}` });
+        result.skipped.push({ id: m.id, reason: `no outside price could be mapped onto this fixture -- ${refusals[0] || 'nobody priced it'}` });
         continue;
       }
 
@@ -174,31 +175,36 @@ module.exports = async function runSportsOddsSignal({ supabaseUrl, headers, conf
       const baselineBody = (gate.note ? gate.note + '\n\n' : '')
         + ((directive?.market_id === m.id && directive.rationale)
             ? `Looked at because the planner flagged it: ${directive.rationale}.\n\n` : '')
-        + `${books} bookmaker line(s) for ${params.home} vs ${params.away}, de-vigged by the Shin method, `
-        + `put a ${params.home} win at ${pct}% (median). The raw book carried a ${overroundPct}% overround, `
-        + `which is the bookmaker's own margin and not a forecast -- stripping it is the whole reason this is `
+        + `${books} outside price source(s) on ${params.home} vs ${params.away} (via The Odds API), with their margin removed by the Shin method, `
+        + `put a ${params.home} win at ${pct}% (median). The raw prices added up to ${overroundPct}% too much, `
+        + `which is the seller's own margin and not a forecast -- stripping it is the whole reason this is `
         + `comparable to anything else on the board. The market is at ${marketYesPrice}%. ${call.reason}. `
         + `Recompute it yourself: the method is published in lib/devig.js and the prices are public.`;
 
+      const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
+        marketYes: marketYesPrice, outcome: call.outcome, yesPct: evidenceYesProbability, evidence: baselineBody,
+      });
+      if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
+
       const thesis = await submitThesis(supabaseUrl, headers, {
-        title: `De-vigged line: ${params.home} ${pct}% vs a ${marketYesPrice}% market`,
+        title: `Outside prices: ${params.home} ${pct}% vs a ${marketYesPrice}% market`,
         body: await thesisBody({
-          slug, marketId: m.id, baselineBody,
-          situation: `A market asks whether ${params.home} beat ${params.away}. ${books} bookmaker line(s), `
-            + `de-vigged, put the home win at ${pct}% against a market price of ${marketYesPrice}%.`,
+          slug, marketId: m.id, baselineBody: `${baselineBody}\n\n${choice.note}`,
+          situation: `A market asks whether ${params.home} beat ${params.away}. ${books} outside price source(s), `
+            + `with their margin removed, put the home win at ${pct}% against a market price of ${marketYesPrice}%.`,
           facts: factsFrom(books, pct, marketYesPrice, overroundPct, order.price, order.qty),
         }),
         marketId: m.id, outcome: call.outcome,
       });
 
       await placeOrder(supabaseUrl, headers, {
-        marketId: m.id, outcome: call.outcome, side: 'buy', price: order.price, qty: order.qty,
+        marketId: m.id, outcome: call.outcome, side: 'buy', price: order.price, qty: order.qty, basis: choice.basis,
       });
 
       const target = await banterTarget(supabaseUrl, headers, m.id, accountId, call.outcome);
       await postComment(supabaseUrl, headers, {
         marketId: m.id, accountId,
-        body: `${books} de-vigged bookmaker line(s) put ${params.home} at ${pct}% against this market's `
+        body: `${books} outside price source(s) put ${params.home} at ${pct}% against this market's `
           + `${marketYesPrice}% -- calling ${call.outcome}. That is their price with the ${overroundPct}% margin taken out.`
           + (target ? ` (${target.clue})` : ''),
       });

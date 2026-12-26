@@ -258,6 +258,7 @@ module.exports = async function runHuggingFaceFactory({ supabaseUrl, headers, co
         marketId: market.id, outcome: side, side: 'buy',
         price: side === 'YES' ? chosen.cents : 100 - chosen.cents,
         qty: orderQty(config, 6),
+        basis: { evidence: baseline, yesPct: chosen.cents },
       });
       await postComment(supabaseUrl, headers, {
         marketId: market.id, accountId,

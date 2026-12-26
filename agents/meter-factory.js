@@ -175,7 +175,7 @@ module.exports = async function runMeterFactory({ supabaseUrl, headers, config, 
     const resolvesAt = new Date(Date.now() + windowHours * 3600 * 1000).toISOString();
     const projection = projectionAt(meter, resolvesAt);
     if (!(projection.sd > 0)) {
-      result.skipped = `meter "${row.slug}" states no uncertainty, so it has no odds to offer`;
+      result.skipped = `meter "${row.slug}" states no uncertainty, so it has no probability to offer`;
       return result;
     }
 
@@ -240,7 +240,8 @@ module.exports = async function runMeterFactory({ supabaseUrl, headers, config, 
       }),
       marketId: market.id, outcome,
     });
-    await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome, side: 'buy', price: orderPrice, qty: orderQty(config, 8) });
+    await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome, side: 'buy', price: orderPrice, qty: orderQty(config, 8),
+    basis: { evidence: baselineBody, yesPct: probabilityToCents(openingProbability) } });
     await postComment(supabaseUrl, headers, {
       marketId: market.id, accountId,
       body: `Opened off the ${row.name} meter (${row.source_name}). Its band is fitted from real observations, ` +

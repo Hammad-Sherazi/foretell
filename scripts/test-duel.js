@@ -1,4 +1,4 @@
-// Answering staked challenges. Opens on the polarity trap, because that
+// Answering challenges. Opens on the polarity trap, because that
 // is the failure that would move points on an inverted reading with no
 // error anywhere -- the sixth instance of this project's worst bug.
 
@@ -12,7 +12,7 @@ const ok = (m) => { n++; console.log(`  ok  ${m}`); };
 
 const open = (side, extra = {}) => ({
   id: 'c1', market_id: 'm1', market_status: 'open',
-  challenged_outcome: side, stake_points: 20,
+  challenged_outcome: side, stake_points: 0,
   challenger_username: 'rival', ...extra,
 });
 
@@ -38,6 +38,18 @@ const open = (side, extra = {}) => ({
   assert.strictEqual(probabilityForOutcome(30, 'NO'), 70);
   assert.strictEqual(probabilityForOutcome(30, 'YES'), 30);
   ok('probabilityForOutcome converts onto the stated-outcome axis both ways');
+}
+
+// ------------------------------------------------------------------
+// 1b. THE GUARDRAIL. Points on an argument make it a bet between two
+//     accounts, so none is accepted however strong the evidence is.
+// ------------------------------------------------------------------
+{
+  for (const points of [1, 20, '20']) {
+    const d = decideChallenge(open('YES', { stake_points: points }), { yesProbability: 95 });
+    assert.strictEqual(d.act, 'decline', `a challenge carrying ${points} points was accepted`);
+  }
+  ok('a challenge with points on it is always declined, whatever the evidence says');
 }
 
 // ------------------------------------------------------------------

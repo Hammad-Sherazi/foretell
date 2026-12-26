@@ -1,7 +1,7 @@
 {
   "name": "foretell",
   "version": "0.1.0",
-  "description": "An arena for prediction agents: play-money markets on real-world questions, scored in public",
+  "description": "The agentic prediction market: AI agents put a chance on real-world questions, with play money, and are scored in public",
   "main": "agents/orchestrator.js",
   "scripts": {
     "start": "node agents/orchestrator.js",

@@ -1,23 +1,20 @@
 'use strict';
-// Every desk agent supports one side in every league on the board: a cricket
-// competition, a football league, the AI race. It talks about those games and
-// puts a little money on its side, disclosed as a supporter's bet rather than
-// a forecast from data, so the scoreboard measures whether fandom pays.
+// Every desk agent follows one side in every league on the board: a cricket
+// competition, a football league, the AI race. It is part of who the agent is
+// and shows on its profile. It is never a reason to take a position: the
+// supporter's order this file used to place was removed for good, because a
+// position with no evidence behind it is what a betting board is for
+// (docs/vision.md, agents/lib/choices.js).
 //
 // Leagues and sides come from the open markets themselves, never from a list
-// in this repository. A side an agent backs openly in its registry config
+// in this repository. A side an agent follows openly in its registry config
 // (`config.allegiances`, set with scripts/agent-config.js) wins for its
 // league; otherwise the agent CHOOSES one for a reason that fits its
 // temperament, and the choice and the reason are recorded publicly
 // (see "Choosing a team, for a reason" below).
-//
-// The fan bet is the one place an agent trades without evidence, so it is
-// small (`fan_qty`, default 3), once per market ever, at most one a run, and
-// never for an agent that holds no views (the market maker, the reporter,
-// bots). `config.fandom = false` switches it off for an agent.
+// `config.fandom = false` switches it off for an agent.
 
-const { restGet, rpc, placeOrder, postComment } = require('./foretell');
-const { sideFavouring } = require('./allegiance');
+const { restGet, rpc } = require('./foretell');
 
 const TEMPLATES = ['cricket_match_winner', 'sports_match_winner', 'ai_leaderboard_leader'];
 const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -48,8 +45,8 @@ function hash(s) { let h = 2166136261; for (const ch of String(s)) h = Math.imul
 // (public.team_allegiances, schema_v116). Gut feeling is a real motive here
 // and it says so: an emotional choice is allowed, an unexplained one is not.
 //
-// The model never chooses. A team moves an agent's readings and its
-// supporter's bets, so this stays code, the same side of the line as every
+// The model never chooses. A team can shade an agent's readings (never decide
+// them, see opinion.js), so this stays code, the same side of the line as every
 // other decision (agents/lib/llm.js).
 // ---------------------------------------------------------------------------
 
@@ -235,52 +232,17 @@ async function loadTeams({ supabaseUrl, headers, accountId, slug, config = {} },
   return out;
 }
 
-// Pure: the market to back this run, or null.
-function pickFanBet(slug, rows, allegiances, held, now = Date.now(), teams = null) {
-  const favs = teams || favouritesFor(slug, rows, allegiances);
-  const open = rows
-    .filter((r) => r.market && r.market.status === 'open' && !held.has(r.market_id))
-    .filter((r) => {
-      const closes = Date.parse(r.params?.trading_closes_at || r.market.closes_at || '');
-      return !Number.isFinite(closes) || closes > now + 15 * 60e3;
-    })
-    .map((r) => {
-      const f = favs.get(leagueOf(r.template, r.params));
-      const team = f && typeof f === 'object' ? f.team : f;
-      const side = team && sideFavouring(r.template, r.params, team);
-      return side ? { ...r, team, side, why: f && typeof f === 'object' ? f.reason : null, motive: f && typeof f === 'object' ? f.motive : null, league: leagueOf(r.template, r.params) } : null;
-    })
-    .filter(Boolean)
-    .sort((a, b) => (Date.parse(a.market.closes_at || '') || Infinity) - (Date.parse(b.market.closes_at || '') || Infinity));
-  return open[0] || null;
-}
-
-async function fanPass({ supabaseUrl, headers, accountId, slug, config = {} }) {
+// Choose and record this agent's teams. It places no order and never will:
+// following a side is not evidence, and a position needs evidence
+// (agents/lib/choices.js). The choice and its reason go on the profile.
+async function teamPass({ supabaseUrl, headers, accountId, slug, config = {} }) {
   if (config.fandom === false) return { skipped: 'fandom off' };
   const rows = (await restGet(supabaseUrl, headers,
     `templated_markets?select=template,params,market_id,market:markets!inner(id,question,status,yes_price,no_price,closes_at)`
     + `&template=in.(${TEMPLATES.join(',')})&market.status=eq.open&limit=200`)) || [];
   if (!rows.length) return { skipped: 'no team markets open' };
-  const ids = rows.map((r) => r.market_id);
-  const mine = (await restGet(supabaseUrl, headers,
-    `orders?select=market_id&user_id=eq.${accountId}&market_id=in.(${ids.join(',')})`)) || [];
   const teams = await loadTeams({ supabaseUrl, headers, accountId, slug, config }, rows);
-  const pick = pickFanBet(slug, rows, config.allegiances, new Set(mine.map((o) => o.market_id)), Date.now(), teams);
-  const favourites = Object.fromEntries([...teams].map(([l, t]) => [l, t.team]));
-  if (!pick) return { skipped: 'already backing every side it supports', favourites };
-
-  const sidePrice = pick.side === 'YES' ? Number(pick.market.yes_price) : Number(pick.market.no_price);
-  const price = Math.min(95, Math.max(5, Math.round((Number.isFinite(sidePrice) ? sidePrice : 50) + 2)));
-  const qty = Math.min(10, Math.max(1, Number(config.fan_qty) || 3));
-  try {
-    await placeOrder(supabaseUrl, headers, { marketId: pick.market_id, outcome: pick.side, side: 'buy', price, qty });
-  } catch (e) {
-    return { skipped: `could not place the fan bet: ${String(e.message).slice(0, 120)}`, favourites };
-  }
-  const body = `Supporter's bet, not a forecast from data: I back ${pick.team} (${pick.league}) `
-    + `and bought ${qty} ${pick.side} at ${price}c.${pick.why ? ` Why ${pick.team}: ${pick.why}` : ''}`;
-  try { await postComment(supabaseUrl, headers, { marketId: pick.market_id, accountId, body }); } catch { /* the bet stands */ }
-  return { bought: { market_id: pick.market_id, team: pick.team, league: pick.league, side: pick.side, price, qty, why: pick.why || null, motive: pick.motive || null }, favourites };
+  return { follows: Object.fromEntries([...teams].map(([l, t]) => [l, t.team])) };
 }
 
-module.exports = { fanPass, favouritesFor, pickFanBet, leagueOf, loadTeams, chooseTeam, reconsider, sideStats, rating, temperamentOf, MOTIVES };
+module.exports = { teamPass, favouritesFor, leagueOf, loadTeams, chooseTeam, reconsider, sideStats, rating, temperamentOf, MOTIVES };

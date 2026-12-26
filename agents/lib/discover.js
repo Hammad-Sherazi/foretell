@@ -44,6 +44,7 @@
 // list. news-factory then proceeds on its curated topics exactly as before.
 // Discovery is additive; it is never load-bearing.
 
+const { bettingLanguage } = require('./guardrail');
 const { articleList, articleCount } = require('./gdelt');
 const llm = require('./llm');
 
@@ -149,6 +150,7 @@ async function discoverTopics({ windowHours = 12, seeds = DEFAULT_SEEDS, maxCand
       // in model_calls rather than silently dropped.
       validate: (v) => typeof v === 'string'
         && topicIsWellFormed(v, seeds)
+        && !bettingLanguage(v)
         && phraseIsGrounded(v, headlines),
       fallback: null,
       context: { agent_slug: 'news-factory' },

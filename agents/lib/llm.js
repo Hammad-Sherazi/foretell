@@ -90,6 +90,8 @@
 // One sentence has no business taking 220 tokens, so explainThesis gets
 // 80 -- which also does some of the brevity enforcement the length check
 // was doing after the fact.
+const { RULE, bettingLanguage } = require('./guardrail');
+
 const CONFIG = {
   model: 'qwen2.5:0.5b',
   temperature: 0.2,       // narrow tasks, consistency over variety
@@ -256,6 +258,10 @@ const CALL_COLUMNS = [
 function record(row) {
   if (pending.length >= MAX_PENDING) return;
   const merged = { model: currentModel(), created_at: new Date().toISOString(), ...row };
+  // model_calls.reject_reason has a fixed list and one refused row would lose
+  // the whole batch, so this reason is filed under the nearest one on it: an
+  // answer outside what it may say. raw_output keeps the evidence.
+  if (merged.reject_reason === 'betting_language') merged.reject_reason = 'not_in_options';
   const normalised = {};
   // Explicit null rather than omission: `undefined` is dropped by
   // JSON.stringify, which would put the differing key sets straight back.
@@ -520,7 +526,9 @@ async function rawCall(prompt, opts = {}) {
         },
         body: JSON.stringify({
           model,
-          messages: [{ role: 'user', content: prompt }],
+          // The guardrail goes out with every call, so no prompt can forget it.
+          // Inside the user message because some free models refuse a system one.
+          messages: [{ role: 'user', content: `${RULE}\n\n${prompt}` }],
           temperature,
           max_tokens: maxTokens,
           // A free reasoning model left to think spends every token on it and
@@ -800,6 +808,8 @@ function judgeThesisSentence(raw, facts = [], maxChars = 320) {
   // figure is the more serious finding -- it is the failure the whole
   // boundary exists to prevent, where this one is merely uninformative
   // prose. Cheapest-first still holds for the four rules above it.
+  // The one rule that outranks usefulness: see agents/lib/guardrail.js.
+  if (bettingLanguage(text)) return no('betting_language');
   if (!numbersAreGrounded(text, facts)) return no('ungrounded_number');
   if (!citesAFact(text, facts)) return no('cites_no_facts');
 
