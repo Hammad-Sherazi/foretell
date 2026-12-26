@@ -36,8 +36,13 @@ function deskLine(result = {}) {
   if (reacted.length) {
     const r = reacted[0];
     const lean = r.favours ? ` I back ${r.favours}, and say so.` : '';
-    return `I took ${r.outcome} on ${reacted.length === 1 ? 'one market' : `${reacted.length} markets`} this run: `
-      + `my reading was ${r.yes_pct}% against the market's ${r.market_pct}%.${lean}`;
+    const num = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+    const mine = num(r.yes_pct); const theirs = num(r.market_pct);
+    const took = `I took ${r.outcome} on ${reacted.length === 1 ? 'one market' : `${reacted.length} markets`} this run`;
+    // Not every agent reports both figures; say only what it did report.
+    return mine != null && theirs != null
+      ? `${took}: my reading was ${mine}% against the market's ${theirs}%.${lean}`
+      : `${took}.${lean}`;
   }
   if (created.length && created[0]?.question) {
     return `I opened ${created.length === 1 ? 'a market' : `${created.length} markets`}, including "${created[0].question}".`;

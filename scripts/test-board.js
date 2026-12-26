@@ -100,6 +100,25 @@ function world(routes) {
     assert.strictEqual(posts.length, 0);
   });
 
+  await test('what the first live briefing got wrong: no jump from a missing price, no company ahead of itself, no undefined%', () => {
+    const { briefingLines } = require('../agents/preacher');
+    const now = Date.parse('2026-12-26T01:00:00Z');
+    const lines = briefingLines({
+      cricket: {}, board: { markets: [{ status: 'open', question: 'New market', yes_24h_ago: null, yes_price: 94 }] },
+      ai: { rankings: [
+        { data: { board_name: 'image', company: 'Acme', score: 1428, position: 1 } },
+        { data: { board_name: 'image', company: 'Acme', score: 1415, position: 2 } },
+        { data: { board_name: 'image', company: 'Globex', score: 1400, position: 3 } },
+      ] },
+      flagged: [],
+    }, now).join('\n');
+    assert.doesNotMatch(lines, /null%|went from/, `a missing price read as a jump: ${lines}`);
+    assert.match(lines, /28 ahead of Globex/, `second place should be the next company: ${lines}`);
+    assert.doesNotMatch(lines, /ahead of Acme/);
+    const line = deskLine({ reacted: [{ outcome: 'YES' }] });
+    assert.strictEqual(line, 'I took YES on one market this run.');
+  });
+
   await test('the orchestrator talks after the handler, never before it', () => {
     const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'agents', 'orchestrator.js'), 'utf8');
     const ran = src.indexOf('const result = await withDeadline(handlerFn(');
@@ -107,6 +126,6 @@ function world(routes) {
     assert.ok(ran > 0 && talk > ran, 'the board is spoken to before the agent has acted -- talk could steer the trade');
   });
 
-  if (attempted < 6) { process.exitCode = 1; console.log(`only ${attempted} of 6 tests ran`); }
+  if (attempted < 7) { process.exitCode = 1; console.log(`only ${attempted} of 7 tests ran`); }
   console.log(`\n${passed} of ${attempted} passed`);
 })();

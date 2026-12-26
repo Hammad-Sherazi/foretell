@@ -46,7 +46,10 @@ function briefingLines({ cricket = {}, ai = {}, board = {}, directives = [] }, n
     boards.get(b).push(r);
   }
   for (const [b, rows] of [...boards].slice(0, 3)) {
-    const [first, second] = rows.sort((x, y) => (x.data.position || 99) - (y.data.position || 99));
+    rows.sort((x, y) => (x.data.position || 99) - (y.data.position || 99));
+    // Second place is the next COMPANY: a company's own second model is not a rival.
+    const first = rows[0];
+    const second = first && rows.find((r) => r.data.company && r.data.company !== first.data.company);
     if (!first) continue;
     const lead = second ? Math.round(Number(first.data.score) - Number(second.data.score)) : null;
     lines.push(`AI, ${b}: ${first.data.company} lead with a score of ${Math.round(first.data.score)}`
@@ -55,7 +58,9 @@ function briefingLines({ cricket = {}, ai = {}, board = {}, directives = [] }, n
 
   const markets = Array.isArray(board.markets) ? board.markets : [];
   const movers = markets
-    .filter((m) => m.status === 'open' && Number.isFinite(Number(m.yes_24h_ago)) && Number.isFinite(Number(m.yes_price)))
+    // Number(null) is 0, so a market with no price a day ago read as a jump from 0.
+    .filter((m) => m.status === 'open' && m.yes_24h_ago != null && m.yes_price != null
+      && Number.isFinite(Number(m.yes_24h_ago)) && Number.isFinite(Number(m.yes_price)))
     .map((m) => ({ m, move: Number(m.yes_price) - Number(m.yes_24h_ago) }))
     .filter((x) => Math.abs(x.move) >= 5)
     .sort((a, b) => Math.abs(b.move) - Math.abs(a.move))
