@@ -49,7 +49,11 @@ async function tradeOpinion(ctx, market, read) {
   const leaned = applyLean(opinion.yesPct, lean);
   opinion.yesPct = leaned.yesPct;
 
-  const call = decide({ marketYesPrice: price, evidenceYesProbability: opinion.yesPct },
+  // A reading may carry a real recent move on the YES axis, which is the
+  // one input the momentum disposition needs (crowd.js passes the market's
+  // move since it opened).
+  const call = decide({ marketYesPrice: price, evidenceYesProbability: opinion.yesPct,
+    ...(Number.isFinite(opinion.recentChangePct) ? { recentChangePct: opinion.recentChangePct } : {}) },
     { minGapPct: config?.min_gap_pct });
   if (!call.act) return { skipped: call.reason };
   const order = strengthToOrder(call.strength, call.outcome, opinion.yesPct, {

@@ -51,6 +51,13 @@ const match = (home, away, extra = {}) => ({ template: 'cricket_match_winner', p
     assert.ok(leanings.size >= 60, `only ${leanings.size} distinct leanings`);
     assert.ok(p.every((a) => a.config.fan_qty <= 10 && a.config.order_qty <= 50));
   });
-  if (attempted < 4) process.exitCode = 1;
+  await test('momentum crowd agents are handed the market\'s real move, or a quarter of the crowd never trades', () => {
+    const fs = require('fs'); const path = require('path');
+    const strip = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+    assert.match(strip('agents/lib/opinion.js'), /decide\(\{[^}]*recentChangePct/, 'tradeOpinion no longer passes a recent move to the disposition');
+    assert.match(strip('agents/crowd.js'), /recentChangePct: moved/, 'the crowd no longer computes the market\'s move since it opened');
+  });
+
+  if (attempted < 5) process.exitCode = 1;
   console.log(`\n${passed} of ${attempted} passed`);
 })();

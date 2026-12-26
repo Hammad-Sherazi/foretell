@@ -309,12 +309,10 @@ const DEFAULT_POOL = [
 // quota (50 requests a day, 1,000 once $10 of credit has ever been bought;
 // 20 a minute either way). They cost nothing, so they sit outside the ramp's
 // paid allowance; when the quota or a model gives out, the paid pool answers.
+const FREE_GAP_MS = Number(process.env.LLM_FREE_GAP_MS || 3200);
 const FREE_POOL = [
   'google/gemma-4-31b-it:free',
   'google/gemma-4-26b-a4b-it:free',
-  // OpenRouter's own router over whatever free model is up: the backstop
-  // when a named one is congested.
-  'openrouter/free',
 ];
 function preferredFree() {
   const env = String(process.env.LLM_FREE_MODELS || '').split(',').map((x) => x.trim()).filter(Boolean);
@@ -324,6 +322,8 @@ function preferredFree() {
 const models = {
   free: [],            // free ids confirmed in the catalogue this run
   freeLeft: 0,         // free calls this run may still make
+  freeNextAt: 0,       // earliest time the next free call may go out
+  freeCool: new Map(), // free model -> resting until (a busy provider)
   pool: [],            // ids confirmed in the catalogue this run
   prices: new Map(),   // id -> { prompt, completion } in USD per token
   current: null,
@@ -393,7 +393,11 @@ function setFreeCallBudget(n) { const v = Number(n); models.freeLeft = Number.is
 function freeModel() {
   if (provider() !== 'openrouter' || models.freeLeft <= 0 || !models.free.length) return null;
   const i = Math.max(0, models.pool.indexOf(models.current));
-  return models.free[i % models.free.length];
+  for (let k = 0; k < models.free.length; k++) {
+    const id = models.free[(i + k) % models.free.length];
+    if (!(Date.now() < (models.freeCool.get(id) || 0))) return id;
+  }
+  return null;
 }
 function dropFree(id) { models.free = models.free.filter((m) => m !== id); }
 // Returns true when there is another model left to try.
@@ -485,6 +489,9 @@ async function rawCall(prompt, opts = {}) {
       const routed = provider() === 'openrouter';
       const free = freeModel();
       if (!free && opts.allowPaid === false) throw Object.assign(new Error('no free call left and the paid allowance is spent'), { fatal: true, budget: true });
+      // Free models allow 20 calls a minute: space them three seconds apart.
+      if (free && Date.now() < models.freeNextAt) await sleep(models.freeNextAt - Date.now());
+      if (free) models.freeNextAt = Date.now() + FREE_GAP_MS;
       const model = free || currentModel();
       if (!model) throw Object.assign(new Error('no model available this run'), { fatal: true });
       const res = await fetch(routed ? 'https://openrouter.ai/api/v1/chat/completions'
@@ -566,7 +573,12 @@ async function rawCall(prompt, opts = {}) {
       if (free && (res.status === 429 || res.status === 404 || res.status === 402)) {
         // Only the account's daily free quota ends free calls for the run; a
         // 429 from a congested free provider just skips that model.
-        if (res.status === 402 || /per-day|per day|daily/i.test(why)) models.freeLeft = 0; else dropFree(free);
+        // The daily quota ends free calls for the run; nothing serving the
+        // model (404) drops it; a busy provider (429) rests that model a
+        // minute and this call tries the next free one, then the paid pool.
+        if (res.status === 402 || /per-day|per day|daily/i.test(why)) models.freeLeft = 0;
+        else if (res.status === 404) dropFree(free);
+        else models.freeCool.set(free, Date.now() + 60e3);
         console.warn(`  llm: ${err.message} -- free model unavailable, asking the paid pool`); attempt--; continue;
       }
       if (routed && res.status === 404 && dropModel(model)) { console.warn(`  llm: ${err.message} -- dropped for this run`); attempt--; continue; }

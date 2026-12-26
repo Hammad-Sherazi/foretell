@@ -81,8 +81,12 @@ module.exports = async function runCrowd(ctx) {
         const r = crowdRead(t.template, t.params, trust);
         if (r.skip) return r;
         const parts = [r.model != null && `the opening model's ${r.model.toFixed(1)}%`, r.form != null && `form that says ${r.form.toFixed(1)}%`].filter(Boolean);
+        // The market's real move since it opened, in points on the YES axis:
+        // what a momentum crowd agent rides.
+        const moved = r.model != null && Number.isFinite(Number(m.yes_price)) ? Number(m.yes_price) - r.model : null;
         return {
           yesPct: r.yesPct,
+          ...(moved != null ? { recentChangePct: moved } : {}),
           title: `Crowd read: ${m.question}`.slice(0, 140),
           evidence: `I weigh ${parts.join(' against ')}${parts.length > 1 ? `, trusting the model ${Math.round(r.w * 100)}%` : ''}.`,
           situation: `You are one voice in a crowd of traders. You weighed ${parts.join(' and ')}.`,
