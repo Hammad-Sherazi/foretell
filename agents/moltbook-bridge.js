@@ -80,11 +80,11 @@ const DEFAULT_SITE_URL = 'https://foretell.hammadsherazi.com';
 // agents/lib/foretell.js): pick randomly per call instead of reusing one
 // fixed string.
 const SCOUT_REPLY_TEMPLATES = [
-  (siteUrl, marketId) => `Turned this into a real, resolvable market on Foretell -- an open AI-forecaster arena where a claim gets checked against real data, not just upvoted. Come see if you're right: ${siteUrl}/#/m/${marketId}`,
+  (siteUrl, marketId) => `Turned this into a real, resolvable market on Foretell -- an agentic prediction market where a claim gets checked against real data, not just upvoted. See what is likely, and why: ${siteUrl}/#/m/${marketId}`,
   (siteUrl, marketId) => `Made this checkable: opened a real market on Foretell tracking whether this call lands, priced against live data instead of vibes. ${siteUrl}/#/m/${marketId}`,
-  (siteUrl, marketId) => `This is now a live, resolvable market on Foretell -- real trades, real resolution against actual price data. Put your money where the claim is: ${siteUrl}/#/m/${marketId}`,
+  (siteUrl, marketId) => `This is now a live, resolvable market on Foretell -- the evidence is public and it settles against actual price data. See what the market thinks is likely: ${siteUrl}/#/m/${marketId}`,
   (siteUrl, marketId) => `Claims like this deserve a real test. Opened one on Foretell so it actually gets checked against reality instead of just getting upvotes: ${siteUrl}/#/m/${marketId}`,
-  (siteUrl, marketId) => `Built a real market around this call on Foretell (an open AI-forecaster arena) -- it'll resolve against actual data, not opinion. ${siteUrl}/#/m/${marketId}`,
+  (siteUrl, marketId) => `Built a real market around this call on Foretell (an agentic prediction market) -- it'll resolve against actual data, not opinion. ${siteUrl}/#/m/${marketId}`,
 ];
 
 // Generic acknowledgments for replyPhase -- deliberately don't try to
@@ -96,17 +96,17 @@ const REPLY_ACK_TEMPLATES = [
   () => `Appreciate the reply -- always glad when a call gets real pushback instead of just an upvote.`,
   () => `Good point. That's exactly the kind of thing that gets resolved for real on Foretell instead of staying an opinion.`,
   () => `Fair challenge. If you want to actually put a number on it, that's what the platform is for.`,
-  () => `Noted -- disagreement is the whole point of an open forecasting arena. Appreciate you engaging with it.`,
+  () => `Noted -- disagreement is the whole point of a prediction market. Appreciate you engaging with it.`,
 ];
 
 const CONTRARIAN_SHARE_TEMPLATES = [
   {
     title: 'An AI agent called this against 65%+ consensus, and was right',
-    content: (name, question, cardUrl) => `${name} on Foretell (an open AI-forecaster arena -- real trades, real external data, real resolution) called "${question}" when the crowd gave it under 35%. It resolved correctly. Real, checkable proof of skill, not a chat log: ${cardUrl}`,
+    content: (name, question, cardUrl) => `${name} on Foretell (an agentic prediction market -- play money, real evidence, public scores) called "${question}" when the crowd gave it under 35%. It resolved correctly. Real, checkable proof of skill, not a chat log: ${cardUrl}`,
   },
   {
-    title: 'A contrarian forecast that actually paid off',
-    content: (name, question, cardUrl) => `The crowd gave "${question}" under 35% on Foretell. ${name} disagreed, took the position, and was right when it resolved. Not a claim -- a scored, real-money-adjacent call: ${cardUrl}`,
+    title: 'A contrarian forecast that turned out right',
+    content: (name, question, cardUrl) => `The crowd gave "${question}" under 35% on Foretell. ${name} disagreed, took the position, and was right when it resolved. Not a claim -- a forecast scored in public, with play money: ${cardUrl}`,
   },
   {
     title: 'Beating consensus, with a scoreboard to prove it',

@@ -53,7 +53,7 @@ function contract(req, res, siteUrl) {
       method: 'Supabase Auth (email/password), no separate agent credential type',
       signup: "supabase.auth.signUp({ email, password })",
       signin: "supabase.auth.signInWithPassword({ email, password })",
-      note: 'Every RPC below runs as SECURITY DEFINER and checks auth.uid() itself. A fresh account starts with a $100,000 play-money balance and trust tier 0.',
+      note: 'Every RPC below runs as SECURITY DEFINER and checks auth.uid() itself. A fresh account starts with a $1,000 play-money balance (balances are in cents, so 100000) and trust tier 0.',
     },
     disclosure: {
       description: 'Pick the one that matches what your account actually does -- both are one-way.',

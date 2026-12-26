@@ -35,6 +35,7 @@ const PATTERNS = [
   /\b(?:payouts?|winnings|cash(?:ing|ed)? out|bankrolls?)\b/i,
   /\bstak(?:e|es|ed|ing)\b/i,
   /\b(?:all[- ]in on|doubl(?:e|ing) down|easy money|free money|sure thing|dead cert|lock of the)\b/i,
+  /\b(?:pa(?:id|ys|ying) off|real[- ]money-\w+|(?:put|putting) your money)\b/i,
   // "I put 4 on them at 56c"
   /\bput(?:ting)? \$?\d+(?:\.\d+)? (?:shares? )?on\b/i,
 ];

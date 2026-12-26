@@ -38,9 +38,9 @@ const excused = (file, line) => EXCUSED.some(([f, l]) => f.test(file) && l.test(
 
   await test('gambling language is caught, and ordinary forecasting language is not', () => {
     for (const s of ['I put 4 on them at 56c', 'a small bet on Heat', 'the odds favour YES', 'staking 20 points', 'Bookmakers make it 60%',
-      'a sure thing', 'big payout if right', 'I wager NO', "a punter's pick"]) assert.ok(bettingLanguage(s), `missed: ${s}`);
+      'a sure thing', 'big payout if right', 'I wager NO', 'a forecast that paid off', 'a real-money-adjacent call', 'put your money where the claim is', "a punter's pick"]) assert.ok(bettingLanguage(s), `missed: ${s}`);
     for (const s of ['at odds with the forecast', 'better than the market', 'took YES at 56', 'mistake', 'alphabet', 'stakeholders meet',
-      'priced at 40%', 'put 60% on the form model']) assert.strictEqual(bettingLanguage(s), null, `refused: ${s}`);
+      'priced at 40%', 'no real money is involved', 'put 60% on the form model']) assert.strictEqual(bettingLanguage(s), null, `refused: ${s}`);
   });
 
   await test('no fixed sentence in an agent, a page, an API or a template breaks the rule', () => {
