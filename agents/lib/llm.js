@@ -301,7 +301,7 @@ const DEFAULT_POOL = [
   'meta-llama/llama-3.3-70b-instruct',
   'mistralai/mistral-small-3.2-24b-instruct',
   'google/gemini-2.5-flash-lite',
-  'qwen/qwen3-30b-a3b-instruct-2507',
+  'openai/gpt-oss-120b',
   'deepseek/deepseek-chat-v3.1',
 ];
 
@@ -353,6 +353,13 @@ function modelFor(slug, override = null) {
 }
 
 function useModel(id) { models.current = id || null; }
+// Returns true when there is another model left to try.
+function dropModel(id) {
+  const before = models.pool.length;
+  models.pool = models.pool.filter((m) => m !== id);
+  if (models.current === id) models.current = models.pool[0] || null;
+  return models.pool.length < before && models.pool.length > 0;
+}
 function currentModel() {
   return provider() === 'openrouter' ? (models.current || models.pool[0] || null) : CONFIG.model;
 }
@@ -494,6 +501,12 @@ async function rawCall(prompt, opts = {}) {
       let why = '';
       try { const j = await res.json(); why = String(j?.error?.message || j?.message || '').slice(0, 160); } catch { /* no body */ }
       const err = new Error(`${routed ? 'openrouter' : 'ollama'} ${res.status}${why ? `: ${why}` : ''} (${model})`);
+      // A model in the catalogue that nothing will actually serve (OpenRouter
+      // answers 404 "No endpoints found" when routing filters out every
+      // provider). Drop it for the rest of the run and ask the next model in
+      // the pool, inside this same call, so one dead id does not spend every
+      // agent's allowance on refusals.
+      if (routed && res.status === 404 && dropModel(model)) { console.warn(`  llm: ${err.message} -- dropped for this run`); attempt--; continue; }
       if (!RETRYABLE_STATUS.has(res.status)) throw Object.assign(err, { fatal: true });
       throw err;
     } catch (e) {

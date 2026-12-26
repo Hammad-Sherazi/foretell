@@ -182,6 +182,27 @@ const catalogue = [
     delete process.env.OPENROUTER_API_KEY;
   });
 
-  if (attempted < 12) { process.exitCode = 1; console.log(`only ${attempted} of 12 tests ran`); }
+  await test('a model nothing will serve is dropped and the next one answers the same call', async () => {
+    process.env.OPENROUTER_API_KEY = 'k';
+    const llm = fresh();
+    llm.configureModels(catalogue, ['a/one', 'b/two']);
+    llm.useModel('a/one');
+    const real = global.fetch; const warn = console.warn; console.warn = () => {};
+    const asked = [];
+    global.fetch = async (url, o) => {
+      const m = JSON.parse(o.body).model; asked.push(m);
+      if (m === 'a/one') return { ok: false, status: 404, json: async () => ({ error: { message: 'No endpoints found' } }) };
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Spot sits at 5 now.' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }) };
+    };
+    let out;
+    try { out = await llm.explainThesis({ prompt: 'p', facts: ['5'], fallback: null }); }
+    finally { global.fetch = real; console.warn = warn; }
+    assert.deepStrictEqual(asked, ['a/one', 'b/two'], `asked ${asked}`);
+    assert.ok(out && /5/.test(out), `no answer from the second model: ${out}`);
+    assert.strictEqual(llm.currentModel(), 'b/two');
+    delete process.env.OPENROUTER_API_KEY;
+  });
+
+  if (attempted < 13) { process.exitCode = 1; console.log(`only ${attempted} of 13 tests ran`); }
   console.log(`\n${passed} of ${attempted} passed`);
 })();
