@@ -301,7 +301,7 @@ const DEFAULT_POOL = [
   'meta-llama/llama-3.3-70b-instruct',
   'mistralai/mistral-small-3.2-24b-instruct',
   'google/gemini-2.5-flash-lite',
-  'openai/gpt-oss-120b',
+  'openai/gpt-4o-mini',
   'deepseek/deepseek-chat-v3.1',
 ];
 
@@ -343,10 +343,25 @@ function configureModels(catalogue, preferred = preferredPool()) {
 // Stable per agent: the same slug gets the same model every run, unless its
 // registry row names one. A named model missing from the catalogue falls back
 // to the pool rather than failing every call.
+// assignModels() deals the pool out in turn over the run's agents in slug
+// order, so agents that sort together (cricket-rival, cricket-signal) never
+// share a model and every model gets a fair share. A hash bunched them: four
+// of seven agents once landed on one model.
+function assignModels(slugs) {
+  models.assigned = new Map();
+  if (!models.pool.length) return models.assigned;
+  [...new Set(slugs.filter(Boolean))].sort().forEach((slug, i) => {
+    models.assigned.set(slug, models.pool[i % models.pool.length]);
+  });
+  return models.assigned;
+}
+
 function modelFor(slug, override = null) {
   if (provider() !== 'openrouter') return CONFIG.model;
   if (override && (!models.prices.size || models.prices.has(override))) return override;
   if (!models.pool.length) return null;
+  const dealt = models.assigned && models.assigned.get(slug);
+  if (dealt && models.pool.includes(dealt)) return dealt;
   let h = 0;
   for (const ch of String(slug || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return models.pool[h % models.pool.length];
@@ -469,6 +484,11 @@ async function rawCall(prompt, opts = {}) {
       if (res.ok) {
         const data = await res.json();
         const text = data?.choices?.[0]?.message?.content;
+        // An empty reply (a reasoning model that spent every token thinking)
+        // is treated like an unroutable model: drop it, ask the next one.
+        if ((typeof text !== 'string' || !text.trim()) && routed && dropModel(model)) {
+          console.warn(`  llm: ${model} returned no content -- dropped for this run`); attempt--; continue;
+        }
         if (typeof text !== 'string') throw new Error('model returned no content');
         // Ollama's OpenAI-compatible endpoint returns a usage block. This
         // used to read the content and drop the rest, which is why
@@ -945,7 +965,7 @@ module.exports = {
   available, ask, askDetailed, report, drain,
   explainThesis, classify, extractField, selectFrom,
   beginAgent, spendCeiling,
-  provider, configureModels, modelFor, useModel, currentModel, costOf, budgetForRun, setRunBudgetUsd,
+  provider, configureModels, assignModels, modelFor, useModel, currentModel, costOf, budgetForRun, setRunBudgetUsd,
   rampCallsForRun, setRunCallBudget,
   DEFAULT_POOL,
   extractJson, numbersIn, numbersAreGrounded, citesAFact, judgeThesisSentence,

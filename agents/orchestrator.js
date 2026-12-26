@@ -246,6 +246,7 @@ async function main() {
   }
 
   await prepareModels(SUPABASE_URL, serviceHeaders);
+  llm.assignModels(agents.filter((a) => !a.config?.model).map((a) => a.slug));
 
   // ONLY_HANDLER runs a single handler and skips every other enabled agent.
   //

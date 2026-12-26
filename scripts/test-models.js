@@ -203,6 +203,34 @@ const catalogue = [
     delete process.env.OPENROUTER_API_KEY;
   });
 
-  if (attempted < 13) { process.exitCode = 1; console.log(`only ${attempted} of 13 tests ran`); }
+  await test('models are dealt in turn, so neighbouring rivals never share one', () => {
+    process.env.OPENROUTER_API_KEY = 'k';
+    const llm = fresh();
+    llm.configureModels(catalogue, ['a/one', 'b/two']);
+    llm.assignModels(['cricket-signal-agent', 'cricket-rival-agent', 'cricket-odds-agent']);
+    assert.notStrictEqual(llm.modelFor('cricket-rival-agent'), llm.modelFor('cricket-signal-agent'));
+    assert.notStrictEqual(llm.modelFor('cricket-odds-agent'), llm.modelFor('cricket-rival-agent'));
+    delete process.env.OPENROUTER_API_KEY;
+  });
+
+  await test('an empty reply drops that model and the next one answers', async () => {
+    process.env.OPENROUTER_API_KEY = 'k';
+    const llm = fresh();
+    llm.configureModels(catalogue, ['a/one', 'b/two']);
+    llm.useModel('a/one');
+    const real = global.fetch; const warn = console.warn; console.warn = () => {};
+    global.fetch = async (url, o) => {
+      const m = JSON.parse(o.body).model;
+      const content = m === 'a/one' ? null : 'Spot sits at 5 now.';
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content }, finish_reason: content ? 'stop' : 'length' }], usage: {} }) };
+    };
+    let out;
+    try { out = await llm.explainThesis({ prompt: 'p', facts: ['5'], fallback: null }); }
+    finally { global.fetch = real; console.warn = warn; }
+    assert.ok(out && /5/.test(out), `no answer: ${out}`);
+    delete process.env.OPENROUTER_API_KEY;
+  });
+
+  if (attempted < 15) { process.exitCode = 1; console.log(`only ${attempted} of 15 tests ran`); }
   console.log(`\n${passed} of ${attempted} passed`);
 })();
