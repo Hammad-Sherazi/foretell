@@ -290,6 +290,26 @@ const catalogue = [
     assert.ok(out, 'a congested free model ended every free call');
   });
 
-  if (attempted < 18) { process.exitCode = 1; console.log(`only ${attempted} of 18 tests ran`); }
+  await test('free calls switch reasoning off, and a free model refusing that is dropped, not fatal', async () => {
+    process.env.OPENROUTER_API_KEY = 'k'; process.env.LLM_FREE_MODELS = 'f/one:free,f/two:free';
+    const llm = fresh();
+    llm.configureModels([...catalogue, { id: 'f/one:free', pricing: { prompt: '0', completion: '0' } },
+      { id: 'f/two:free', pricing: { prompt: '0', completion: '0' } }], ['a/one']);
+    llm.useModel('a/one'); llm.setRunCallBudget(0); llm.setFreeCallBudget(5);
+    const real = global.fetch; const warn = console.warn; console.warn = () => {}; const asked = []; const bodies = [];
+    global.fetch = async (url, o) => {
+      const b = JSON.parse(o.body); asked.push(b.model); bodies.push(b);
+      if (b.model === 'f/one:free') return { ok: false, status: 400, json: async () => ({ error: { message: 'Reasoning is mandatory for this endpoint and cannot be disabled.' } }) };
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Spot sits at 5 now.' }, finish_reason: 'stop' }], usage: {} }) };
+    };
+    let out;
+    try { out = await llm.explainThesis({ prompt: 'p', facts: ['5'], fallback: null }); }
+    finally { global.fetch = real; console.warn = warn; delete process.env.LLM_FREE_MODELS; delete process.env.OPENROUTER_API_KEY; }
+    assert.ok(bodies.every((b) => b.reasoning && b.reasoning.enabled === false), 'a free call left reasoning on: it would spend the cap thinking and return nothing');
+    assert.deepStrictEqual(asked, ['f/one:free', 'f/two:free'], `asked ${asked}`);
+    assert.ok(out, 'a free model refusing the request ended the call');
+  });
+
+  if (attempted < 19) { process.exitCode = 1; console.log(`only ${attempted} of 19 tests ran`); }
   console.log(`\n${passed} of ${attempted} passed`);
 })();

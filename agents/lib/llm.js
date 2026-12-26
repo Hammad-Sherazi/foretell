@@ -310,7 +310,13 @@ const DEFAULT_POOL = [
 // 20 a minute either way). They cost nothing, so they sit outside the ramp's
 // paid allowance; when the quota or a model gives out, the paid pool answers.
 const FREE_GAP_MS = Number(process.env.LLM_FREE_GAP_MS || 3200);
+// Measured 2026-12-26: the three Nvidia models answer in under a second with
+// reasoning switched off (with it on they spend the whole cap thinking and
+// return nothing); both Gemma models were congested (429) on every probe.
 const FREE_POOL = [
+  'nvidia/nemotron-3.5-lightning:free',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+  'nvidia/nemotron-3.5-super-vl:free',
   'google/gemma-4-31b-it:free',
   'google/gemma-4-26b-a4b-it:free',
 ];
@@ -510,6 +516,9 @@ async function rawCall(prompt, opts = {}) {
           messages: [{ role: 'user', content: prompt }],
           temperature,
           max_tokens: maxTokens,
+          // A free reasoning model left to think spends every token on it and
+          // returns nothing; one sentence needs no reasoning.
+          ...(free ? { reasoning: { enabled: false } } : {}),
           ...(Array.isArray(stop) && stop.length ? { stop } : {}),
           // OpenRouter's usage accounting: the call's real cost in the reply.
           ...(routed ? { usage: { include: true } } : {}),
@@ -581,6 +590,9 @@ async function rawCall(prompt, opts = {}) {
         else models.freeCool.set(free, Date.now() + 60e3);
         console.warn(`  llm: ${err.message} -- free model unavailable, asking the paid pool`); attempt--; continue;
       }
+      // A free model that refuses the request itself (reasoning it will not
+      // switch off, a required tools array) is dropped, never fatal.
+      if (free && res.status === 400) { dropFree(free); console.warn(`  llm: ${err.message} -- free model dropped for this run`); attempt--; continue; }
       if (routed && res.status === 404 && dropModel(model)) { console.warn(`  llm: ${err.message} -- dropped for this run`); attempt--; continue; }
       if (!RETRYABLE_STATUS.has(res.status)) throw Object.assign(err, { fatal: true });
       throw err;
