@@ -11951,6 +11951,15 @@ run gets its share of what is left. Free calls cost nothing and do not count
 against the ramp's paid allowance; a 429, 402, 404 or empty reply hands the
 same call to the paid pool. The log names whichever model actually answered.
 
+**Which free models work (measured 2026-12-26, `Snapshot` workflow probes every
+free model).** Every Gemma and GLM free model returned 429 on every probe. The
+Nvidia Nemotron models answer in under a second, but only with
+`reasoning: { enabled: false }`; left to reason they spend the whole cap and
+return nothing. So free calls switch reasoning off, Nemotron leads `FREE_POOL`,
+and a free model that refuses the request (400) is dropped for the run. The
+first crowd run after the change kept 9 of 11 sentences. Re-run the snapshot
+when free calls start failing; the free list changes often.
+
 ## Fans and the crowd (agents/lib/fandom.js, agents/crowd.js, schema_v115)
 
 **Every desk agent is a fan.** `fandom.js` gives each agent one side in every
