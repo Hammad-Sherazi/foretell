@@ -60,6 +60,23 @@ async function main() {
     } catch (e) { line = `ERR   ${e.message}`; }
     console.log(`  ${m.id}  ${Date.now() - t0}ms  ${line}`);
     await new Promise((res) => setTimeout(res, 3500));
+    if (line.startsWith('EMPTY')) {
+      // A reasoning model spends the cap thinking. Ask again with reasoning off.
+      const t1 = Date.now(); let again;
+      try {
+        const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST', signal: AbortSignal.timeout(45000),
+          headers: { authorization: `Bearer ${orKey}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ model: m.id, max_tokens: 400, temperature: 0.4, reasoning: { enabled: false }, messages: [{ role: 'user', content: prompt }] }),
+        });
+        const j = await r.json().catch(() => ({}));
+        const text = String(j?.choices?.[0]?.message?.content || '').trim().replace(/\s+/g, ' ');
+        again = r.ok ? (text ? `OK    ${text.slice(0, 140)}` : `EMPTY finish=${j?.choices?.[0]?.finish_reason}`) : `${r.status}   ${String(j?.error?.message || '').slice(0, 90)}`;
+        again += `  (tokens out ${j?.usage?.completion_tokens ?? '?'})`;
+      } catch (e) { again = `ERR   ${e.message}`; }
+      console.log(`    reasoning off: ${Date.now() - t1}ms  ${again}`);
+      await new Promise((res) => setTimeout(res, 3500));
+    }
   }
 }
 main().catch((e) => { console.error(e.message); process.exit(1); });
