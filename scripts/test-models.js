@@ -271,6 +271,25 @@ const catalogue = [
     assert.deepStrictEqual(asked, ['f/free:free', 'a/one']);
   });
 
-  if (attempted < 17) { process.exitCode = 1; console.log(`only ${attempted} of 17 tests ran`); }
+  await test('a congested free model is skipped, not taken for the end of the daily quota', async () => {
+    process.env.OPENROUTER_API_KEY = 'k'; process.env.LLM_FREE_MODELS = 'f/one:free,f/two:free';
+    const llm = fresh();
+    llm.configureModels([...catalogue, { id: 'f/one:free', pricing: { prompt: '0', completion: '0' } },
+      { id: 'f/two:free', pricing: { prompt: '0', completion: '0' } }], ['a/one']);
+    llm.useModel('a/one'); llm.setRunCallBudget(0); llm.setFreeCallBudget(5);
+    const real = global.fetch; const warn = console.warn; console.warn = () => {}; const asked = [];
+    global.fetch = async (url, o) => {
+      const m = JSON.parse(o.body).model; asked.push(m);
+      if (m === 'f/one:free') return { ok: false, status: 429, json: async () => ({ error: { message: 'Provider returned error' } }) };
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Spot sits at 5 now.' }, finish_reason: 'stop' }], usage: {} }) };
+    };
+    let out;
+    try { out = await llm.explainThesis({ prompt: 'p', facts: ['5'], fallback: null }); }
+    finally { global.fetch = real; console.warn = warn; delete process.env.LLM_FREE_MODELS; delete process.env.OPENROUTER_API_KEY; }
+    assert.deepStrictEqual(asked, ['f/one:free', 'f/two:free'], `asked ${asked}`);
+    assert.ok(out, 'a congested free model ended every free call');
+  });
+
+  if (attempted < 18) { process.exitCode = 1; console.log(`only ${attempted} of 18 tests ran`); }
   console.log(`\n${passed} of ${attempted} passed`);
 })();

@@ -5,11 +5,15 @@
 //
 //   export SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=...
 //   node scripts/agent-config.js <slug> [--on|--off] [--favour "Name:points" ...] [--no-favours]
+//                                [--qty N] [--markets N] [--model <openrouter id>]
 //
 //   node scripts/agent-config.js preacher-agent --on
 //   node scripts/agent-config.js cricket-signal-agent --favour "Brisbane Heat:6" --favour "Sydney Sixers:6"
 //
-// Only `enabled` and `config.allegiances` are touched; every other key in the
+//   node scripts/agent-config.js crypto-signal-agent --qty 20 --markets 10
+//
+// Only `enabled`, `config.allegiances`, `order_qty` (1-50), `max_markets`
+// (1-20) and `model` are touched; every other key in the
 // row's config is kept. Points are capped at 10 here as well as in
 // agents/lib/allegiance.js. Prints the row as it now stands, without the
 // password or any API key.
@@ -19,7 +23,7 @@ const MAX_LEAN = 10;
 function parseArgs(argv) {
   const [slug, ...rest] = argv;
   if (!slug || slug.startsWith('--')) throw new Error('first argument is the agent slug, e.g. cricket-signal-agent');
-  const out = { slug, enabled: undefined, favours: undefined };
+  const out = { slug, enabled: undefined, favours: undefined, set: {} };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '--on') out.enabled = true;
@@ -32,9 +36,17 @@ function parseArgs(argv) {
       const pts = Number(m[2]);
       if (!(pts >= 1 && pts <= MAX_LEAN)) throw new Error(`points must be 1 to ${MAX_LEAN}, got ${pts}`);
       (out.favours ||= []).push({ favours: m[1].trim(), lean_pts: pts });
+    } else if (a === '--qty' || a === '--markets') {
+      const n = Number(rest[++i]); const max = a === '--qty' ? 50 : 20;
+      if (!(Number.isInteger(n) && n >= 1 && n <= max)) throw new Error(`${a} must be a whole number from 1 to ${max}`);
+      out.set[a === '--qty' ? 'order_qty' : 'max_markets'] = n;
+    } else if (a === '--model') {
+      const id = rest[++i] || '';
+      if (!/^[\w.-]+\/[\w.:-]+$/.test(id)) throw new Error(`--model needs an OpenRouter id like vendor/model, got "${id}"`);
+      out.set.model = id;
     } else throw new Error(`unknown option ${a}`);
   }
-  if (out.enabled === undefined && out.favours === undefined) throw new Error('nothing to change: give --on, --off, --favour or --no-favours');
+  if (out.enabled === undefined && out.favours === undefined && !Object.keys(out.set).length) throw new Error('nothing to change: give --on, --off, --favour, --qty, --markets or --model');
   return out;
 }
 
@@ -55,16 +67,18 @@ async function main(argv = process.argv.slice(2), env = process.env) {
 
   const patch = {};
   if (args.enabled !== undefined) patch.enabled = args.enabled;
-  if (args.favours !== undefined) {
-    const config = { ...(row.config || {}) };
-    if (args.favours.length) config.allegiances = args.favours; else delete config.allegiances;
+  if (args.favours !== undefined || Object.keys(args.set).length) {
+    const config = { ...(row.config || {}), ...args.set };
+    if (args.favours !== undefined) { if (args.favours.length) config.allegiances = args.favours; else delete config.allegiances; }
     patch.config = config;
   }
   const [after] = await api(`${q}&select=slug,enabled,config`, {
     method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify(patch),
   });
   const backs = (after.config?.allegiances || []).map((a) => `${a.favours} (+${a.lean_pts})`).join(', ') || 'nobody';
-  return `${after.slug}: ${after.enabled ? 'on' : 'off'}, backs ${backs}`;
+  const c = after.config || {};
+  const extra = [c.order_qty && `qty ${c.order_qty}`, c.max_markets && `${c.max_markets} markets a run`, c.model && `model ${c.model}`].filter(Boolean);
+  return `${after.slug}: ${after.enabled ? 'on' : 'off'}, backs ${backs}${extra.length ? `, ${extra.join(', ')}` : ''}`;
 }
 
 if (require.main === module) {

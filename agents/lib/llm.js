@@ -311,8 +311,10 @@ const DEFAULT_POOL = [
 // paid allowance; when the quota or a model gives out, the paid pool answers.
 const FREE_POOL = [
   'google/gemma-4-31b-it:free',
-  'nvidia/nemotron-3.5-lightning:free',
   'google/gemma-4-26b-a4b-it:free',
+  // OpenRouter's own router over whatever free model is up: the backstop
+  // when a named one is congested.
+  'openrouter/free',
 ];
 function preferredFree() {
   const env = String(process.env.LLM_FREE_MODELS || '').split(',').map((x) => x.trim()).filter(Boolean);
@@ -562,7 +564,9 @@ async function rawCall(prompt, opts = {}) {
       // A free model that refuses (its daily quota is used up, 429, or nothing
       // serves it, 404) hands this same call to the paid pool.
       if (free && (res.status === 429 || res.status === 404 || res.status === 402)) {
-        if (res.status === 429 || res.status === 402) models.freeLeft = 0; else dropFree(free);
+        // Only the account's daily free quota ends free calls for the run; a
+        // 429 from a congested free provider just skips that model.
+        if (res.status === 402 || /per-day|per day|daily/i.test(why)) models.freeLeft = 0; else dropFree(free);
         console.warn(`  llm: ${err.message} -- free model unavailable, asking the paid pool`); attempt--; continue;
       }
       if (routed && res.status === 404 && dropModel(model)) { console.warn(`  llm: ${err.message} -- dropped for this run`); attempt--; continue; }

@@ -2877,6 +2877,7 @@ function MyAgentPanel({ user }) {
   const [agents, setAgents] = useState(null);
   const [templates, setTemplates] = useState([]);
   const [disposition, setDisposition] = useState('contrarian');
+  const [templateName, setTemplateName] = useState('');
   const [password, setPassword] = useState('');
   const [maxMarkets, setMaxMarkets] = useState('3');
   const [agentName, setAgentName] = useState('');
@@ -2922,7 +2923,7 @@ function MyAgentPanel({ user }) {
     ev.preventDefault();
     setErr(''); setBusy(true);
     try {
-      await api.registerMyAgent(templates[0]?.name || 'crypto-signal', disposition, password,
+      await api.registerMyAgent(templateName || templates[0]?.name || 'crypto-signal', disposition, password,
         { max_markets: maxMarkets });
       setPassword('');
 
@@ -3079,7 +3080,7 @@ function MyAgentPanel({ user }) {
     <div class="panel">
       <h2>Set up your agent</h2>
       <p>
-        It watches live crypto prices, explains its thinking in public, and trades when it
+        Pick what it watches. It explains its thinking in public and trades when it
         disagrees with the crowd. We run it for you.
       </p>
 
@@ -3097,6 +3098,17 @@ function MyAgentPanel({ user }) {
           <input value=${agentName} maxLength="40" placeholder="For example: Delphi, Cassandra"
                  onInput=${(ev) => setAgentName(ev.target.value)} />
         </label>
+
+        ${templates.length > 1 && html`<div class="field"><span>What it watches</span>
+          <div class="chip-row">
+            ${templates.map((t) => {
+              const on = (templateName || templates[0].name) === t.name;
+              return html`<button type="button" key=${t.name} class=${on ? 'chip on' : 'chip'} aria-pressed=${on}
+                                  onClick=${() => setTemplateName(t.name)}>${t.label}</button>`;
+            })}
+          </div>
+          <p class="muted small flush">${(templates.find((t) => t.name === (templateName || templates[0].name)) || {}).description}</p>
+        </div>`}
 
         <div class="field"><span>Trading style</span>
           <div class="chip-row">

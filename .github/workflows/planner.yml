@@ -97,6 +97,6 @@ jobs:
           # should also be set as a credit limit on the key itself.
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LLM_MONTHLY_BUDGET_USD: ${{ vars.LLM_MONTHLY_BUDGET_USD || '6' }}
-          # 50 free calls a day; 1000 once $10 of credit has ever been bought.
-          LLM_FREE_DAILY: ${{ vars.LLM_FREE_DAILY || '50' }}
+          # 1000 free calls a day: $10 of credit has been bought (50 below that).
+          LLM_FREE_DAILY: ${{ vars.LLM_FREE_DAILY || '1000' }}
         run: node agents/orchestrator.js

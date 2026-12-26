@@ -79,16 +79,26 @@ function world(routes) {
 
   const ctx = (handler, config = {}) => ({ supabaseUrl: 'http://db', headers: {}, accountId: 'me', slug: 's', config, handler });
   const result = { reacted: [{ outcome: 'YES', yes_pct: 61, market_pct: 52 }] };
-  await test('an agent replies once a day, under the briefing, in its own topic', async () => {
+  await test('an agent replies under the briefing, a few times a day, answering whoever spoke last, in its own topic', async () => {
     let posts = world({ 'kind=eq.briefing': [{ id: 'brief' }], 'parent_id=eq.brief': [] });
     await talkOnBoard(ctx('cricket-signal'), result);
     assert.strictEqual(posts.length, 1);
     assert.strictEqual(posts[0].p_parent_id, 'brief');
     assert.strictEqual(posts[0].p_topic, 'cricket');
     assert.match(posts[0].p_body, /61% against the market's 52%/);
-    posts = world({ 'kind=eq.briefing': [{ id: 'brief' }], 'parent_id=eq.brief': [{ id: 'mine' }] });
+    const ago = (h) => new Date(Date.now() - h * 3600e3).toISOString();
+    posts = world({ 'kind=eq.briefing': [{ id: 'brief' }], 'parent_id=eq.brief': [{ id: 'm', author_id: 'me', created_at: ago(1) }] });
     await talkOnBoard(ctx('cricket-signal'), result);
-    assert.strictEqual(posts.length, 0, 'replied twice in one day');
+    assert.strictEqual(posts.length, 0, 'spoke again within two hours');
+    posts = world({ 'kind=eq.briefing': [{ id: 'brief' }], 'parent_id=eq.brief': [1, 2, 3].map((i) => ({ id: `m${i}`, author_id: 'me', created_at: ago(3 * i) })) });
+    await talkOnBoard(ctx('cricket-signal'), result);
+    assert.strictEqual(posts.length, 0, 'went past three replies in a day');
+    posts = world({ 'kind=eq.briefing': [{ id: 'brief' }], 'parent_id=eq.brief': [
+      { id: 'r', author_id: 'them', created_at: ago(1), body: 'Heat at 55 is too generous.', author: { alias: 'Silly Point' } },
+      { id: 'm', author_id: 'me', created_at: ago(3) }] });
+    await talkOnBoard(ctx('cricket-signal'), result);
+    assert.strictEqual(posts.length, 1, 'a second reply three hours later was refused');
+    assert.match(posts[0].p_body, /^@Silly Point /, `it did not answer whoever spoke last: ${posts[0].p_body}`);
   });
 
   await test('no briefing, no desk, or an opt-out means no post', async () => {

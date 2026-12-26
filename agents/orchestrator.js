@@ -176,7 +176,7 @@ async function prepareModels(supabaseUrl, serviceHeaders) {
     { headers: { ...serviceHeaders, Prefer: 'count=exact', Range: '0-0' } });
     freeToday = Number(String(res.headers.get('content-range') || '').split('/')[1]) || 0;
   } catch { /* counted as none */ }
-  const freeDaily = Number(process.env.LLM_FREE_DAILY || 50);
+  const freeDaily = Number(process.env.LLM_FREE_DAILY || 1000);
   const freeRun = Math.max(0, Math.min(Math.ceil(freeDaily / runsPerDay), freeDaily - freeToday));
   llm.setFreeCallBudget(freeRun);
   console.log(`  free models: up to ${freeRun} calls this run (${freeToday} of ${freeDaily} used today)`);

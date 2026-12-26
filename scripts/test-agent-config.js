@@ -17,6 +17,9 @@ async function test(name, fn) {
     assert.throws(() => parseArgs(['x', '--favour', 'Heat']), /Name:points/);
     assert.throws(() => parseArgs(['x', '--favour', 'Heat:40']), /1 to 10/);
     assert.deepStrictEqual(parseArgs(['x', '--on', '--favour', 'Brisbane Heat:6']).favours, [{ favours: 'Brisbane Heat', lean_pts: 6 }]);
+    assert.throws(() => parseArgs(['x', '--qty', '80']), /1 to 50/);
+    assert.throws(() => parseArgs(['x', '--model', 'gpt']), /vendor\/model/);
+    assert.deepStrictEqual(parseArgs(['x', '--qty', '20', '--markets', '10']).set, { order_qty: 20, max_markets: 10 });
   });
   await test('it switches an agent on and sets its allegiances, keeping every other key', async () => {
     let row = { slug: 'cricket-signal-agent', enabled: false, config: { sportmonks_api_key: 'secret', disposition: 'contrarian' } };

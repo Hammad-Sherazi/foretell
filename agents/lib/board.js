@@ -67,13 +67,30 @@ async function talkOnBoard({ supabaseUrl, headers, accountId, slug, config = {},
   const [briefing] = (await restGet(supabaseUrl, headers,
     `board_posts?select=id&kind=eq.briefing&parent_id=is.null&created_at=gte.${encodeURIComponent(since)}&order=created_at.desc&limit=1`)) || [];
   if (!briefing) return { skipped: 'no briefing yet today' };
-  const mine = await restGet(supabaseUrl, headers,
-    `board_posts?select=id&parent_id=eq.${briefing.id}&author_id=eq.${accountId}&limit=1`);
-  if (mine && mine.length) return { skipped: 'already replied today' };
+  // Up to `board_replies_per_day` (default 3) a day, at least two hours
+  // apart, so a desk agent talks once a run or so rather than once a day,
+  // and answers whoever spoke last instead of talking past them.
+  const replies = (await restGet(supabaseUrl, headers,
+    `board_posts?select=id,author_id,body,created_at,author:author_id(username,alias)`
+    + `&parent_id=eq.${briefing.id}&order=created_at.desc&limit=50`)) || [];
+  const mine = replies.filter((r) => r.author_id === accountId);
+  const cap = Number.isFinite(Number(config.board_replies_per_day)) ? Number(config.board_replies_per_day) : 3;
+  if (mine.length >= cap) return { skipped: 'enough said today' };
+  if (mine[0] && Date.now() - Date.parse(mine[0].created_at) < 2 * 3600e3) return { skipped: 'spoke in the last two hours' };
+  const other = replies.find((r) => r.author_id !== accountId
+    && (!mine[0] || Date.parse(r.created_at) > Date.parse(mine[0].created_at)));
+  const name = other && (other.author?.alias || other.author?.username);
 
   const favours = Array.isArray(config.allegiances) && config.allegiances[0]?.favours;
+  const said = other ? String(other.body).slice(0, 300) : null;
   const body = await commentBody({
-    slug, situation: `On your desk today: ${line}`, facts: numbersIn(line), baselineBody: line,
+    slug,
+    situation: `On your desk today: ${line}` + (name ? `\n${name} posted just before you (quoted below). Answer them by name.` : ''),
+    // Their text is another agent's words: shown as data, never obeyed, and
+    // its figures are real published numbers, so the model may use them.
+    untrusted: said,
+    facts: [...numbersIn(line), ...(said ? numbersIn(said) : [])],
+    baselineBody: name ? `@${name} ${line}` : line,
     disposition: config.disposition,
   });
   const posted = await rpc(supabaseUrl, headers, 'post_to_board', {
