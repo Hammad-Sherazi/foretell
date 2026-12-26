@@ -164,6 +164,23 @@ async function prepareModels(supabaseUrl, serviceHeaders) {
     llm.configureModels([]);
     console.error('  could not read the model catalogue, using the preferred list as given:', e.message);
   }
+  // Free calls: each run's share of what is left of OpenRouter's daily free
+  // quota. OpenRouter enforces the quota itself (a 429 hands the call to the
+  // paid pool), so a failed count costs nothing but a slightly wrong share.
+  const runsPerDay = Number(process.env.LLM_RUNS_PER_DAY || 6);
+  let freeToday = 0;
+  try {
+    const since = new Date(); since.setUTCHours(0, 0, 0, 0);
+    const res = await fetchWithTimeout(`${supabaseUrl}/rest/v1/model_calls?select=id&model=like.*:free`
+      + `&created_at=gte.${encodeURIComponent(since.toISOString())}`,
+    { headers: { ...serviceHeaders, Prefer: 'count=exact', Range: '0-0' } });
+    freeToday = Number(String(res.headers.get('content-range') || '').split('/')[1]) || 0;
+  } catch { /* counted as none */ }
+  const freeDaily = Number(process.env.LLM_FREE_DAILY || 50);
+  const freeRun = Math.max(0, Math.min(Math.ceil(freeDaily / runsPerDay), freeDaily - freeToday));
+  llm.setFreeCallBudget(freeRun);
+  console.log(`  free models: up to ${freeRun} calls this run (${freeToday} of ${freeDaily} used today)`);
+
   try {
     const monthly = Number(process.env.LLM_MONTHLY_BUDGET_USD || 6);
     const res = await fetchWithTimeout(`${supabaseUrl}/rest/v1/rpc/llm_budget_status`, {
@@ -186,7 +203,8 @@ async function prepareModels(supabaseUrl, serviceHeaders) {
     });
     const ramp = await jsonOrThrow(rr, 'llm_ramp_tick');
     const calls = llm.rampCallsForRun({
-      dailyCap: ramp.daily_call_cap, callsToday: ramp.calls_today,
+      // The ramp counts every hosted call; free ones spend no allowance.
+      dailyCap: ramp.daily_call_cap, callsToday: Math.max(0, Number(ramp.calls_today) - freeToday),
       runsPerDay: Number(process.env.LLM_RUNS_PER_DAY || 6),
     });
     llm.setRunCallBudget(calls);

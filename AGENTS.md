@@ -11943,3 +11943,10 @@ handler, so talk cannot steer a trade. Page: `#/board`.
 
 **No SQL needed for operations.** `scripts/agent-config.js <slug> --on|--off
 --favour "Name:points"` changes a registry row from the terminal.
+
+**Free models first.** Each call tries a free OpenRouter model (`FREE_POOL`, or
+`LLM_FREE_MODELS`) before the paid pool. OpenRouter allows 50 free requests a
+day (1,000 once $10 of credit has ever been bought; `LLM_FREE_DAILY`), and each
+run gets its share of what is left. Free calls cost nothing and do not count
+against the ramp's paid allowance; a 429, 402, 404 or empty reply hands the
+same call to the paid pool. The log names whichever model actually answered.

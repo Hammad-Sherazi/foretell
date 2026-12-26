@@ -214,7 +214,7 @@ function spendCeiling() {
 // What actually happened, for the spec's section 9 trial plan: pass/fail
 // per task, reviewable at the end of a week without turning on debug
 // logging first.
-const stats = { calls: 0, ok: 0, unreachable: 0, invalid: 0, timedOut: 0, budgetSkipped: 0 };
+const stats = { calls: 0, paidCalls: 0, ok: 0, unreachable: 0, invalid: 0, timedOut: 0, budgetSkipped: 0 };
 
 // The durable half of the same record (schema_v49). Counters answer "how
 // is it doing"; these rows answer "on what, and why did that one fail",
@@ -305,7 +305,23 @@ const DEFAULT_POOL = [
   'deepseek/deepseek-chat-v3.1',
 ];
 
+// Free models answer first, each run's share of OpenRouter's daily free
+// quota (50 requests a day, 1,000 once $10 of credit has ever been bought;
+// 20 a minute either way). They cost nothing, so they sit outside the ramp's
+// paid allowance; when the quota or a model gives out, the paid pool answers.
+const FREE_POOL = [
+  'google/gemma-4-31b-it:free',
+  'nvidia/nemotron-3.5-lightning:free',
+  'google/gemma-4-26b-a4b-it:free',
+];
+function preferredFree() {
+  const env = String(process.env.LLM_FREE_MODELS || '').split(',').map((x) => x.trim()).filter(Boolean);
+  return env.length ? env : FREE_POOL;
+}
+
 const models = {
+  free: [],            // free ids confirmed in the catalogue this run
+  freeLeft: 0,         // free calls this run may still make
   pool: [],            // ids confirmed in the catalogue this run
   prices: new Map(),   // id -> { prompt, completion } in USD per token
   current: null,
@@ -335,6 +351,7 @@ function configureModels(catalogue, preferred = preferredPool()) {
     models.pool = [...preferred];
     return { pool: models.pool, dropped: [], priced: false };
   }
+  models.free = preferredFree().filter((id) => models.prices.has(id));
   models.pool = preferred.filter((id) => models.prices.has(id));
   const dropped = preferred.filter((id) => !models.prices.has(id));
   return { pool: models.pool, dropped, priced: true };
@@ -368,6 +385,15 @@ function modelFor(slug, override = null) {
 }
 
 function useModel(id) { models.current = id || null; }
+function setFreeCallBudget(n) { const v = Number(n); models.freeLeft = Number.isFinite(v) && v > 0 ? Math.floor(v) : 0; }
+// The free model for this agent: paired with its paid model, so rivals on
+// different paid models also land on different free ones.
+function freeModel() {
+  if (provider() !== 'openrouter' || models.freeLeft <= 0 || !models.free.length) return null;
+  const i = Math.max(0, models.pool.indexOf(models.current));
+  return models.free[i % models.free.length];
+}
+function dropFree(id) { models.free = models.free.filter((m) => m !== id); }
 // Returns true when there is another model left to try.
 function dropModel(id) {
   const before = models.pool.length;
@@ -455,7 +481,9 @@ async function rawCall(prompt, opts = {}) {
     const started = Date.now();
     try {
       const routed = provider() === 'openrouter';
-      const model = currentModel();
+      const free = freeModel();
+      if (!free && opts.allowPaid === false) throw Object.assign(new Error('no free call left and the paid allowance is spent'), { fatal: true, budget: true });
+      const model = free || currentModel();
       if (!model) throw Object.assign(new Error('no model available this run'), { fatal: true });
       const res = await fetch(routed ? 'https://openrouter.ai/api/v1/chat/completions'
         : `${process.env.OLLAMA_URL}/v1/chat/completions`, {
@@ -486,6 +514,9 @@ async function rawCall(prompt, opts = {}) {
         const text = data?.choices?.[0]?.message?.content;
         // An empty reply (a reasoning model that spent every token thinking)
         // is treated like an unroutable model: drop it, ask the next one.
+        if ((typeof text !== 'string' || !text.trim()) && free) {
+          dropFree(free); console.warn(`  llm: ${free} returned no content -- dropped for this run`); attempt--; continue;
+        }
         if ((typeof text !== 'string' || !text.trim()) && routed && dropModel(model)) {
           console.warn(`  llm: ${model} returned no content -- dropped for this run`); attempt--; continue;
         }
@@ -497,10 +528,12 @@ async function rawCall(prompt, opts = {}) {
         // fine-tuning set is actually denominated in. Defensive reads:
         // a missing usage block records null rather than a fabricated 0.
         const usage = data?.usage || {};
+        if (free) models.freeLeft--; else stats.paidCalls++;
         const costUsd = costOf(model, usage);
         if (costUsd === null) money.unpriced++; else money.spentUsd += costUsd;
         return {
           text,
+          model,
           costUsd,
           promptTokens: Number.isFinite(usage.prompt_tokens) ? usage.prompt_tokens : null,
           completionTokens: Number.isFinite(usage.completion_tokens) ? usage.completion_tokens : null,
@@ -526,6 +559,12 @@ async function rawCall(prompt, opts = {}) {
       // provider). Drop it for the rest of the run and ask the next model in
       // the pool, inside this same call, so one dead id does not spend every
       // agent's allowance on refusals.
+      // A free model that refuses (its daily quota is used up, 429, or nothing
+      // serves it, 404) hands this same call to the paid pool.
+      if (free && (res.status === 429 || res.status === 404 || res.status === 402)) {
+        if (res.status === 429 || res.status === 402) models.freeLeft = 0; else dropFree(free);
+        console.warn(`  llm: ${err.message} -- free model unavailable, asking the paid pool`); attempt--; continue;
+      }
       if (routed && res.status === 404 && dropModel(model)) { console.warn(`  llm: ${err.message} -- dropped for this run`); attempt--; continue; }
       if (!RETRYABLE_STATUS.has(res.status)) throw Object.assign(err, { fatal: true });
       throw err;
@@ -556,20 +595,21 @@ async function askDetailed(prompt, opts = {}) {
     // agent's share of it once the reserve owed to later agents is set aside.
     if (spentMs > CONFIG.runBudgetMs || spentMs > spendCeiling()
         || money.spentUsd >= money.runCapUsd || money.spentUsd >= moneyCeiling()
-        || stats.calls >= money.callCap) {
+        || (stats.paidCalls >= money.callCap && !freeModel())) {
       stats.budgetSkipped++;
       return { text: null, reason: 'budget_exhausted', ms: 0, promptTokens: null, completionTokens: null, finishReason: null };
     }
     stats.calls++;
     const started = Date.now();
     try {
-      const r = await rawCall(prompt, opts);
+      const r = await rawCall(prompt, { ...opts, allowPaid: stats.paidCalls < money.callCap });
       return {
-        text: r.text, reason: null, ms: Date.now() - started,
+        text: r.text, model: r.model, reason: null, ms: Date.now() - started,
         promptTokens: r.promptTokens, completionTokens: r.completionTokens,
         finishReason: r.finishReason, costUsd: r.costUsd,
       };
     } catch (e) {
+      if (e.budget) { stats.budgetSkipped++; return { text: null, reason: 'budget_exhausted', ms: 0, promptTokens: null, completionTokens: null, finishReason: null }; }
       const timedOut = /timed out/.test(e.message);
       if (timedOut) stats.timedOut++; else stats.unreachable++;
       console.warn(`  llm: ${e.message} -- falling back`);
@@ -799,13 +839,13 @@ async function explainThesis({ prompt, facts = [], fallback, maxChars = EXPLAIN_
   const full = `${prompt}${quoteUntrusted(untrusted)}`
     + `\n\nReply with ONE sentence of plain prose. Use only these figures, exactly as given: `
     + `${facts.join(', ')}. Do not add any other number. Do not add a link. No preamble.`;
-  const { text: raw, reason, ms, promptTokens, completionTokens, finishReason, costUsd } =
+  const { text: raw, reason, ms, promptTokens, completionTokens, finishReason, costUsd, model: usedModel } =
     await askDetailed(full, { maxTokens: TASK_TOKENS.explain_thesis });
 
   const log = (accepted, reject_reason) => record({
     task: 'explain_thesis', prompt: full, raw_output: raw,
     accepted, reject_reason, duration_ms: ms,
-    prompt_tokens: promptTokens, completion_tokens: completionTokens, cost_usd: costUsd, ...context,
+    prompt_tokens: promptTokens, completion_tokens: completionTokens, cost_usd: costUsd, ...(usedModel ? { model: usedModel } : {}), ...context,
   });
 
   if (raw === null) { log(false, reason); return fallback; }
@@ -838,12 +878,12 @@ async function explainThesis({ prompt, facts = [], fallback, maxChars = EXPLAIN_
 async function classify({ prompt, options, fallback = null, context = {} }) {
   if (!Array.isArray(options) || options.length < 2) throw new Error('classify needs at least two options');
   const full = `${prompt}\n\nAnswer with exactly one of these words and nothing else: ${options.join(', ')}.`;
-  const { text: raw, reason, ms, promptTokens, completionTokens, costUsd } = await askDetailed(full, { maxTokens: TASK_TOKENS.classify });
+  const { text: raw, reason, ms, promptTokens, completionTokens, costUsd, model: usedModel } = await askDetailed(full, { maxTokens: TASK_TOKENS.classify });
 
   const log = (accepted, reject_reason) => record({
     task: 'classify', prompt: full, raw_output: raw,
     accepted, reject_reason, duration_ms: ms,
-    prompt_tokens: promptTokens, completion_tokens: completionTokens, cost_usd: costUsd, ...context,
+    prompt_tokens: promptTokens, completion_tokens: completionTokens, cost_usd: costUsd, ...(usedModel ? { model: usedModel } : {}), ...context,
   });
   if (raw === null) { log(false, reason); return fallback; }
 
@@ -860,12 +900,12 @@ async function classify({ prompt, options, fallback = null, context = {} }) {
 // but the source does not contain is a fabrication, not an extraction.
 async function extractField({ prompt, source, field, validate, fallback = null, context = {} }) {
   const full = `${prompt}\n\nReply with JSON only: {"${field}": <value>} — or {"${field}": null} if the text does not say.`;
-  const { text: raw, reason, ms, promptTokens, completionTokens, costUsd } = await askDetailed(full, { maxTokens: TASK_TOKENS.extract_field });
+  const { text: raw, reason, ms, promptTokens, completionTokens, costUsd, model: usedModel } = await askDetailed(full, { maxTokens: TASK_TOKENS.extract_field });
 
   const log = (accepted, reject_reason) => record({
     task: 'extract_field', prompt: full, raw_output: raw,
     accepted, reject_reason, duration_ms: ms,
-    prompt_tokens: promptTokens, completion_tokens: completionTokens, cost_usd: costUsd, ...context,
+    prompt_tokens: promptTokens, completion_tokens: completionTokens, cost_usd: costUsd, ...(usedModel ? { model: usedModel } : {}), ...context,
   });
   if (raw === null) { log(false, reason); return fallback; }
 
@@ -912,13 +952,13 @@ async function selectFrom({ prompt, items, max = 3, fallback = [], context = {} 
   const full = `${prompt}\n\n${numbered}\n\n`
     + `Reply with JSON only: {"picks": [<numbers>]} — at most ${max} numbers, `
     + `chosen from 1 to ${items.length}. Use {"picks": []} if none of them qualify.`;
-  const { text: raw, reason, ms, promptTokens, completionTokens, costUsd } = await askDetailed(
+  const { text: raw, reason, ms, promptTokens, completionTokens, costUsd, model: usedModel } = await askDetailed(
     full, { maxTokens: TASK_TOKENS.select_from });
 
   const log = (accepted, reject_reason) => record({
     task: 'select_from', prompt: full, raw_output: raw,
     accepted, reject_reason, duration_ms: ms,
-    prompt_tokens: promptTokens, completion_tokens: completionTokens, cost_usd: costUsd, ...context,
+    prompt_tokens: promptTokens, completion_tokens: completionTokens, cost_usd: costUsd, ...(usedModel ? { model: usedModel } : {}), ...context,
   });
   if (raw === null) { log(false, reason); return fallback; }
 
@@ -966,7 +1006,7 @@ module.exports = {
   explainThesis, classify, extractField, selectFrom,
   beginAgent, spendCeiling,
   provider, configureModels, assignModels, modelFor, useModel, currentModel, costOf, budgetForRun, setRunBudgetUsd,
-  rampCallsForRun, setRunCallBudget,
+  rampCallsForRun, setRunCallBudget, setFreeCallBudget, FREE_POOL,
   DEFAULT_POOL,
   extractJson, numbersIn, numbersAreGrounded, citesAFact, judgeThesisSentence,
   CONFIG, TASK_TOKENS, RETRYABLE_STATUS,

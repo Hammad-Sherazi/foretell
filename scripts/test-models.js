@@ -231,6 +231,46 @@ const catalogue = [
     delete process.env.OPENROUTER_API_KEY;
   });
 
-  if (attempted < 15) { process.exitCode = 1; console.log(`only ${attempted} of 15 tests ran`); }
+  await test('free models answer first, cost nothing, and spend none of the paid allowance', async () => {
+    process.env.OPENROUTER_API_KEY = 'k'; process.env.LLM_FREE_MODELS = 'f/free:free';
+    const llm = fresh();
+    llm.configureModels([...catalogue, { id: 'f/free:free', pricing: { prompt: '0', completion: '0' } }], ['a/one']);
+    llm.useModel('a/one'); llm.setRunCallBudget(0); llm.setFreeCallBudget(1);
+    const real = global.fetch; const asked = [];
+    global.fetch = async (url, o) => {
+      asked.push(JSON.parse(o.body).model);
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Spot sits at 5 now.' }, finish_reason: 'stop' }], usage: {} }) };
+    };
+    let first; let second;
+    try {
+      first = await llm.explainThesis({ prompt: 'p', facts: ['5'], fallback: null });
+      second = await llm.explainThesis({ prompt: 'p', facts: ['5'], fallback: null });
+    } finally { global.fetch = real; delete process.env.LLM_FREE_MODELS; delete process.env.OPENROUTER_API_KEY; }
+    assert.ok(first, 'the free model was not asked although the paid allowance was zero');
+    assert.deepStrictEqual(asked, ['f/free:free'], `asked ${asked}: the paid pool answered with no paid allowance`);
+    assert.strictEqual(second, null, 'a second call ran past both allowances');
+    const row = llm.drain().find((r) => r.accepted);
+    assert.strictEqual(row && row.model, 'f/free:free', 'the log names the paid model for a free answer');
+  });
+
+  await test('a free model out of quota hands the same call to the paid pool', async () => {
+    process.env.OPENROUTER_API_KEY = 'k'; process.env.LLM_FREE_MODELS = 'f/free:free';
+    const llm = fresh();
+    llm.configureModels([...catalogue, { id: 'f/free:free', pricing: { prompt: '0', completion: '0' } }], ['a/one']);
+    llm.useModel('a/one'); llm.setRunCallBudget(1); llm.setFreeCallBudget(5);
+    const real = global.fetch; const warn = console.warn; console.warn = () => {}; const asked = [];
+    global.fetch = async (url, o) => {
+      const m = JSON.parse(o.body).model; asked.push(m);
+      if (m.endsWith(':free')) return { ok: false, status: 429, json: async () => ({ error: { message: 'free-models-per-day' } }) };
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Spot sits at 5 now.' }, finish_reason: 'stop' }], usage: {} }) };
+    };
+    let out;
+    try { out = await llm.explainThesis({ prompt: 'p', facts: ['5'], fallback: null }); }
+    finally { global.fetch = real; console.warn = warn; delete process.env.LLM_FREE_MODELS; delete process.env.OPENROUTER_API_KEY; }
+    assert.ok(out, 'no answer after the free quota ran out');
+    assert.deepStrictEqual(asked, ['f/free:free', 'a/one']);
+  });
+
+  if (attempted < 17) { process.exitCode = 1; console.log(`only ${attempted} of 17 tests ran`); }
   console.log(`\n${passed} of ${attempted} passed`);
 })();
