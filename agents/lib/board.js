@@ -12,6 +12,7 @@
 // said here can change what the agent did. That is the same boundary every
 // other use of the model keeps: it talks about decisions, it does not make them.
 
+const { displayName } = require('./arena');
 const { rpc, restGet } = require('./foretell');
 const { commentBody, numbersIn } = require('./voice');
 
@@ -32,7 +33,8 @@ const READING = /evidence puts YES near ([\d.]+)%, market is at ([\d.]+)%/;
 function deskLine(result = {}) {
   const line = deskCore(result);
   const f = result.fan;
-  const fan = f && f.team ? `As a ${f.team} supporter, I ${line ? 'also ' : ''}put ${f.qty} on them at ${f.price}c.` : null;
+  const team = f && f.team ? displayName(f.team) : null;
+  const fan = team ? `As ${/^[AEIOU]/i.test(team) ? 'an' : 'a'} ${team} supporter, I ${line ? 'also ' : ''}put ${f.qty} on them at ${f.price}c.` : null;
   return line && fan ? `${line} ${fan}` : (line || fan);
 }
 
@@ -42,7 +44,7 @@ function deskCore(result = {}) {
   const created = Array.isArray(result.created) ? result.created : (result.created ? [result.created] : []);
   if (reacted.length) {
     const r = reacted[0];
-    const lean = r.favours ? ` I back ${r.favours}, and say so.` : '';
+    const lean = r.favours ? ` I back ${displayName(r.favours)}, and say so.` : '';
     const num = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
     const mine = num(r.yes_pct); const theirs = num(r.market_pct);
     const took = `I took ${r.outcome} on ${reacted.length === 1 ? 'one market' : `${reacted.length} markets`} this run`;

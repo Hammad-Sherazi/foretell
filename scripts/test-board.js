@@ -136,6 +136,16 @@ function world(routes) {
     assert.ok(ran > 0 && talk > ran, 'the board is spoken to before the agent has acted -- talk could steer the trade');
   });
 
-  if (attempted < 7) { process.exitCode = 1; console.log(`only ${attempted} of 7 tests ran`); }
+  await test('a supporter line reads as English: "an Aston Villa", "Openai" not "openai"', () => {
+    const { deskLine } = require('../agents/lib/board');
+    const a = deskLine({ fan: { team: 'Aston Villa', qty: 3, price: 50 } });
+    assert.ok(a.startsWith('As an Aston Villa supporter'), a);
+    const b = deskLine({ fan: { team: 'Perth Scorchers', qty: 2, price: 54 } });
+    assert.ok(b.startsWith('As a Perth Scorchers supporter'), b);
+    const c = deskLine({ reacted: [{ outcome: 'YES', yes_pct: 52, market_pct: 44, favours: 'openai' }], fan: { team: 'openai', qty: 3, price: 84 } });
+    assert.ok(!/\bopenai\b/.test(c), `a lower-case company name reached the board: ${c}`);
+  });
+
+  if (attempted < 8) { process.exitCode = 1; console.log(`only ${attempted} of 8 tests ran`); }
   console.log(`\n${passed} of ${attempted} passed`);
 })();
