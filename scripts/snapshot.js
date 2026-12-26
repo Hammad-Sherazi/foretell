@@ -36,11 +36,35 @@ async function main() {
     console.log(`  pool: ${id}  ${m ? `${m.in.toFixed(3)} / ${m.out.toFixed(3)}` : 'not in catalogue'}`);
   }
 
+  // What the free models actually wrote (last 24h). Only sentences that were
+  // KEPT are printed: those are already published on the site. Rejected ones
+  // show their reason only, never the prompt or the text, because model_calls
+  // is private telemetry and this log is public.
+  const svc = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (base && svc) {
+    const since = new Date(Date.now() - 864e5).toISOString();
+    const r = await fetch(`${base}/rest/v1/model_calls?select=model,task,agent_slug,accepted,reject_reason,raw_output,created_at`
+      + `&model=like.*:free&created_at=gte.${since}&order=created_at.desc&limit=500`,
+      { headers: { apikey: svc, authorization: `Bearer ${svc}` } });
+    const rows = r.ok ? await r.json() : [];
+    console.log(`\n=== FREE-MODEL CALLS, LAST 24H (${r.status}, ${rows.length} rows) ===`);
+    const by = {};
+    for (const c of rows) {
+      const k = c.model; by[k] = by[k] || { calls: 0, kept: 0, why: {} };
+      by[k].calls++; if (c.accepted) by[k].kept++; else by[k].why[c.reject_reason || '?'] = (by[k].why[c.reject_reason || '?'] || 0) + 1;
+    }
+    for (const [m, v] of Object.entries(by)) console.log(`  ${m}: ${v.kept}/${v.calls} kept  rejected: ${JSON.stringify(v.why)}`);
+    console.log('  kept sentences (newest first):');
+    for (const c of rows.filter((x) => x.accepted).slice(0, 25)) {
+      console.log(`  - [${c.agent_slug || '?'} · ${c.task} · ${c.model.split('/')[1]}] ${String(c.raw_output || '').trim().replace(/\s+/g, ' ').slice(0, 300)}`);
+    }
+  }
+
   // Which free models answer right now. One short sentence each, spaced to
   // stay under the free limit of 20 requests a minute. Free calls cost
   // nothing; the key is used only for this and never printed.
   const orKey = process.env.OPENROUTER_API_KEY;
-  if (!orKey) { console.log('\n=== FREE PROBE skipped: OPENROUTER_API_KEY not set ==='); return; }
+  if (!orKey || process.env.SNAPSHOT_PROBE !== 'true') { console.log('\n=== FREE PROBE skipped (set SNAPSHOT_PROBE=true to run it) ==='); return; }
   const textFree = (cat?.data || []).filter((m) => Number(m.pricing?.prompt) === 0 && Number(m.pricing?.completion) === 0
     && (m.architecture?.output_modalities || ['text']).includes('text') && m.id !== 'openrouter/free');
   console.log(`\n=== FREE PROBE (${textFree.length} text models) ===`);

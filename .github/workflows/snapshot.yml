@@ -2,6 +2,11 @@ name: Snapshot
 # Read-only: prints the public board and OpenRouter's public price list.
 on:
   workflow_dispatch:
+    inputs:
+      probe:
+        description: Probe every free model
+        type: boolean
+        default: false
 jobs:
   snapshot:
     runs-on: ubuntu-latest
@@ -16,3 +21,5 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SNAPSHOT_PROBE: ${{ inputs.probe }}
