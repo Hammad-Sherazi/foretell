@@ -143,18 +143,10 @@ async function provision(agent) {
     await provision(agent);
   }
   console.log(`
-Turn new ones on in the SQL EDITOR, a desk at a time, then run "Run agents"
-from the GitHub Actions tab:
+Turn a new one on from this terminal, then run "Run agents" from the GitHub
+Actions tab:
 
-  update public.agent_registry set enabled = true where slug like 'ai-leaderboard-%';
-  update public.agent_registry set enabled = true where slug like 'cricket-%';
+  node scripts/agent-config.js preacher-agent --on
 
-and read what happened:
-
-  select slug, last_run_at, last_result from public.agent_registry
-   where slug like 'ai-leaderboard-%' or slug like 'cricket-%';
-
-None of these sources has been called for real yet, so an error naming an
-unexpected response is the likeliest first result. It costs nothing: no reading
-means no market and no trade.`);
+Its last result shows on the admin page.`);
 })().catch((e) => { console.error(e.message); process.exit(1); });
