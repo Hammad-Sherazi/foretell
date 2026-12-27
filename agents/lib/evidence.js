@@ -1,13 +1,63 @@
 'use strict';
 // What a model agent is shown about a market: only figures the market itself
-// publishes (its question, its opening model, and for a match each side's
-// record), so a model agent and the rule agents beside it read the same
-// evidence, and the scoreboard compares the deciding, not the data.
+// publishes in its params, so anyone can check them.
+//
+// The opening probability is left out on purpose. It is the price the market
+// opened at, so a model shown it hands it back as its own view. What it was
+// worked out FROM is shown instead (a price and its daily movement, a rate, a
+// count of past days), and a market that publishes nothing but its opening
+// price is skipped: there is nothing there to form a view from.
 
 const formPct = (rec) => {
   const m = String(rec || '').match(/^(\d+)\s*\/\s*(\d+)$/);
   return m && Number(m[2]) >= Number(m[1]) ? { won: Number(m[1]), played: Number(m[2]) } : null;
 };
+
+const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+const tidy = (v, dp = 1) => Number(Number(v).toFixed(dp));
+
+// Pure: what each kind of market was opened from, as a sentence and its
+// figures. Wording matches what each factory stored when it opened.
+function openedFrom(template, p) {
+  const spot = num(p.spot_at_creation); const vol = num(p.daily_volatility);
+  const bar = num(p.threshold); const looks = num(p.looks); const days = num(p.horizon_days);
+  if (spot != null && vol != null && bar != null && p.direction) {
+    const move = tidy(vol * 100);
+    return { line: `The price was ${spot} when the market opened, and it usually moves about ${move}% in a day. YES needs it ${p.direction} ${bar}.`,
+      facts: [spot, move, bar], evidence: { price_at_open: spot, daily_move_pct: move, threshold: bar, direction: p.direction } };
+  }
+  if (num(p.projected_value) != null && num(p.projected_sd) != null && bar != null && p.direction) {
+    const mid = tidy(p.projected_value, 2); const sd = tidy(p.projected_sd, 2);
+    return { line: `Its recent trend points to ${mid}, give or take ${sd}. YES needs it ${p.direction} ${bar}.`,
+      facts: [mid, sd, bar], evidence: { projected: mid, spread: sd, threshold: bar, direction: p.direction } };
+  }
+  if (num(p.consensus_c) != null && num(p.spread_c) != null && bar != null && p.direction) {
+    const mid = tidy(p.consensus_c); const sd = tidy(p.spread_c);
+    return { line: `When the market opened, weather models put the maximum at ${mid}C, give or take ${sd}C. YES needs it ${p.direction} ${bar}C.`,
+      facts: [mid, sd, bar], evidence: { forecast_c: mid, spread_c: sd, threshold: bar, direction: p.direction } };
+  }
+  if (num(p.lambda_per_window) != null && bar != null) {
+    const rate = tidy(p.lambda_per_window);
+    return { line: `The recent average is ${rate} over a period this long. YES needs at least ${bar}.`,
+      facts: [rate, bar], evidence: { average: rate, threshold: bar } };
+  }
+  if (num(p.baseline_count) != null && bar != null) {
+    const base = num(p.baseline_count);
+    return { line: `There were ${base} articles over a period this long before the market opened. YES needs at least ${bar}.`,
+      facts: [base, bar], evidence: { baseline: base, threshold: bar } };
+  }
+  if (template === 'ai_leaderboard_leader' && num(p.held) != null && looks && days) {
+    return { line: `Over the last year, whoever was first was still first ${days} days later on ${p.held} of ${looks} days checked.`,
+      facts: [days, Number(p.held), looks], evidence: { held: Number(p.held), looks, days } };
+  }
+  if (num(p.reached) != null && num(p.target_score) != null && looks && days) {
+    const now = Math.floor(Number(p.score_at_open));
+    return { line: `The best score was about ${now} when the market opened, and YES needs ${p.target_score}. Over the last year the score rose by that much within ${days} days on ${p.reached} of ${looks} days checked.`,
+      facts: [now, Number(p.target_score), days, Number(p.reached), looks],
+      evidence: { score_at_open: now, target: Number(p.target_score), reached: Number(p.reached), looks, days } };
+  }
+  return null;
+}
 
 // Pure. Returns { skip } or { evidenceLines, facts, evidence, title }.
 function marketEvidence(market) {
@@ -17,12 +67,8 @@ function marketEvidence(market) {
   const facts = [];
   const evidence = { template: t.template || null };
 
-  const open = Number(p.opening_probability);
-  if (p.opening_probability != null && open > 0 && open < 1) {
-    const pct = Math.round(open * 100);
-    lines.push(`The model this market opened on put YES at ${pct}%.`);
-    facts.push(pct); evidence.opening_pct = pct;
-  }
+  const from = openedFrom(t.template, p);
+  if (from) { lines.push(from.line); facts.push(...from.facts); Object.assign(evidence, from.evidence); }
   const h = formPct(p.home_record); const a = formPct(p.away_record);
   if (p.home && p.away && h && a) {
     lines.push(`${p.home} have won ${h.won} of their last ${h.played} completed matches in this competition; ${p.away} have won ${a.won} of ${a.played}.`);
@@ -39,7 +85,13 @@ function marketEvidence(market) {
     Object.assign(evidence, { team: p.team_name, threshold: p.threshold, median: p.sample_median, sample: p.sample_size });
   }
   if (p.no_result === 'void') lines.push('If there is no result, every share pays 50c.');
-  if (facts.length === 0) return { skip: 'the market publishes no figures to decide from' };
+  if (facts.length === 0) return { skip: 'the market publishes nothing but its opening price, so there is nothing to form a view from' };
+  // A figure from the opening goes stale, so say how long is left.
+  const hours = Math.round((Date.parse(market.closes_at || '') - Date.now()) / 3600e3);
+  if (from && hours >= 1 && hours <= 72) {
+    lines.push(`About ${hours} hour${hours === 1 ? '' : 's'} remain${hours === 1 ? 's' : ''}.`);
+    facts.push(hours); evidence.hours_left = hours;
+  }
   return { evidenceLines: lines, facts: facts.filter((x) => Number.isFinite(Number(x))), evidence, title: `Model call: ${market.question}` };
 }
 

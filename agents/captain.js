@@ -29,11 +29,15 @@ function busiest(readings = [], open = []) {
   return [...open].sort((a, b) => (count.get(b.id) || 0) - (count.get(a.id) || 0));
 }
 
+const WAITS = new Set(['no_edge', 'thin_evidence']);
+
 // Pure: the day's figures and the entry built from them.
 function diaryEntry({ day, decisions = [], followed = [], record = {} }) {
   const todays = decisions.filter((d) => String(d.at || '').slice(0, 10) === day);
   const made = todays.filter((d) => d.accepted);
-  const refused = todays.length - made.length;
+  // Waiting is a decision, not a mistake: count it apart from refused answers.
+  const waited = todays.filter((d) => !d.accepted && WAITS.has(d.reject_reason)).length;
+  const refused = todays.length - made.length - waited;
   const settled = decisions.filter((d) => d.result);
   const right = settled.filter((d) => d.result === 'right').length;
   const listeners = new Set(followed.map((f) => f.listener_id)).size;
@@ -46,6 +50,7 @@ function diaryEntry({ day, decisions = [], followed = [], record = {} }) {
   } else {
     parts.push('I made no calls today.');
   }
+  if (waited) parts.push(`On ${waited} market${waited === 1 ? '' : 's'} I waited, because my number was close to the price or the figures were too thin.`);
   if (refused) parts.push(`${refused} of my answers were refused by the checks and did not trade.`);
   parts.push(listeners
     ? `${listeners} member${listeners === 1 ? '' : 's'} of the squad moved toward my readings, by ${avgShift} points on average.`
@@ -55,7 +60,7 @@ function diaryEntry({ day, decisions = [], followed = [], record = {} }) {
   if (helped + hurt) parts.push(`When I have moved someone on a settled market, it helped them ${helped} times and hurt them ${hurt}.`);
   return {
     body: parts.join(' '),
-    facts: { calls: made.length, refused, listeners, avg_shift: avgShift, settled: settled.length, right, helped, hurt },
+    facts: { calls: made.length, waited, refused, listeners, avg_shift: avgShift, settled: settled.length, right, helped, hurt },
   };
 }
 
