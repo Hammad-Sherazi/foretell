@@ -97,6 +97,15 @@ const strip = (src) => src.split('\n').map((l) => l.replace(/\/\/.*$/, '')).join
     assert.ok(ok.ok); assert.strictEqual(ok.value.yesPct, 62);
   });
 
+  await test('a figure in the question may be repeated, but is not evidence', () => {
+    const e = marketEvidence({ question: 'Will AVAX be above $5.758 in 24 hours?', templated_markets: { template: 'crypto_threshold',
+      params: { spot_at_creation: 5.74, daily_volatility: 0.04, threshold: 5.758, direction: 'above' } } });
+    const v = (reason) => D.validateCall({ yes_probability: 45, reason }, e);
+    assert.ok(v('At 5.74 it has 24 hours to rise.').ok, 'a figure from the question was refused');
+    assert.strictEqual(v('It has 24 hours to rise.').reason, 'cites_no_facts');
+    assert.strictEqual(v('At 5.74 it has 36 hours to rise.').reason, 'ungrounded_number');
+  });
+
   await test('code picks the side from the model\'s own number, and waits when it is close', () => {
     assert.deepStrictEqual([53, 47, 52, 48, 50].map((n) => D.sideAgainst(n, 50)), ['YES', 'NO', null, null, null]);
   });
@@ -245,5 +254,5 @@ const strip = (src) => src.split('\n').map((l) => l.replace(/\/\/.*$/, '')).join
   });
 
   console.log(`\n  ${passed} of ${attempted} passed`);
-  if (attempted < 17) { process.exitCode = 1; console.log('  the suite was cut short'); }
+  if (attempted < 18) { process.exitCode = 1; console.log('  the suite was cut short'); }
 })();
