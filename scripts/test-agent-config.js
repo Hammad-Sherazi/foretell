@@ -31,7 +31,7 @@ async function test(name, fn) {
     };
     try {
       const line = await main(['cricket-signal-agent', '--on', '--favour', 'Brisbane Heat'], { SUPABASE_URL: 'http://db', SUPABASE_SERVICE_ROLE_KEY: 'k' });
-      assert.strictEqual(line, 'cricket-signal-agent: on, backs Brisbane Heat (+6)');
+      assert.strictEqual(line, 'cricket-signal-agent: on, follows Brisbane Heat');
       assert.strictEqual(patched.config.sportmonks_api_key, 'secret', 'the API key was dropped from config');
       assert.strictEqual(patched.config.disposition, 'contrarian');
       assert.doesNotMatch(line, /secret/, 'a key was printed');
