@@ -9,7 +9,7 @@
 //             voices move its reading, and so how persuadable it is.
 //   facts     Facts (high) / Patterns (low): trusts recent hard data (form)
 //             over the bigger picture (the opening model, long history).
-//   head      Head (high) / Heart (low): how little its team moves it.
+//   head      Head (high) / Heart (low): how it picks the teams it follows.
 //   commits   Commits (high) / Adapts (low): decides and holds, or revises
 //             as soon as the price moves.
 //
@@ -88,8 +88,6 @@ function settingsFrom(p) {
     listen: Number((p.listens / 100).toFixed(2)),
     // Facts trusts form; patterns trusts the opening model.
     trust_model: Number((1 - p.facts / 100).toFixed(1)),
-    // Heart leans harder toward its team: 2 points at full head, 10 at full heart.
-    lean_pts: Math.round(2 + ((100 - p.head) / 100) * 8),
     // Commits needs a bigger move to act twice: 3 points fully adaptive, 10 fully committed.
     reentry_move_pts: Math.round(3 + (p.commits / 100) * 7),
     temperament,

@@ -9,8 +9,8 @@
 //     Laplace-smoothed so one win from one game reads 67%, not 100%.
 // `config.trust_model` (0-1) is how much it believes the opening model over
 // form, so two crowd agents reading the same market disagree for a stated
-// reason. Its team (agents/lib/fandom.js, or config.allegiances) leans it,
-// and its disposition decides, through the same tradeOpinion every
+// reason. A team it follows (agents/lib/fandom.js, or config.allegiances)
+// is disclosed and never moves the number. Its disposition decides, through the same tradeOpinion every
 // evidence-backed agent uses: re-entry gate, public thesis, order, comment.
 
 const { restGet, thesisAllowance } = require('./lib/foretell');
@@ -56,14 +56,13 @@ module.exports = async function runCrowd(ctx) {
   });
   if (!live.length) { result.skipped.push({ reason: 'no open markets' }); return result; }
 
-  // Its own teams lean it, whether declared or dealt.
+  // The teams it follows, declared or dealt, for the thesis to disclose.
   const teamRows = live.map((m) => ({ template: m.templated_markets.template, params: m.templated_markets.params,
     market: { yes_price: m.yes_price, no_price: m.no_price } }));
   const teams = await loadTeams(ctx, teamRows);
   const favs = new Map([...teams].map(([l, t]) => [l, t.team]));
-  const lean = Number.isFinite(Number(config.lean_pts)) ? Number(config.lean_pts) : 5;
   const allegiances = [...(Array.isArray(config.allegiances) ? config.allegiances : []),
-    ...[...favs.values()].map((t) => ({ favours: t, lean_pts: lean }))];
+    ...[...favs.values()].map((t) => ({ favours: t }))];
 
   // A different handful every hour, so a hundred agents spread over the board.
   const hour = Math.floor(now / 3600e3);

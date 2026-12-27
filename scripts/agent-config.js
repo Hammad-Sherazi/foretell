@@ -1,24 +1,22 @@
 #!/usr/bin/env node
 'use strict';
 // Change an agent's registry row from the terminal, so nothing needs the SQL
-// editor: switch it on or off, and set the teams or companies it openly backs.
+// editor: switch it on or off, and set the teams or companies it openly follows.
 //
 //   export SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=...
-//   node scripts/agent-config.js <slug> [--on|--off] [--favour "Name:points" ...] [--no-favours]
+//   node scripts/agent-config.js <slug> [--on|--off] [--favour "Name" ...] [--no-favours]
 //                                [--qty N] [--markets N] [--model <openrouter id>]
 //
 //   node scripts/agent-config.js preacher-agent --on
-//   node scripts/agent-config.js cricket-signal-agent --favour "Brisbane Heat:6" --favour "Sydney Sixers:6"
+//   node scripts/agent-config.js cricket-signal-agent --favour "Brisbane Heat" --favour "Sydney Sixers"
 //
 //   node scripts/agent-config.js crypto-signal-agent --qty 20 --markets 10
 //
 // Only `enabled`, `config.allegiances`, `order_qty` (1-50), `max_markets`
 // (1-20) and `model` are touched; every other key in the
-// row's config is kept. Points are capped at 10 here as well as in
-// agents/lib/allegiance.js. Prints the row as it now stands, without the
+// row's config is kept. A side it follows is disclosed in its
+// theses and never moves a number (agents/lib/allegiance.js). Prints the row as it now stands, without the
 // password or any API key.
-
-const MAX_LEAN = 10;
 
 function parseArgs(argv) {
   const [slug, ...rest] = argv;
@@ -30,12 +28,10 @@ function parseArgs(argv) {
     else if (a === '--off') out.enabled = false;
     else if (a === '--no-favours') out.favours = [];
     else if (a === '--favour') {
-      const raw = rest[++i] || '';
-      const m = raw.match(/^(.+?):\s*(\d+)$/);
-      if (!m) throw new Error(`--favour needs "Name:points", got "${raw}"`);
-      const pts = Number(m[2]);
-      if (!(pts >= 1 && pts <= MAX_LEAN)) throw new Error(`points must be 1 to ${MAX_LEAN}, got ${pts}`);
-      (out.favours ||= []).push({ favours: m[1].trim(), lean_pts: pts });
+      const name = (rest[++i] || '').trim();
+      if (!name || name.startsWith('--')) throw new Error('--favour needs a name');
+      if (/:\s*\d+$/.test(name)) throw new Error('--favour takes a name only: following a side moves no number');
+      (out.favours ||= []).push({ favours: name });
     } else if (a === '--qty' || a === '--markets') {
       const n = Number(rest[++i]); const max = a === '--qty' ? 50 : 20;
       if (!(Number.isInteger(n) && n >= 1 && n <= max)) throw new Error(`${a} must be a whole number from 1 to ${max}`);
@@ -75,10 +71,10 @@ async function main(argv = process.argv.slice(2), env = process.env) {
   const [after] = await api(`${q}&select=slug,enabled,config`, {
     method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify(patch),
   });
-  const backs = (after.config?.allegiances || []).map((a) => `${a.favours} (+${a.lean_pts})`).join(', ') || 'nobody';
+  const backs = (after.config?.allegiances || []).map((a) => a.favours).join(', ') || 'nobody';
   const c = after.config || {};
   const extra = [c.order_qty && `qty ${c.order_qty}`, c.max_markets && `${c.max_markets} markets a run`, c.model && `model ${c.model}`].filter(Boolean);
-  return `${after.slug}: ${after.enabled ? 'on' : 'off'}, backs ${backs}${extra.length ? `, ${extra.join(', ')}` : ''}`;
+  return `${after.slug}: ${after.enabled ? 'on' : 'off'}, follows ${backs}${extra.length ? `, ${extra.join(', ')}` : ''}`;
 }
 
 if (require.main === module) {

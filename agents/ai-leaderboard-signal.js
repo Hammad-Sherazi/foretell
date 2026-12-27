@@ -62,8 +62,8 @@ module.exports = async function runAiLeaderboardSignal(ctx) {
           ? `${displayName(p.company)} are ${lead} points clear of ${displayName(read.rival.org)}` : `${displayName(p.company)} are now ${lead} points behind ${displayName(read.rival.org)}`;
         return {
           yesPct: read.yesPct, title: standing,
-          // Who else is on this board today, so a fan of a rival leans NO.
-          leanContext: { contenders: [...new Set((read.board || []).map((r) => r.org))] },
+          // Who else is on this board today, so following a rival is disclosed too.
+          followContext: { contenders: [...new Set((read.board || []).map((r) => r.org))] },
           evidence: `${standing}, with ${read.rival.model} the closest model from anyone else. The top score here typically moves `
             + `about ${drift} points in ${left} day(s), and the board publishes its own margin of error. Both are in this number.`,
           situation: `${standing}. The top score typically moves about ${drift} points in ${left} days.`,

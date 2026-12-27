@@ -41,9 +41,8 @@ const AGENTS = [
     label: 'AI leaderboard markets', markets: true, config: { max_open: 8, per_run: 2, order_qty: 6 } },
   { username: 'ai-leaderboard-signal-agent', alias: 'The Margin', handler: 'ai-leaderboard-signal',
     label: 'AI leaderboard signal', config: { disposition: 'contrarian', max_markets: 12, edge_cents: 0 } },
-  // The same handler under a second account, so the AI desk has someone to
-  // take the other company's side. Which company each one backs is set in its
-  // registry row (config.allegiances), not here: names come from data.
+  // The same handler under a second account, with a different disposition,
+  // so the AI desk gets two judgements of the same evidence.
   { username: 'ai-leaderboard-rival-agent', alias: 'The Challenger', handler: 'ai-leaderboard-signal',
     label: 'AI leaderboard rival', config: { disposition: 'aggressive_updating', max_markets: 12, edge_cents: 0 } },
   { username: 'cricket-factory-agent', alias: 'The Twelfth Man', handler: 'cricket-factory',
@@ -52,8 +51,8 @@ const AGENTS = [
   { username: 'cricket-signal-agent', alias: 'The Bowling End', handler: 'cricket-signal',
     label: 'cricket bowling signal', needs: 'SPORTMONKS_API_TOKEN',
     config: { sportmonks_api_key: SPORTMONKS_API_TOKEN, disposition: 'contrarian', max_markets: 12, edge_cents: 0 } },
-  // A second reader of the bowling end, so the runs markets have two fans
-  // on opposite sides. Which teams each backs is set in config.allegiances.
+  // A second reader of the bowling end, with a different disposition, so
+  // the runs markets get two judgements of the same evidence.
   { username: 'cricket-rival-agent', alias: 'Silly Point', handler: 'cricket-signal',
     label: 'cricket bowling signal, rival', needs: 'SPORTMONKS_API_TOKEN',
     config: { sportmonks_api_key: SPORTMONKS_API_TOKEN, disposition: 'aggressive_updating', max_markets: 12, edge_cents: 0 } },
