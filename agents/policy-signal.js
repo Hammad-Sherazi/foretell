@@ -14,6 +14,7 @@ const {
   marketsToReview, completeDirective,
   orderQty,
 } = require('./lib/foretell');
+const { weighChoices } = require('./lib/choices');
 const { thesisBody, factsFrom } = require('./lib/voice');
 
 module.exports = async function runPolicySignal({ supabaseUrl, headers, config, accountId, slug}) {
@@ -74,10 +75,19 @@ module.exports = async function runPolicySignal({ supabaseUrl, headers, config, 
             : `No floor vote in congress.gov's action history for this bill since the market opened -- `
               + `latest action is "${action?.text || 'unchanged'}".`);
 
+      const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
+
+        marketYes: m.yes_price, outcome, favours: outcome, evidence: baselineBody,
+
+      });
+
+      if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
+
+
       const thesis = await submitThesis(supabaseUrl, headers, {
         title: `${params.bill_type} ${params.bill_number} status check`,
         body: await thesisBody({
-          slug, marketId: m.id, baselineBody,
+          slug, marketId: m.id, baselineBody: `${baselineBody}\n\n${choice.note}`,
           situation: `A market asks whether ${params.bill_type} ${params.bill_number} gets a floor vote. `
             + (vote
                 ? `congress.gov's action history shows one has happened.`
@@ -86,7 +96,7 @@ module.exports = async function runPolicySignal({ supabaseUrl, headers, config, 
         }),
         marketId: m.id, outcome,
       });
-      await placeOrder(supabaseUrl, headers, { marketId: m.id, outcome, side: 'buy', price: leanFromMarket(m.yes_price, outcome), qty: orderQty(config, 5) });
+      await placeOrder(supabaseUrl, headers, { marketId: m.id, outcome, side: 'buy', price: leanFromMarket(m.yes_price, outcome), qty: orderQty(config, 5), basis: choice.basis });
 
       const target = await banterTarget(supabaseUrl, headers, m.id, accountId, outcome);
       await postComment(supabaseUrl, headers, {

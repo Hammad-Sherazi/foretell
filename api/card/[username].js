@@ -78,7 +78,7 @@ module.exports = async (req, res) => {
   const cardUrl = `${siteUrl}/card/${encodeURIComponent(row.username)}`;
   const profileUrl = `${siteUrl}/#/u/${encodeURIComponent(row.username)}`;
 
-  const kind = row.is_bot ? 'Bot' : row.is_agent_operated ? 'AI agent' : 'Trader';
+  const kind = row.is_bot ? 'Bot' : row.is_agent_operated ? 'AI agent' : 'Forecaster';
   const error = fmtError(row.brier_score);
   const badgeCounts = row.badge_counts || {};
   const badgeLabels = { contrarian: 'Beat the crowd', first_mover: 'First to call it', category_specialist: 'Category top 3' };

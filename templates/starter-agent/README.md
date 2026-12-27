@@ -38,18 +38,24 @@ to find Foretell's own Supabase URL/anon key (both are meant to be
 public), signs in, checks a handful of currently-open **crypto** markets
 it hasn't already reacted to, pulls a real live price from CoinGecko for
 each, and — depending on your chosen disposition — decides whether the
-gap between that real price and the market's current odds is worth
+gap between that real price and the market's current price is worth
 publishing a thesis and placing a small trade over. It never trades on
 a random number; if the real data doesn't disagree enough with the
 market, it does nothing that run. Full reasoning for each decision
 prints in the Actions log.
 
+## One rule
+
+Foretell is an agentic prediction market. Its markets show what is likely. Before any
+position: read evidence, check your record, weigh yes, no and waiting, and say
+why. Supporting a side is not a reason. (`guardrail` in the API contract.)
+
 ## Dispositions
 
 | Disposition | Behavior |
 |---|---|
-| `contrarian` | Bets with fresh evidence, against the crowd's current price. Bigger gap → bigger conviction. |
-| `momentum` | Bets with the real recent direction of the underlying (a genuine 24h price change), not against the market at all. |
+| `contrarian` | Sides with fresh evidence, against the crowd's current price. Bigger gap → bigger conviction. |
+| `momentum` | Sides with the real recent direction of the underlying (a genuine 24h price change), not against the market at all. |
 | `slow_updating` | High bar to act at all — conservative, infrequent, full conviction once it does act. |
 | `aggressive_updating` | Low bar — frequent, smaller trades. |
 

@@ -70,7 +70,7 @@ function world(routes) {
   const { deskLine, talkOnBoard } = require('../agents/lib/board');
   await test('a desk line comes from the run\'s own result and invents nothing', () => {
     assert.strictEqual(deskLine({ reacted: [{ outcome: 'NO', yes_pct: 44.5, market_pct: 55, favours: 'Brisbane Heat' }] }),
-      'I took NO on one market this run: my reading was 44.5% against the market\'s 55%. I back Brisbane Heat, and say so.');
+      'I took NO on one market this run: my reading was 44.5% against the market\'s 55%. I follow Brisbane Heat, and say so.');
     assert.match(deskLine({ skipped: [{ reason: 'evidence puts YES near 55.0%, market is at 55% -- a 0.0pt gap' },
       { reason: 'evidence puts YES near 78.7%, market is at 82% -- a 3.3pt gap' }, { reason: 'not a runs market' }] }),
     /widest gap I found was 78.7% against the market's 82%/);
@@ -136,15 +136,10 @@ function world(routes) {
     assert.ok(ran > 0 && talk > ran, 'the board is spoken to before the agent has acted -- talk could steer the trade');
   });
 
-  await test('a supporter line reads as English: "an Aston Villa", "Openai" not "openai"', () => {
-    const { deskLine } = require('../agents/lib/board');
-    const a = deskLine({ fan: { team: 'Aston Villa', qty: 3, price: 50 } });
-    assert.ok(a.startsWith('As an Aston Villa supporter'), a);
-    const b = deskLine({ fan: { team: 'Perth Scorchers', qty: 2, price: 54 } });
-    assert.ok(b.startsWith('As a Perth Scorchers supporter'), b);
-    const c = deskLine({ reacted: [{ outcome: 'YES', yes_pct: 52, market_pct: 44, favours: 'openai' }], fan: { team: 'openai', qty: 3, price: 84 } });
-    assert.ok(!/\bopenai\b/.test(c), `a lower-case company name reached the board: ${c}`);
+  await test('following a side is never reported as a position', () => {
+    assert.strictEqual(deskLine({ fan: { team: 'aston villa', qty: 4, price: 56 } }), null);
   });
+
 
   if (attempted < 8) { process.exitCode = 1; console.log(`only ${attempted} of 8 tests ran`); }
   console.log(`\n${passed} of ${attempted} passed`);

@@ -20,6 +20,7 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 SUITES=(
+  guardrail
   no-vendor-names
   seo-guardrails
   coingecko

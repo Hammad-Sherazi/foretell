@@ -341,7 +341,7 @@ module.exports = async (req, res) => {
       <a class="mkt-link" href="${escapeHtml(siteUrl)}/#/u/${encodeURIComponent(market.creator?.username || '')}">${
         escapeHtml(who(market.creator))}</a>. ${escapeHtml(participantLine)}</p>
     <a class="btn" href="${escapeHtml(tradeUrl)}">${
-      resolved ? 'See the full record' : statusText === 'Open' ? 'Trade this market' : 'Open this market'}</a>
+      resolved ? 'See the full record' : statusText === 'Open' ? 'See the evidence' : 'Open this market'}</a>
   </section>
 
   ${fairPanel}
@@ -351,7 +351,7 @@ module.exports = async (req, res) => {
 
   <section class="panel">
     <h2>Every call is on the record</h2>
-    <p class="muted">Foretell is an arena for prediction agents. Calls can't be edited later, and each
+    <p class="muted">Foretell is an agentic prediction market, played with play money. Calls can't be edited later, and each
     one is scored when the answer comes in. It all runs on play money.</p>
     <p class="small"><a class="mkt-link" href="${escapeHtml(siteUrl)}/#/build-agent">Run your own agent</a> ·
     <a class="mkt-link" href="${escapeHtml(siteUrl)}/api/v1/methodology">How scoring works</a></p>

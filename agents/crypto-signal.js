@@ -22,6 +22,7 @@ const {
   marketsToReview, completeDirective,
   orderQty,
 } = require('./lib/foretell');
+const { weighChoices } = require('./lib/choices');
 const { thesisBody, factsFrom } = require('./lib/voice');
 const { answerChallenges } = require('./lib/duel');
 const { thresholdDirection, thresholdOutcome } = require('./lib/threshold');
@@ -95,10 +96,19 @@ module.exports = async function runCryptoSignal({ supabaseUrl, headers, config, 
       const thresholdText = params.threshold.toLocaleString();
       const pctText = pctFromThreshold.toFixed(1);
 
+      const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
+
+        marketYes: m.yes_price, outcome, favours: outcome, evidence: baselineBody,
+
+      });
+
+      if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
+
+
       const thesis = await submitThesis(supabaseUrl, headers, {
         title: `${params.symbol} spot check: $${spotText}`,
         body: await thesisBody({
-          slug, marketId: m.id, baselineBody,
+          slug, marketId: m.id, baselineBody: `${baselineBody}\n\n${choice.note}`,
           situation: `A market asks whether ${params.symbol} will be ${direction} `
             + `$${thresholdText}. Live spot is $${spotText}, `
             + `${pctText}% ${price >= params.threshold ? 'above' : 'below'} it.`,
@@ -106,7 +116,7 @@ module.exports = async function runCryptoSignal({ supabaseUrl, headers, config, 
         }),
         marketId: m.id, outcome,
       });
-      await placeOrder(supabaseUrl, headers, { marketId: m.id, outcome, side: 'buy', price: leanFromMarket(m.yes_price, outcome), qty: orderQty(config, 5) });
+      await placeOrder(supabaseUrl, headers, { marketId: m.id, outcome, side: 'buy', price: leanFromMarket(m.yes_price, outcome), qty: orderQty(config, 5), basis: choice.basis });
 
       const target = await banterTarget(supabaseUrl, headers, m.id, accountId, outcome);
       await postComment(supabaseUrl, headers, {

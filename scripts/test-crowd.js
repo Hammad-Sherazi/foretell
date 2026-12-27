@@ -1,9 +1,9 @@
 'use strict';
 // The crowd and the fans: readings come only from published figures, fans
-// are dealt stably and spread across sides, and a fan bet is never made twice.
+// are dealt stably and spread across sides, and following one never trades.
 const assert = require('assert');
 const { crowdRead } = require('../agents/crowd');
-const { favouritesFor, pickFanBet } = require('../agents/lib/fandom');
+const { favouritesFor } = require('../agents/lib/fandom');
 const { crowdPlan } = require('./setup-crowd');
 let passed = 0; let attempted = 0;
 async function test(name, fn) {
@@ -32,14 +32,19 @@ const match = (home, away, extra = {}) => ({ template: 'cricket_match_winner', p
     assert.ok(sides.size >= 3, `a hundred agents all backed ${[...sides]}`);
     assert.strictEqual(favouritesFor('x', rows, [{ favours: 'Sixers' }]).get('Cricket: League A'), 'Sixers', 'a declared allegiance was ignored');
   });
-  await test('a fan bet backs its own side, never twice, and never after trading closes', () => {
-    const now = Date.parse('2026-12-26T00:00:00Z');
-    const rows = [{ ...match('Heat', 'Strikers'), market_id: 'm1', market: { status: 'open', closes_at: '2026-12-27T00:00:00Z' } }];
-    const pick = pickFanBet('x', rows, [{ favours: 'Strikers' }], new Set(), now);
-    assert.strictEqual(pick.side, 'NO', 'backed the wrong side for an away team');
-    assert.strictEqual(pickFanBet('x', rows, [{ favours: 'Strikers' }], new Set(['m1']), now), null, 'bet twice on one market');
-    const closing = [{ ...rows[0], params: { ...rows[0].params, trading_closes_at: '2026-12-26T00:05:00Z' } }];
-    assert.strictEqual(pickFanBet('x', closing, [{ favours: 'Strikers' }], new Set(), now), null, 'bet as trading closed');
+  await test('following a side never places an order or posts a comment', async () => {
+    const { teamPass } = require('../agents/lib/fandom');
+    const rows = [{ ...match('Heat', 'Strikers'), market_id: 'm1', market: { status: 'open', yes_price: 50, closes_at: '2099-01-01T00:00:00Z' } }];
+    const wrote = []; const real = global.fetch;
+    try {
+      global.fetch = async (url, opts = {}) => {
+        if (opts.method === 'POST') wrote.push(String(url));
+        return new Response(JSON.stringify(String(url).includes('templated_markets?') ? rows : []), { status: 200 });
+      };
+      const r = await teamPass({ supabaseUrl: 'http://x', headers: {}, accountId: 'a', slug: 's', config: { fan_qty: 5 } });
+      assert.ok(r.follows['Cricket: League A'], 'the team was not chosen');
+    } finally { global.fetch = real; }
+    assert.deepStrictEqual(wrote.filter((u) => /place_order|comments|post_to_board/.test(u)), []);
   });
   await test('each temperament chooses by its own rule and says why, with the figures it used', () => {
     const { sideStats, chooseTeam } = require('../agents/lib/fandom');
@@ -77,7 +82,7 @@ const match = (home, away, extra = {}) => ({ template: 'cricket_match_winner', p
     assert.strictEqual(reconsider({ team: 'Heat', motive: 'gut' }, { slug: 'x', league: 'L', sides: at('0/6', '6/6'), temperament: 'gut' }), null, 'a gut fan walked away');
     assert.strictEqual(reconsider({ team: 'Heat', motive: 'underdog' }, { slug: 'x', league: 'L', sides: at('0/6', '6/6'), temperament: 'underdog' }), null, 'an underdog fan walked away');
   });
-  await test('a team is recorded with its reason before it is bet on, and the run survives a missing table', async () => {
+  await test('a team is recorded with its reason before it is used, and the run survives a missing table', async () => {
     const { loadTeams } = require('../agents/lib/fandom');
     const rows = [{ ...match('Heat', 'Strikers', { home_record: '4/5', away_record: '1/5' }), market: { yes_price: 60, no_price: 40 } }];
     const calls = []; const real = global.fetch;
@@ -99,7 +104,7 @@ const match = (home, away, extra = {}) => ({ template: 'cricket_match_winner', p
       assert.strictEqual(t.get('Cricket: League A').team, 'Heat');
       global.fetch = async () => new Response('{"code":"PGRST205"}', { status: 404 });
       const fb = await loadTeams({ supabaseUrl: 'http://x', headers: {}, accountId: 'a', slug: 's', config: {} }, rows);
-      assert.ok(fb.get('Cricket: League A')?.team, 'no table, no team: the fan bets stopped');
+      assert.ok(fb.get('Cricket: League A')?.team, 'no table, no team');
     } finally { global.fetch = real; }
   });
   await test('the plan is four teams of 25, every name unique, every agent leaning its own way', () => {
@@ -110,7 +115,7 @@ const match = (home, away, extra = {}) => ({ template: 'cricket_match_winner', p
     assert.deepStrictEqual([...new Set(p.map((a) => a.operator))].length, 4);
     const leanings = new Set(p.map((a) => `${a.config.disposition}|${a.config.trust_model}|${a.config.lean_pts}`));
     assert.ok(leanings.size >= 60, `only ${leanings.size} distinct leanings`);
-    assert.ok(p.every((a) => a.config.fan_qty <= 10 && a.config.order_qty <= 50));
+    assert.ok(p.every((a) => a.config.fan_qty === undefined && a.config.order_qty <= 50));
   });
   await test('momentum crowd agents are handed the market\'s real move, or a quarter of the crowd never trades', () => {
     const fs = require('fs'); const path = require('path');

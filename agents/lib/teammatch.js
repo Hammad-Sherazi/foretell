@@ -93,7 +93,7 @@ function matchOutcomes(home, away, outcomeNames) {
 
   for (const [label, team, r] of [['home', home, h], ['away', away, a]]) {
     if (!r.best || r.best.score < MIN_SCORE) {
-      return { refused: `no bookmaker outcome resembles the ${label} side "${team}" (best ${(r.best ? r.best.score : 0).toFixed(2)})` };
+      return { refused: `no outside price resembles the ${label} side "${team}" (best ${(r.best ? r.best.score : 0).toFixed(2)})` };
     }
     const margin = r.best.score - (r.second ? r.second.score : 0);
     if (margin < MIN_MARGIN) {

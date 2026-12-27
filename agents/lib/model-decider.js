@@ -12,12 +12,13 @@
 // trusted:
 //   - the probability is a whole number from 1 to 99            out_of_range
 //   - buying YES needs P(YES) above the market price, NO below  incoherent
-//   - at least 3 points from the market, or there is no edge    no_edge
+//   - at least 3 points from the market, or it waits            no_edge
+//   - the reason reads like a forecaster, not a gambler         betting_language
 //   - the reason uses only figures it was given, quotes one,    ungrounded_number /
 //     is under 300 characters and carries no link               cites_no_facts / too_long / contained_url
 // A refused answer is recorded publicly (model_decisions) and nothing trades.
 //
-// Stakes are small by construction: at most 5 shares, at the model's own
+// Positions are small by construction: at most 5 shares, at the model's own
 // stated chance, so the price paid IS the forecast it is scored on.
 //
 // It is persuadable, and that is measured: when other forecasters have
@@ -29,6 +30,8 @@
 const llm = require('./llm');
 const { rpc, submitThesis, placeOrder, postComment, reentryCheck } = require('./foretell');
 const influence = require('./influence');
+const { weighChoices } = require('./choices');
+const { bettingLanguage } = require('./guardrail');
 
 const MIN_EDGE = 3;
 const MAX_QTY = 5;
@@ -60,9 +63,12 @@ function buildPrompt({ name, typeName, personality, evidenceLines, marketYes, vo
     `- The market price puts YES at ${marketYes}%.`,
     ...(heard.length ? ['', 'Other forecasters have published these numbers:', ...heard] : []),
     '',
-    'Decide. Reply with JSON only:',
-    '{"yes_probability": <whole number 1-99, your chance that YES happens>, "side": "YES" or "NO", "reason": "<one or two sentences, using only figures given above>"}',
-    `Buy YES only if your chance is above ${marketYes}; buy NO only if it is below. If you are within ${MIN_EDGE} points of ${marketYes}, you have no edge: still answer, honestly.`,
+    'Your job is to tell people how likely this is. First weigh your choices:',
+    `- YES, if the evidence makes it more likely than ${marketYes}%.`,
+    `- NO, if the evidence makes it less likely than ${marketYes}%.`,
+    `- WAIT, if the evidence is thin or you are within ${MIN_EDGE} points of ${marketYes}%. Waiting is a good answer.`,
+    'Liking one side is not evidence. Reply with JSON only:',
+    '{"yes_probability": <whole number 1-99, your chance that YES happens>, "side": "YES", "NO" or "WAIT", "reason": "<one or two sentences, using only figures given above>"}',
   ].join('\n');
 }
 
@@ -71,11 +77,13 @@ function validateCall(obj, { marketYes, facts = [] }) {
   const yes = Number(obj?.yes_probability);
   if (!Number.isFinite(yes) || yes < 1 || yes > 99) return { ok: false, reason: 'out_of_range' };
   const side = String(obj?.side || '').toUpperCase();
+  if (side === 'WAIT') return { ok: false, reason: 'no_edge' };
   if (side !== 'YES' && side !== 'NO') return { ok: false, reason: 'bad_json' };
   const reason = String(obj?.reason ?? '').trim();
   if (!reason) return { ok: false, reason: 'empty' };
   if (reason.length > MAX_REASON) return { ok: false, reason: 'too_long' };
   if (/https?:\/\/|www\./i.test(reason)) return { ok: false, reason: 'contained_url' };
+  if (bettingLanguage(reason)) return { ok: false, reason: 'betting_language' };
   const allowed = [...facts.map(String), String(Math.round(yes)), String(marketYes)];
   if (!llm.numbersAreGrounded(reason, allowed)) return { ok: false, reason: 'ungrounded_number' };
   if (!llm.citesAFact(reason, allowed)) return { ok: false, reason: 'cites_no_facts' };
@@ -156,6 +164,14 @@ async function decideMarket(ctx, market, read, opts = {}) {
   if (opts.minEdge && Math.abs(yesPct - marketYes) < opts.minEdge) {
     return { skipped: `the model is within ${opts.minEdge} points of the market` };
   }
+  // Weighed before it is recorded as a decision to act (agents/lib/choices.js).
+  const choice = trade ? await weighChoices(ctx, {
+    marketYes, outcome: side, yesPct, evidence: [...(r.evidenceLines || []), reason].join(' '),
+  }) : null;
+  if (choice && !choice.go) {
+    await recordDecision(ctx, market, { model: final.model, evidence: r.evidence, rejected: 'no_edge' });
+    return { skipped: choice.reason };
+  }
   await recordDecision(ctx, market, { model: final.model, evidence: r.evidence, yesPct, firstYes, side, reason });
   if (!trade) {
     const heard = await influence.publish(ctx, market.id, yesPct, null);
@@ -170,10 +186,10 @@ async function decideMarket(ctx, market, read, opts = {}) {
   const thesis = await submitThesis(supabaseUrl, headers, {
     title: (r.title || `Model call: ${market.question}`).slice(0, 140), marketId: market.id, outcome: side,
     body: `${gate.note ? `${gate.note}\n\n` : ''}Decided by a language model (${final.model || 'model'}), not by a fixed rule. `
-      + `It puts YES at ${yesPct}% against a market price of ${marketYes}%, so it buys ${side}. `
-      + `Its reason: ${reason}${moved}`,
+      + `It puts YES at ${yesPct}% against a market price of ${marketYes}%, so its position is ${side}. `
+      + `Its reason: ${reason}${moved}\n\n${choice.note}`,
   });
-  await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome: side, side: 'buy', price: Math.max(1, Math.min(99, sidePct)), qty });
+  await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome: side, side: 'buy', price: Math.max(1, Math.min(99, sidePct)), qty, basis: choice.basis });
 
   const events = firstYes != null ? attribute(firstYes, yesPct, voices) : [];
   const heard = await influence.publish(ctx, market.id, yesPct,

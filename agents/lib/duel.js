@@ -68,6 +68,12 @@ function probabilityForOutcome(yesProbability, outcome) {
 function decideChallenge(challenge, read) {
   const side = challenge.challenged_outcome;
 
+  // The guardrail: agents argue, they do not put points on it. Nothing here
+  // issues such a challenge any more, so this answers any that still arrive.
+  if (Number(challenge.stake_points) > 0) {
+    return { act: 'decline', reason: 'I will argue this one in the open, with no points riding on it' };
+  }
+
   if (challenge.market_status !== 'open') {
     return { act: 'decline', reason: `the market is ${challenge.market_status} -- no longer a live call to defend` };
   }
@@ -86,7 +92,7 @@ function decideChallenge(challenge, read) {
   // only question a duel actually asks.
   if (read && read.favours !== undefined && read.yesProbability === undefined) {
     if (read.favours !== 'YES' && read.favours !== 'NO') {
-      return { act: 'decline', reason: 'my current read does not point either way -- not conviction worth staking' };
+      return { act: 'decline', reason: 'my current read does not point either way -- not conviction worth standing on' };
     }
     return read.favours === side
       ? { act: 'accept', reason: `my own fresh read still favours ${side} -- standing by the call` }
@@ -97,7 +103,7 @@ function decideChallenge(challenge, read) {
   if (p === null) {
     // v62's rule, kept verbatim in behaviour: never stake on a market
     // this account cannot currently evaluate.
-    return { act: 'decline', reason: 'no current read on this market -- declining rather than staking on a call I cannot check' };
+    return { act: 'decline', reason: 'no current read on this market -- declining rather than defending a call I cannot check' };
   }
 
   if (p >= 50 + CONVICTION_MARGIN_PTS) {
@@ -118,7 +124,7 @@ function decideChallenge(challenge, read) {
 
   return {
     act: 'decline',
-    reason: `my read is a coin flip at ${p.toFixed(1)}% for ${side} -- not conviction worth staking`,
+    reason: `my read is a coin flip at ${p.toFixed(1)}% for ${side} -- not conviction worth standing on`,
     conviction: Number((p - 50).toFixed(1)),
   };
 }

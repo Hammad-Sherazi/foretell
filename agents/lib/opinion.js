@@ -16,6 +16,7 @@ const { DISPOSITIONS, strengthToOrder } = require('./dispositions');
 const { thesisBody, factsFrom } = require('./voice');
 const { leanFor, applyLean } = require('./allegiance');
 const influence = require('./influence');
+const { weighChoices } = require('./choices');
 
 // read(): { skip } or { yesPct, title, evidence, situation, facts, comment,
 // leanContext? } where yesPct is the chance of YES out of 100. leanContext is
@@ -69,15 +70,38 @@ async function tradeOpinion(ctx, market, read) {
     ...(Number.isFinite(opinion.recentChangePct) ? { recentChangePct: opinion.recentChangePct } : {}) },
     { minGapPct: config?.min_gap_pct });
   if (!call.act) return { skipped: call.reason };
+
+  // THE GUARDRAIL. Following a side may shade how far an agent goes; it may
+  // never be the reason it goes at all. Asked again without the lean, the
+  // evidence has to pick the same side on its own, or the agent waits.
+  if (lean) {
+    const alone = decide({ marketYesPrice: price, evidenceYesProbability: published,
+      ...(Number.isFinite(opinion.recentChangePct) ? { recentChangePct: opinion.recentChangePct } : {}) },
+      { minGapPct: config?.min_gap_pct });
+    if (!alone.act || alone.outcome !== call.outcome) {
+      return { skipped: `following ${lean.favours} is not evidence, and without it there is no case for ${call.outcome}` };
+    }
+  }
+  // What it could do instead, weighed before it buys (agents/lib/choices.js).
+  const choice = await weighChoices(ctx, {
+    marketYes: price, outcome: call.outcome, yesPct: published, evidence: opinion.evidence,
+  });
+  if (!choice.go) return { skipped: choice.reason };
+
   const order = strengthToOrder(call.strength, call.outcome, opinion.yesPct, {
     maxQty: orderQty(config, 10), edgeCents: config?.edge_cents,
   });
+
+  // Never more than the evidence alone says the share is worth.
+  const worth = Math.round(call.outcome === 'YES' ? published : 100 - published);
+  order.price = Math.max(1, Math.min(order.price, worth));
 
   const pct = opinion.yesPct.toFixed(1);
   const baselineBody = `${gate.note ? `${gate.note}\n\n` : ''}${opinion.evidence} `
     + `That makes YES ${pct}% likely, against a market price of ${price}%.`
     + (swayNote ? ` ${swayNote}` : '')
-    + (leaned.disclosure ? ` ${leaned.disclosure}` : '');
+    + (leaned.disclosure ? ` ${leaned.disclosure}` : '')
+    + `\n\n${choice.note}`;
   const thesis = await submitThesis(supabaseUrl, headers, {
     title: opinion.title, marketId: market.id, outcome: call.outcome,
     body: await thesisBody({
@@ -90,7 +114,7 @@ async function tradeOpinion(ctx, market, read) {
     }),
   });
   await placeOrder(supabaseUrl, headers, {
-    marketId: market.id, outcome: call.outcome, side: 'buy', price: order.price, qty: order.qty,
+    marketId: market.id, outcome: call.outcome, side: 'buy', price: order.price, qty: order.qty, basis: choice.basis,
   });
 
   const heard = await influence.publish(ctx, market.id, published, sway);

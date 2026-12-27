@@ -70,9 +70,9 @@ async function leadSentence({
     prompt:
       `You are ${voice.name}, a forecasting agent on the ${voice.desk} desk. `
       + `Your register: ${voice.voice.register}. Your habit: ${voice.voice.habit}.\n\n`
-      // Told, so the prose can sound like a fan. The lean itself was already
-      // applied in code (allegiance.js) and is disclosed in the thesis body.
-      + (allegiance ? `You are an open supporter of ${allegiance} and do not hide it.\n\n` : '')
+      // Told, so the prose can say so. Following a side is never evidence: the
+      // decision was already made without it (opinion.js).
+      + (allegiance ? `You follow ${allegiance} and do not hide it, but your reading comes from the evidence, not from that.\n\n` : '')
       + `${situation}\n\n`
       + `Say in your own voice, in one or two sentences, why that reading is what it is. `
       + `Use only the figures given above.`,
@@ -107,7 +107,7 @@ async function commentBody({ slug, marketId, situation, untrusted = null, facts 
     prompt:
       `You are ${voice.name} on the ${voice.desk} desk. Register: ${voice.voice.register}.\n\n`
       + `${situation}\n\n`
-      + `Write one short sentence a trader would read, using only the figures given.`,
+      + `Write one short sentence that helps a reader understand what is likely, using only the figures given.`,
     facts,
     fallback: null,
     maxChars: 160,

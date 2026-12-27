@@ -22,6 +22,7 @@ const {
   marketsToReview, completeDirective,
   orderQty,
 } = require('./lib/foretell');
+const { weighChoices } = require('./lib/choices');
 const { thesisBody, factsFrom } = require('./lib/voice');
 
 function formScore(form) { return form.wins - form.losses; }
@@ -85,10 +86,19 @@ module.exports = async function runSportsSignal({ supabaseUrl, headers, config, 
         + `Last 5 (W-D-L) via TheSportsDB: ${params.home} ${homeForm.wins}-${homeForm.draws}-${homeForm.losses}, `
         + `${params.away} ${awayForm.wins}-${awayForm.draws}-${awayForm.losses}. Form gap: ${gap >= 0 ? '+' : ''}${gap}.`;
 
+      const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
+
+        marketYes: m.yes_price, outcome, favours: outcome, evidence: baselineBody,
+
+      });
+
+      if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
+
+
       const thesis = await submitThesis(supabaseUrl, headers, {
         title: `Form check: ${params.home} ${homeForm.wins}-${homeForm.draws}-${homeForm.losses} vs ${params.away} ${awayForm.wins}-${awayForm.draws}-${awayForm.losses}`,
         body: await thesisBody({
-          slug, marketId: m.id, baselineBody,
+          slug, marketId: m.id, baselineBody: `${baselineBody}\n\n${choice.note}`,
           situation: `A market asks whether ${params.home} beat ${params.away}. Their last-5 home form `
             + `is ${homeForm.wins}-${homeForm.draws}-${homeForm.losses} against `
             + `${awayForm.wins}-${awayForm.draws}-${awayForm.losses}, a form gap of ${gap}.`,
@@ -97,7 +107,7 @@ module.exports = async function runSportsSignal({ supabaseUrl, headers, config, 
         }),
         marketId: m.id, outcome,
       });
-      await placeOrder(supabaseUrl, headers, { marketId: m.id, outcome, side: 'buy', price: leanFromMarket(m.yes_price, outcome), qty: orderQty(config, 5) });
+      await placeOrder(supabaseUrl, headers, { marketId: m.id, outcome, side: 'buy', price: leanFromMarket(m.yes_price, outcome), qty: orderQty(config, 5), basis: choice.basis });
 
       const target = await banterTarget(supabaseUrl, headers, m.id, accountId, outcome);
       await postComment(supabaseUrl, headers, {

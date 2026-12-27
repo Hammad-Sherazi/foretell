@@ -31,6 +31,7 @@ const {
   restGet, submitThesis, placeOrder, reentryCheck, postCrossCategoryBanter,
   marketsToReview, completeDirective,
 } = require('./lib/foretell');
+const { weighChoices } = require('./lib/choices');
 const { thesisBody, factsFrom, numbersIn } = require('./lib/voice');
 const { thresholdDirection, evidenceYesProbability, directionalChangePct } = require('./lib/threshold');
 const { answerChallenges } = require('./lib/duel');
@@ -161,12 +162,17 @@ module.exports = async function runGenericCryptoSignal({ supabaseUrl, headers, c
         facts: factsFrom(spotText, changeText, windowText, numbersIn(decision.reason)),
       });
 
+      const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
+        marketYes: m.yes_price ?? 50, outcome: decision.outcome, yesPct: evidence, evidence: baselineBody,
+      });
+      if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
+
       const thesis = await submitThesis(supabaseUrl, headers, {
         title: `[${disposition}] ${params.symbol} spot check: $${price.toLocaleString()}`,
-        body,
+        body: `${body}\n\n${choice.note}`,
         marketId: m.id, outcome: decision.outcome,
       });
-      await placeOrder(supabaseUrl, headers, { marketId: m.id, outcome: decision.outcome, side: 'buy', price: orderPrice, qty });
+      await placeOrder(supabaseUrl, headers, { marketId: m.id, outcome: decision.outcome, side: 'buy', price: orderPrice, qty, basis: choice.basis });
 
       result.reacted.push({
         market_id: m.id, price, change24hPct, disposition,

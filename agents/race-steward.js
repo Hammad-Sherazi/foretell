@@ -6,8 +6,8 @@
 //
 // Each run, in this order:
 //   1. settle any race whose forecasting window has closed
-//   2. resolve the forecast market on it
-//   3. open the next race, and a market on who wins it
+//   2. resolve any market still open on it (none are opened any more)
+//   3. open the next race. It opens no market: races are for watching
 //
 // ===================== WHY THIS ACCOUNT NEVER TRADES =====================
 //
@@ -22,29 +22,14 @@
 // window and the seal are the same boundary by construction. This
 // handler additionally places no order at all, which is asserted.
 //
-// ===================== THE OPENING PRICE IS MONTE CARLO ==================
+// ===================== THE PUBLISHED CHANCES ARE MONTE CARLO =============
 //
-// schema_v37 requires a factory to open a market at a price it actually
-// believes, derived from real inputs. For a race the real input is the
-// grid, which is public the moment the race opens, and the honest
-// probability is P(this agent wins) over the seed distribution.
-//
-// So it is estimated by simulating the SAME grid over many OTHER seeds
-// -- never the sealed one, which is unreadable here anyway until after
-// the market has closed. That is not a proxy for the answer, it is the
-// answer: race.js's own randomness is the only thing the result depends
-// on once the grid is fixed, and agents/lib/race.js was tuned so that
-// spread produces a real band (even pace lands 40-60%, +8 pace is over
-// 55%, +25 pace is still under 95%). A grid of identical cars genuinely
-// is a coin flip and prices like one.
-//
-// Anyone can recompute it: the grid is published, race.js is in this
-// repo, and the sample count and seed prefix are written into the
-// market's own params.
+// P(this agent wins) is estimated by simulating the SAME public grid over
+// many OTHER seeds, never the sealed one. Anyone can recompute it: the grid
+// is published, race.js is in this repo, and the seeds are `mc-0..n`.
 
 const { simulateRace, compactReplay } = require('./lib/race');
-const { rpc, restGet, createTemplatedMarket, proposeResolution, postComment } = require('./lib/foretell');
-const { thesisBody, factsFrom } = require('./lib/voice');
+const { rpc, restGet, proposeResolution } = require('./lib/foretell');
 
 const TEMPLATE = 'race_winner';
 // Enough that the estimate is stable to about a point, which is finer
@@ -223,101 +208,19 @@ module.exports = async function runRaceSteward({ supabaseUrl, headers, config, a
     });
     if (!race?.id) throw new Error(`open_race failed: ${JSON.stringify(race)}`);
 
+    // NO MARKET OPENS ON A RACE. A price on who wins a race we stage ourselves
+    // tells nobody anything about the world, and buying one is a flutter
+    // however it is worded, so races are for watching (docs/vision.md). The
+    // block above still settles markets opened before this rule. The published
+    // chances come from the same simulation the public grid allows anyone to run.
     const card = await rpc(supabaseUrl, headers, 'race_card', { p_race_id: race.id });
     const probs = winProbabilities(card.grid, card.laps);
-    const favourite = probs[0];
-    const who = card.grid.find((g) => g.user_id === favourite.id);
-    const name = who?.alias || who?.username || 'the favourite';
-    const pct = Math.round(100 * favourite.probability);
-
-    const gridLine = card.grid
-      .map((g) => `${g.alias || g.username} pace ${g.pace}` + (g.ballast ? ` (carrying ${g.ballast} ballast)` : ''))
-      .join(', ');
-
-    const baselineBody =
-      `Grid: ${gridLine}. Pace is bought with race credits and a previous winner carries `
-      + `ballast, so the grid is a public, recomputable consequence of the championship so far.\n\n`
-      + `${MC_RUNS} simulations of this exact grid over seeds ${MC_PREFIX}-0..${MC_RUNS - 1} `
-      + `give ${name} ${pct}% of the wins. That is this market's opening price.\n\n`
-      + `The race's own seed is sealed: sha256(seed) = ${race.seed_commitment} is published now, `
-      + `and the seed is revealed only when the race runs, after this market closes. Nobody, this `
-      + `account included, can compute the actual result while you are forecasting it.`;
-
-    const market = await createTemplatedMarket(supabaseUrl, headers, {
-      question: `Will ${name} win the next Foretell race?`,
-      description:
-        `Resolves YES if ${name} finishes first in race ${race.id}, which runs at `
-        + `${new Date(race.runs_at).toISOString()}. The grid is fixed and public from now; the `
-        + `race's seed is sealed and committed as sha256(seed) = ${race.seed_commitment}. `
-        + `Settlement replays agents/lib/race.js from the revealed seed, so anyone can check both `
-        + `that the seed was not swapped and that the finish order is the one it produces.`,
-      researchNote:
-        `Opening price ${pct}% from ${MC_RUNS} Monte Carlo runs of the published grid over seeds `
-        + `${MC_PREFIX}-0..${MC_RUNS - 1}, never the sealed seed. Full field: `
-        + probs.map((p) => {
-          const g = card.grid.find((x) => x.user_id === p.id);
-          return `${g?.alias || g?.username} ${Math.round(100 * p.probability)}%`;
-        }).join(', ') + '.',
-      template: TEMPLATE,
-      params: {
-        race_id: race.id,
-        subject_user_id: favourite.id,
-        subject_name: name,
-        laps: card.laps,
-        seed_commitment: race.seed_commitment,
-        // schema_v37's trigger copies this onto the market, so the board
-        // opens at the price this agent actually computed rather than at
-        // a 50 nobody holds.
-        opening_probability: favourite.probability,
-        // Every entrant, not just the favourite. The market is binary on the
-        // favourite, so without this the other cars carry no published number
-        // at all -- and "why would anyone forecast this" has no answer when all
-        // that is shown is raw pace and ballast with nothing saying what they
-        // imply. Recomputable by anyone: the seed prefix and run count sit
-        // right beside it, so a stranger reruns the identical Monte Carlo.
-        win_probabilities: probs.map((x) => ({ user_id: x.id, probability: x.probability })),
-        mc_runs: MC_RUNS,
-        mc_seed_prefix: MC_PREFIX,
-        grid: card.grid.map((g) => ({ user_id: g.user_id, pace: g.pace, ballast: g.ballast, risk: g.risk })),
-      },
-      resolvesAt: race.runs_at,
-      category: 'race',
-    });
-
-    // The deterministic derivation is always published; the model only
-    // prepends a sentence of voice, and `facts` is listed explicitly so
-    // a figure it invents fails closed and costs a sentence rather than
-    // a false claim. See agents/lib/voice.js.
-    await rpc(supabaseUrl, headers, 'submit_thesis', {
-      p_title: `Opening line on ${name}: ${pct}%`,
-      p_body: await thesisBody({
-        slug, marketId: market.id, baselineBody, maxChars: 220,
-        situation: `A race is about to run. ${name} has pace ${who?.pace} and `
-          + `${MC_RUNS} simulations of the published grid give them ${pct}% of the wins.`,
-        facts: factsFrom(pct, who?.pace ?? 0, MC_RUNS),
-      }),
-      p_market_id: market.id,
-      p_outcome: favourite.probability >= 0.5 ? 'YES' : 'NO',
-    });
-
-    // NO ORDER IS PLACED HERE, and that is the point rather than an
-    // omission. See the header: this account reads sealed seeds.
-
-    try {
-      await postComment(supabaseUrl, headers, {
-        marketId: market.id, accountId,
-        body: `Grid is up and the seed is sealed (sha256 ${race.seed_commitment.slice(0, 16)}...). `
-          + `${MC_RUNS} runs over the public grid put ${name} at ${pct}%. `
-          + `I hold the seed from ${new Date(race.runs_at).toISOString()}, which is when this `
-          + `market closes -- so I am not trading it. Forecast away.`,
-      });
-    } catch (e) {
-      result.errors.push(`comment: ${e.message}`);
-    }
+    const who = card.grid.find((g) => g.user_id === probs[0].id);
 
     result.opened = {
-      race_id: race.id, market_id: market.id, runs_at: race.runs_at,
-      favourite: name, opening_probability: favourite.probability,
+      race_id: race.id, market_id: null, runs_at: race.runs_at,
+      favourite: who?.alias || who?.username || 'the favourite',
+      favourite_probability: probs[0].probability,
       field: probs.length,
     };
   } catch (e) {

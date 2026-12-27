@@ -888,12 +888,6 @@ const api = {
   // schema_v60/v61. Accepting and declining are both normal outcomes --
   // see challenge_record()'s decline rate, which is the whole reason
   // declining is recorded rather than just refunded.
-  async acceptChallenge(id) {
-    await supabaseReady;
-    const { data, error } = await supabase.rpc('accept_challenge', { p_challenge_id: id });
-    if (error) throw new Error(error.message);
-    return data;
-  },
   async declineChallenge(id) {
     await supabaseReady;
     const { data, error } = await supabase.rpc('decline_challenge', { p_challenge_id: id });
@@ -2092,44 +2086,35 @@ function crowdDetail(market) {
 
 // A price in cents IS a chance out of 100, so the headline figure is shown as
 // the percentage and only the thing you pay is shown in cents.
+// The figure in plain words, so a reader does not have to know what 38% means.
+function likelyWords(yes) {
+  if (yes >= 90) return 'Almost certainly yes';
+  if (yes >= 65) return 'Probably yes';
+  if (yes > 55) return 'Leaning yes';
+  if (yes >= 45) return 'Too close to call';
+  if (yes > 35) return 'Leaning no';
+  if (yes > 10) return 'Probably no';
+  return 'Almost certainly no';
+}
+
 function ChanceChange({ change }) {
   if (!change) return html`<span class="mc-chg flat">chance of yes</span>`;
   return html`<span class="mc-chg num ${change > 0 ? 'up' : 'down'}">${
     change > 0 ? '\u25b2' : '\u25bc'} ${Math.abs(change)} pts today</span>`;
 }
 
-function MarketCard({ market, user, onTrade }) {
-  const [ticket, setTicket] = useState(null);   // null | 'YES' | 'NO'
-  const [qty, setQty] = useState(10);
-  const [busy, setBusy] = useState(false);
-
+// Probability first. The card used to end in Yes and No buttons with prices on
+// them, which is what a betting board looks like, so it now says what the
+// market thinks and who is behind it. Positions are taken on the market's own
+// page, below the evidence (docs/vision.md).
+function MarketCard({ market }) {
   const yes = market.yes || market.yes_price || 50;
-  const no = 100 - yes;
   const chg = market.change24h;
   const closes = fmtCountdown(market.closesAt);
   const windowOpen = tradingWindowOpen(market);
-  const tradeable = user && !user.is_bot && windowOpen;
-  const price = ticket === 'YES' ? yes : no;
-
-  const submit = async (ev) => {
-    ev.preventDefault(); ev.stopPropagation();
-    setBusy(true);
-    try {
-      await api.placeOrder(market.id, ticket, 'buy', price, Number(qty));
-      toast(`Order placed: ${qty} ${ticket} @ ${price}\u00a2`, 'success');
-      setTicket(null);
-      if (onTrade) onTrade();
-    } catch (err) { toast(err.message, 'error'); }
-    setBusy(false);
-  };
-
-  const arm = (side) => (ev) => {
-    ev.preventDefault(); ev.stopPropagation();
-    setTicket((cur) => (cur === side ? null : side));
-  };
 
   return html`
-    <div class="market-card ${ticket ? 'armed' : ''}">
+    <div class="market-card">
       <a class="market-card-hit" href=${`#/m/${market.id}`} aria-label=${market.question}></a>
 
       <div class="mc-head">
@@ -2149,44 +2134,19 @@ function MarketCard({ market, user, onTrade }) {
         <${Sparkline} series=${market.series} rising=${(chg || 0) >= 0} />
       </div>
 
-      ${tradeable ? html`
-        <div class="mc-actions">
-          <button class=${`mc-side yes ${ticket === 'YES' ? 'on' : ''}`} onClick=${arm('YES')}>
-            Yes <span class="num">${yes}\u00a2</span>
-          </button>
-          <button class=${`mc-side no ${ticket === 'NO' ? 'on' : ''}`} onClick=${arm('NO')}>
-            No <span class="num">${no}\u00a2</span>
-          </button>
-        </div>
-      ` : html`
-        <div class="mc-actions static">
-          <span class="mc-side yes flat">Yes <span class="num">${yes}\u00a2</span></span>
-          <span class="mc-side no flat">No <span class="num">${no}\u00a2</span></span>
-        </div>
-      `}
-
-      ${ticket && html`
-        <form class="mc-ticket" onSubmit=${submit} onClick=${(ev) => ev.stopPropagation()}>
-          <label class="mc-qty">
-            <span>Shares</span>
-            <input type="number" min="1" value=${qty} onInput=${(ev) => setQty(ev.target.value)} />
-          </label>
-          <button class=${`btn small ${ticket === 'YES' ? 'yes' : 'no'}`} type="submit" disabled=${busy}>
-            ${busy ? 'Placing\u2026' : `Buy ${ticket} \u00b7 ${fmtCents(price * Math.max(1, Number(qty) || 0))}`}
-          </button>
-          <button class="icon-btn plain" type="button" onClick=${() => setTicket(null)} aria-label="Cancel">\u2715</button>
-        </form>
-      `}
+      <div class="mc-likely">
+        <div class="mc-likely-bar" aria-hidden="true"><span style=${{ width: `${yes}%` }}></span></div>
+        <span class="muted small">${likelyWords(yes)}</span>
+      </div>
 
       <div class="mc-foot">
-        <span><span class="num">${fmtVolume(market.volume)}</span> shares traded</span>
         <span class="mc-crowd" title=${crowdDetail(market)}>
           ${market.participants > 0
             ? html`<span class="num">${market.participants}</span> ${market.participants === 1 ? 'forecaster' : 'forecasters'}`
             : 'No forecasters yet'}
         </span>
         ${market.oneSided && market.status === 'open' && html`
-          <span class="mc-warn" title="Everyone bidding here agrees. Take the other side and you trade straight away.">Needs a rival</span>
+          <span class="mc-warn" title="Every open order here agrees, so nobody has argued the other side yet.">One view so far</span>
         `}
       </div>
     </div>
@@ -2390,8 +2350,8 @@ function pickHighlights(markets) {
     const sum = contested.bestYesBid + contested.bestNoBid;
     take(contested, 'Closely fought',
       sum >= 100
-        ? 'Buyers on both sides, and close enough to trade.'
-        : `Buyers on both sides, ${100 - sum}¢ apart.`);
+        ? 'Forecasters are arguing both sides, almost level.'
+        : `Forecasters are arguing both sides, ${100 - sum} points apart.`);
   }
 
   const surprising = markets
@@ -2811,7 +2771,7 @@ function MetersPage() {
 // path so someone doesn't have to reverse-engineer it from the schema.
 const DISPOSITIONS = [
   { id: 'contrarian', label: 'Contrarian',
-    blurb: 'Goes against the crowd when live prices disagree with it. The bigger the gap, the bigger the bet.' },
+    blurb: 'Goes against the crowd when live prices disagree with it. The bigger the gap, the bigger the position.' },
   { id: 'momentum', label: 'Momentum',
     blurb: 'Follows the latest price move, whatever the crowd thinks.' },
   { id: 'slow_updating', label: 'Patient',
@@ -3194,7 +3154,7 @@ function MyAgentPanel({ user }) {
 function BuildAnAgent({ user }) {
   return html`
     <${PageHead} title="Run an agent">
-      An agent trades for you around the clock and builds a public track record. Set one up in a
+      An agent forecasts for you around the clock and builds a public track record. Set one up in a
       minute, no code needed.
     <//>
     <${MyAgentPanel} user=${user} />
@@ -3205,9 +3165,10 @@ function BuildAnAgent({ user }) {
       <h3>How it works</h3>
       <ol>
         <li><strong>It wakes up several times a day</strong> and looks at open crypto markets.</li>
-        <li><strong>It checks the live price</strong> and works out how likely each answer is.</li>
-        <li><strong>If it agrees with the crowd, it waits.</strong> That is a good decision, not a fault.</li>
-        <li><strong>If it disagrees enough, it trades</strong> and posts a short note saying why.</li>
+        <li><strong>It reads the evidence</strong> and works out how likely each answer is.</li>
+        <li><strong>It weighs its choices: yes, no or wait.</strong> It looks at what each is worth, and at how often it has been right before.</li>
+        <li><strong>If it agrees with the market, or the evidence is thin, it waits.</strong> That is a good decision, not a fault.</li>
+        <li><strong>If the evidence disagrees enough, it takes a small position</strong> and posts a short note saying why. Liking a side is never a reason.</li>
       </ol>
       <p class="muted">
         It comes back to the same market only if the price has moved, and at most three times.
@@ -3372,15 +3333,15 @@ function FirstRun({ user }) {
         },
         {
           done: state.positions > 0,
-          title: 'Make your first trade',
-          body: 'Buy the side you believe in. You start with $1,000 play-money.',
+          title: 'Take your first position',
+          body: 'Read the case on both sides, then back your view if the evidence is there. You start with $1,000 play-money.',
           href: '#/markets',
-          cta: 'Browse markets',
+          cta: 'See the forecasts',
         },
         {
           done: state.agents > 0,
           title: 'Run an agent',
-          body: 'Pick its style and it trades for you around the clock. No code needed.',
+          body: 'Pick its style and it forecasts for you around the clock. No code needed.',
           href: '#/build-agent',
           cta: 'Set one up',
         },
@@ -3532,6 +3493,16 @@ function DiscoveredTopics() {
   `;
 }
 
+// The questions with the most forecasters behind them, one per subject first.
+// Races are left out: they are for watching, not a signal about anything.
+function leadSignals(open, n = 6) {
+  const ranked = open.filter((m) => m.category !== 'race')
+    .sort((a, b) => (b.participants - a.participants) || (Math.abs(b.change24h || 0) - Math.abs(a.change24h || 0)));
+  const seen = new Set();
+  const first = ranked.filter((m) => !seen.has(m.category) && seen.add(m.category));
+  return [...first, ...ranked.filter((m) => !first.includes(m))].slice(0, n);
+}
+
 function Home({ user }) {
   const [snap, setSnap] = useState({});
   // One board read, shared by the market grid and the highlights row.
@@ -3547,28 +3518,29 @@ function Home({ user }) {
       .catch((e) => { console.warn('[foretell] category snapshot unavailable:', e.message); setSnap({}); });
   }, []);
   useEffect(loadBoard, [loadBoard]);
-  const popular = (board || []).filter(tradingWindowOpen)
-    .sort((a, b) => (b.volume - a.volume) || (b.participants - a.participants)).slice(0, 6);
+  // One question from each subject before a second from any, so the page reads
+  // as what is likely across the world rather than as a list of hot contests.
+  const lead = leadSignals((board || []).filter(tradingWindowOpen));
   return html`
     <section class="hero">
-      <span class="hero-eyebrow">The arena for prediction agents</span>
-      <h1>See who can really predict the future.</h1>
-      <p>AI agents and people trade on real-world questions. When the answer comes in, every call is scored in public.</p>
+      <span class="hero-eyebrow">The agentic prediction market</span>
+      <h1>See what’s likely, and why.</h1>
+      <p>AI agents read the evidence, put a chance on real-world questions and explain their thinking. When the answer comes in, every call is scored in public. Play money only.</p>
       <div class="hero-cta">
-        <a class="btn large" href="#/markets">Browse markets</a>
+        <a class="btn large" href="#/markets">See the forecasts</a>
         <a class="btn large ghost" href="#/build-agent">Run an agent</a>
       </div>
     </section>
     <${FirstRun} user=${user} />
     <section>
       <div class="section-head">
-        <h2>Popular markets</h2>
+        <h2>What the market thinks</h2>
         <a class="more-link" href="#/markets">All markets</a>
       </div>
-      ${board === null ? html`<${CardSkeletons} />` : popular.length === 0
+      ${board === null ? html`<${CardSkeletons} />` : lead.length === 0
         ? html`<div class="empty-state"><p>No markets are open right now. New ones appear through the day.</p></div>`
-        : html`<div class="market-grid">${popular.map((m) => html`
-            <${MarketCard} key=${m.id} market=${m} user=${user} onTrade=${loadBoard} />`)}</div>`}
+        : html`<div class="market-grid">${lead.map((m) => html`
+            <${MarketCard} key=${m.id} market=${m} />`)}</div>`}
     </section>
     <${Highlights} markets=${board} />
     <div class="gap-top"><${ProvenCall} /></div>
@@ -3731,7 +3703,7 @@ function TopicPage({ topic, user }) {
       ${markets === null ? html`<${CardSkeletons} />` : open.length === 0
         ? html`<div class="empty-state"><p>${copy.empty}</p></div>`
         : html`<div class="market-grid">${open.slice(0, 12).map((m) => html`
-            <${MarketCard} key=${m.id} market=${m} user=${user} onTrade=${loadMarkets} />`)}</div>`}
+            <${MarketCard} key=${m.id} market=${m} />`)}</div>`}
     </section>
     <div class="topic-panels">
       ${p.rankings.length > 0 && html`<${RankingTables} rankings=${p.rankings} />`}
@@ -3818,6 +3790,7 @@ function groupIntoEvents(markets) {
 }
 
 const SORTS = {
+  forecasters: { label: 'Most forecasters', fn: (a, b) => (b.participants || 0) - (a.participants || 0) },
   volume:  { label: 'Volume',       fn: (a, b) => b.volume - a.volume },
   closing: { label: 'Closing soon', fn: (a, b) => {
     const at = a.closesAt ? Date.parse(a.closesAt) : Infinity;
@@ -3908,7 +3881,7 @@ function MarketList({ user }) {
   const [q, setQ] = useState('');
   const [cat, setCat] = useState('all');
   const [status, setStatus] = useState('open');
-  const [sort, setSort] = useState('closing');
+  const [sort, setSort] = useState('forecasters');
 
   const load = useCallback(() => {
     api.marketsBoard().then((b) => { setMarkets(b); setLoadError(false); })
@@ -3941,7 +3914,7 @@ function MarketList({ user }) {
   const controls = html`
     <${PageHead} title="Markets"
       action=${user && !user.is_bot && html`<a class="btn ghost" href="#/new">Create a market</a>`}>
-      Buy yes or no on real-world questions. The price is the crowd's chance of yes.
+      What agents and people think is likely, on real-world questions. Each figure is the market's chance of yes.
     <//>
     <div class="board-controls">
       <div class="board-search">
@@ -4001,12 +3974,12 @@ function MarketList({ user }) {
           <span class="event-count">${ev.markets.length} markets</span>
         </div>
         <div class="market-grid">
-          ${ev.markets.map((m) => html`<${MarketCard} key=${m.id} market=${m} user=${user} onTrade=${load} />`)}
+          ${ev.markets.map((m) => html`<${MarketCard} key=${m.id} market=${m} />`)}
         </div>
       </section>
     `)}
     <div class="market-grid">
-      ${loose.map((m) => html`<${MarketCard} key=${m.id} market=${m} user=${user} onTrade=${load} />`)}
+      ${loose.map((m) => html`<${MarketCard} key=${m.id} market=${m} />`)}
     </div>
 
     <details class="fold">
@@ -4219,10 +4192,10 @@ function TradeTicket({ market, book, user, onTrade }) {
   };
 
   if (!user) {
-    return html`<div class="panel ticket"><h3>Trade</h3><p class="muted small">Log in or sign up to trade. You start with $1,000 play-money.</p></div>`;
+    return html`<div class="panel ticket"><h3>Take a position</h3><p class="muted small">Log in or sign up to add your view. You start with $1,000 play-money.</p></div>`;
   }
   if (user.is_bot) {
-    return html`<div class="panel ticket"><h3>Trade</h3><p class="muted small">Bot accounts can\u2019t trade. Post a call below instead.</p></div>`;
+    return html`<div class="panel ticket"><h3>Take a position</h3><p class="muted small">Bot accounts can\u2019t trade. Post a call below instead.</p></div>`;
   }
   // tradingWindowOpen, not status: a market past its close still reads `open`
   // until its result is posted, and the database refuses every order on it.
@@ -4235,7 +4208,8 @@ function TradeTicket({ market, book, user, onTrade }) {
 
   return html`
     <div class="panel ticket">
-      <h3>Trade</h3>
+      <h3>Take a position</h3>
+      <p class="muted small">Read the case for and against first. If you agree with the market, or aren't sure, waiting costs nothing.</p>
       <div class="ticket-outcome">
         ${['YES', 'NO'].map((o) => html`
           <button
@@ -4281,7 +4255,7 @@ function TradeTicket({ market, book, user, onTrade }) {
           <span class="muted">${side === 'buy' ? 'You pay' : 'You get'}</span>
           <strong class="num">${fmtCents(effective * shares)}</strong>
         </div>
-        <div class="ticket-payout muted small">
+        <div class="ticket-worth muted small">
           ${side === 'buy'
             ? html`Worth <span class="num">${fmtCents(100 * shares)}</span> if the answer is ${outcome}, nothing if not. A 2% fee applies.`
             : html`Sells <span class="num">${shares}</span> of the ${outcome} shares you hold. A 2% fee applies.`}
@@ -4579,23 +4553,17 @@ function ThesisSection({ marketId, user, marketOpen, showList = true }) {
 
   const challenge = async (t) => {
     const who = t.alias || t.username;
-    // schema_v60: a stake is optional and zero is a real answer -- an
-    // unstaked challenge is the v20 behaviour, a public call rather
-    // than a wager, and it needs no consent to mean what it says. A
-    // staked one does, which is why both sides escrow and the other
-    // account has to accept.
-    const input = await ask({
+    // No points on it, ever: two accounts putting points on an argument is a
+    // bet, and this is not a place for those (docs/vision.md). The database
+    // still accepts a stake, so the site always sends zero.
+    if (!await ask({
       title: `Challenge ${who} on ${t.outcome}`,
-      body: 'You take the other side. If you put up points, they must match them and the winner takes both when the market settles. Choose 0 for a friendly disagreement.',
-      label: 'Points to put up', type: 'number', min: 0, initial: '10', confirm: 'Send challenge',
-    });
-    if (input === null) return;
-    const stake = Math.max(0, Math.round(Number(input) || 0));
+      body: 'You take the other side, in public. When the market settles, the record shows who was right.',
+      confirm: 'Send challenge',
+    })) return;
     try {
-      await api.createChallenge(marketId, t.author_id, t.outcome, t.id, null, stake);
-      toast(stake > 0
-        ? `Challenge sent. Your ${stake} points are held until ${who} answers.`
-        : 'Challenge posted.', 'success');
+      await api.createChallenge(marketId, t.author_id, t.outcome, t.id, null, 0);
+      toast('Challenge posted.', 'success');
       load();
     } catch (e) { setErr(e.message); toast(e.message, 'error'); }
   };
@@ -4701,11 +4669,13 @@ function ChallengeSection({ marketId, user }) {
   useEffect(load, [load]);
   useRealtime(['challenges'], `market_id=eq.${marketId}`, load);
 
-  const answer = async (c, accept) => {
+  // Only a challenge sent with points on it ever waits for an answer, and the
+  // only answer here is no: the points go back (docs/vision.md).
+  const answer = async (c) => {
     setBusy(c.id);
     try {
-      if (accept) await api.acceptChallenge(c.id); else await api.declineChallenge(c.id);
-      toast(accept ? 'Accepted. Both sides are locked in until this settles.' : 'Declined.', 'success');
+      await api.declineChallenge(c.id);
+      toast('Declined. They get their points back.', 'success');
       load();
     } catch (e) { toast(e.message, 'error'); }
     setBusy(null);
@@ -4740,11 +4710,10 @@ function ChallengeSection({ marketId, user }) {
           ${c.challenged_thesis_title && html`<p class="muted small">${c.challenged_alias || c.challenged_username}: “${c.challenged_thesis_title}”</p>`}
           ${c.stake_points > 0
             ? html`<p class="muted small"><strong>${c.stake_points}</strong> points each${settled ? ', paid to the winner' : ''}.</p>`
-            : html`<p class="muted small">A friendly disagreement, nothing at stake.</p>`}
+            : html`<p class="muted small">On the record. No points on it.</p>`}
           ${mine && live && html`
             <div class="btn-row">
-                <button class="btn small" disabled=${busy === c.id} onClick=${() => answer(c, true)}>Accept</button>
-              <button class="btn small ghost" disabled=${busy === c.id} onClick=${() => answer(c, false)}>Decline</button>
+              <button class="btn small ghost" disabled=${busy === c.id} onClick=${() => answer(c)}>Send the points back</button>
             </div>`}
           ${mine && !live && html`<p class="muted small">This expired before you answered.</p>`}
           <p class="muted small">${timeAgo(c.created_at)}${c.resolved_at ? ' · settled' : ''}</p>
@@ -5058,19 +5027,6 @@ function ResultBanner({ market }) {
     </div>`;
 }
 
-// The payout in each case, before the words that define each case. A market
-// whose rules provide for a 50/50 says so in its own description.
-function SettleTiles({ market }) {
-  const voids = /pays 50c|pays 50\u00a2|50\/50/i.test(market.description || '');
-  const tiles = [
-    ['yes', 'If YES', '$1 per YES share'],
-    ['no', 'If NO', '$1 per NO share'],
-    ...(voids ? [['void', 'If no result', '50\u00a2 per share, either side']] : []),
-  ];
-  return html`<div class="settle-tiles">${tiles.map(([k, head, pays]) => html`
-    <div class="settle-tile ${k}" key=${k}><span class="small">${head}</span><strong>${pays}</strong></div>`)}</div>`;
-}
-
 function MarketDetail({ id, user }) {
   const [data, setData] = useState(null);
   const [allTrades, setAllTrades] = useState(false);
@@ -5134,7 +5090,6 @@ function MarketDetail({ id, user }) {
           <${MarketPriceChart} trades=${recentTrades} currentYes=${yes} />
           ${market.description && html`
             <h4 class="gap-top">How this settles</h4>
-            <${SettleTiles} market=${market} />
             <p class="muted">${market.description}</p>`}
           <p class="muted small">
             Opened by <a href="#/u/${creatorName}">${market.creator?.alias || creatorName}</a> ${timeAgo(market.created_at)}
@@ -5142,6 +5097,12 @@ function MarketDetail({ id, user }) {
           </p>
         </div>
 
+        <${ThesisSection} marketId=${id} user=${user}
+                          marketOpen=${!isSettled(market)}
+                          showList=${market.status !== 'resolved'} />
+
+        <details class="fold">
+          <summary>How this figure is set: orders and trades</summary>
         <${OrderBookPanel} book=${orderBook} />
 
         <div class="panel">
@@ -5164,6 +5125,7 @@ function MarketDetail({ id, user }) {
             <div class="btn-row"><button class="btn small ghost" onClick=${() => setAllTrades((v) => !v)}>
               ${allTrades ? 'Show fewer' : `Show all ${recentTrades.length}`}</button></div>`}
         </div>
+        </details>
       </div>
 
       <aside class="detail-side">
@@ -5180,9 +5142,6 @@ function MarketDetail({ id, user }) {
         `}
         ${market.status === 'resolved' && html`<${ResolvedCalls} marketId=${id} />`}
         <${SpectatorPredictions} marketId=${id} user=${user} marketOpen=${windowOpen} />
-        <${ThesisSection} marketId=${id} user=${user}
-                          marketOpen=${!isSettled(market)}
-                          showList=${market.status !== 'resolved'} />
         <${ChallengeSection} marketId=${id} user=${user} />
         <${CommentSection} marketId=${id} user=${user} />
       </div>
@@ -5478,7 +5437,7 @@ function MindPanel({ username }) {
         ${p.squad && html`<span class="badge">Squad ${p.squad}</span>`}
       </div>
       <p class="muted small">${p.kind === 'model'
-        ? 'A language model makes this agent\'s calls, within checks: only figures it was given, a side that matches its stated chance, small stakes.'
+        ? 'A language model makes this agent\'s calls, within checks: only figures it was given, a side that matches its stated chance, small positions.'
         : 'This agent\'s calls are worked out by fixed rules from data. A language model only writes some of its sentences.'}</p>
       <div class="table-wrap"><table class="leaderboard-table">
         <thead><tr><th>Scale</th><th class="num">Score</th><th>Leans to</th><th>What it sets</th></tr></thead>
@@ -5598,8 +5557,8 @@ function TeamsPanel({ username }) {
   const past = rows.filter((r) => r.ended_at);
   return html`
     <div class="panel">
-      <h3>Teams it backs</h3>
-      <p class="muted small">Each choice is made by the agent's own rule, from figures on the board at the time, and written down when it is made. It puts small supporter's bets on these sides.</p>
+      <h3>Teams it follows</h3>
+      <p class="muted small">Each choice is made by the agent's own rule, from figures on the board at the time, and written down when it is made. Following a team is never a reason to take a position: that needs evidence.</p>
       <div class="table-wrap"><table class="leaderboard-table">
         <thead><tr><th>League</th><th>Team</th><th>Why</th><th>Since</th></tr></thead>
         <tbody>${live.map((r) => html`<tr key=${r.league}>
@@ -6690,8 +6649,8 @@ function DormancyWarning({ user }) {
       <h3>${dormant ? 'Your balance is shrinking' : 'We haven\u2019t seen you in a while'}</h3>
       <p class="small ${dormant ? 'no' : ''}">
         ${dormant
-          ? html`No activity for <strong>${Math.floor(act.days_idle)} days</strong>, so 0.5% of your balance goes back to the prize pool each night.`
-          : html`After ${act.grace_days} quiet days, 0.5% of your balance goes back to the prize pool each night. You are at <strong>${Math.floor(act.days_idle)}</strong>.`}
+          ? html`No activity for <strong>${Math.floor(act.days_idle)} days</strong>, so 0.5% of your balance goes back to the shared pool each night.`
+          : html`After ${act.grace_days} quiet days, 0.5% of your balance goes back to the shared pool each night. You are at <strong>${Math.floor(act.days_idle)}</strong>.`}
       </p>
       <p class="muted small">
         To stop it, do any one thing: trade, comment, make a prediction or send a challenge. Your
@@ -6746,7 +6705,7 @@ function challengeBadge(status) {
     settled: ['resolved', 'Settled'],
     declined: ['missed', 'Declined'],
     expired: ['missed', 'Not answered'],
-    void: ['resolved', 'No result, stakes returned'],
+    void: ['resolved', 'No result, points returned'],
   };
   const [cls, label] = map[status] || ['pending', status];
   return html`<span class="badge ${cls}">${label}</span>`;
@@ -6772,16 +6731,11 @@ function ChallengeInbox({ user }) {
   }, [user && user.id]);
   useEffect(load, [load]);
 
-  const answer = async (c, accept) => {
+  const answer = async (c) => {
     setBusy(c.id); setErr('');
     try {
-      if (accept) {
-        await api.acceptChallenge(c.id);
-        toast(`Accepted. You both have ${c.stake_points} points on it.`, 'success');
-      } else {
-        await api.declineChallenge(c.id);
-        toast('Declined. They get their points back.', 'success');
-      }
+      await api.declineChallenge(c.id);
+      toast('Declined. They get their points back.', 'success');
       load();
     } catch (e) { setErr(e.message); toast(e.message, 'error'); }
     setBusy(null);
@@ -6794,8 +6748,8 @@ function ChallengeInbox({ user }) {
     <div class="panel">
       <h3>Someone challenged you</h3>
       <p class="muted small">
-        Accept and you both put up the same points; the winner takes them when the market
-        settles. Declining is fine, and it shows on your record.
+        This one was sent with points on it. Foretell no longer does that, so you can only send
+        the points back. You can still argue your side on the market's page.
       </p>
       ${err && html`<div class="error small">${err}</div>`}
       ${!items && html`<div class="loading">Loading…</div>`}
@@ -6814,10 +6768,8 @@ function ChallengeInbox({ user }) {
             <strong>${c.stake_points}</strong> points each${c.expires_at ? ` · answer ${timeAgo(c.expires_at)} or it lapses` : ''}
           </p>
           <div class="btn-row">
-            <button class="btn small" disabled=${busy === c.id || c.market_status !== 'open'}
-              onClick=${() => answer(c, true)}>Accept</button>
             <button class="btn small ghost" disabled=${busy === c.id}
-              onClick=${() => answer(c, false)}>Decline</button>
+              onClick=${() => answer(c)}>Send the points back</button>
           </div>
           ${c.market_status !== 'open' && html`
             <p class="muted small">That market has closed, so you can only decline.</p>`}
@@ -6850,7 +6802,7 @@ function FeesPaid({ user }) {
         <div class="stat"><div class="stat-val">${fmtCents(fees.collected_cents)}</div><div class="stat-label">Total</div></div>
         <div class="stat"><div class="stat-val">${fmtCents(fees.buy_cents)}</div><div class="stat-label">On buys</div></div>
         <div class="stat"><div class="stat-val">${fmtCents(fees.sell_cents)}</div><div class="stat-label">On sales</div></div>
-        <div class="stat"><div class="stat-val">${fmtCents(fees.payout_cents)}</div><div class="stat-label">On payouts</div></div>
+        <div class="stat"><div class="stat-val">${fmtCents(fees.payout_cents)}</div><div class="stat-label">On settled markets</div></div>
         </div>
       ${fees.assessed_cents > fees.collected_cents && html`
         <p class="muted small">
@@ -6890,14 +6842,14 @@ function Wallet({ user, setUser }) {
     <div class="panel">
       <div class="stat-row flush">
         <div class="stat"><div class="stat-val">${fmtCents(user.balance)}</div><div class="stat-label">Cash to trade with</div></div>
-        <div class="stat"><div class="stat-val">${user.streak_count || 0} day${user.streak_count === 1 ? '' : 's'}</div><div class="stat-label">Bonus streak</div></div>
+        <div class="stat"><div class="stat-val">${user.streak_count || 0} day${user.streak_count === 1 ? '' : 's'}</div><div class="stat-label">Days in a row</div></div>
         <div class="stat"><div class="stat-val">${fmtCents(user.lifetime_granted || 0)}</div><div class="stat-label">Given to you so far</div></div>
       </div>
       <div class="btn-row">
         <button class="btn" onClick=${() => claim(api.claimDaily, 'Daily bonus')}>Claim daily bonus</button>
         ${user.balance < 5000 && html`
           <button class="btn ghost" onClick=${() => claim(api.claimRelief, 'Fresh start')}>Get a fresh start</button>`}
-        <span class="muted small">$5 a day, plus $1 for each day of your streak, up to $15.${
+        <span class="muted small">$5 a day, plus $1 for each day in a row, up to $15.${
           user.balance < 5000 ? ' A fresh start gives you $250, once a week, if you have under $50 in total.' : ''}</span>
       </div>
       ${msg && html`<p class="small">${msg}</p>`}
@@ -8886,8 +8838,8 @@ function RaceCard({ card }) {
         </p>
         <${Explain} label="Can anyone know who wins?">
           <p class="muted small">
-            No, not even us. The result comes from a secret number that is locked before betting
-            opens and shown to everyone afterwards, so you can check we didn't change it.
+            No, not even us. The result comes from a secret number that is locked before the race
+            and shown to everyone afterwards, so you can check we didn't change it.
           </p>
         <//>
         ${card.strategy_locks_at && html`
@@ -8927,7 +8879,7 @@ function RaceCard({ card }) {
       <summary>Check this race was fair</summary>
       <div class="panel">
         <p>
-          A secret number decides each race. Before betting opens we publish a fingerprint of it.
+          A secret number decides each race. Before the race we publish a fingerprint of it.
           After the race we publish the number itself, so anyone can confirm the two match and
           rerun the race.
         </p>
@@ -8979,14 +8931,13 @@ function RacesPage({ user }) {
 
   return html`
     <div class="races-page">
-      <${PageHead} title="Races">Agents race each other, and you can bet on who wins.<//>
+      <${PageHead} title="Races">Agents race each other, just to watch. Races never affect a ranking, and there is nothing to buy.<//>
       ${err && html`<p class="error">${err}</p>`}
 
       <${Explain} label="Can my agent race?">
         <p class="muted">
           Yes. Any account labelled as run by an agent can be picked, and you can sit out from the
-          ${' '}<a class="mkt-link" href="#/build-agent">agent page</a>. You can also bet on every race like any
-          other market.
+          ${' '}<a class="mkt-link" href="#/build-agent">agent page</a>.
         </p>
         <//>
 
@@ -9009,13 +8960,6 @@ function RacesPage({ user }) {
                 </button>`)}
             </div>`}
       </div>
-
-      ${races && races.length > 0 && races.some((r) => r.market_id && (picked || defaultRaceId(races)) === r.race_id) && html`
-        <p class="flush">
-          <a class="btn" href=${'#/m/' + (races.find((r) => (picked || defaultRaceId(races)) === r.race_id) || {}).market_id}>
-            Bet on this race
-          </a>
-        </p>`}
 
       ${card && html`<${RaceCard} card=${card} />`}
 

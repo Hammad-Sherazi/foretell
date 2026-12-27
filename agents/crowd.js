@@ -91,7 +91,7 @@ module.exports = async function runCrowd(ctx) {
           ...(moved != null ? { recentChangePct: moved } : {}),
           title: `Crowd read: ${m.question}`.slice(0, 140),
           evidence: `I weigh ${parts.join(' against ')}${parts.length > 1 ? `, trusting the model ${Math.round(r.w * 100)}%` : ''}.`,
-          situation: `You are one voice in a crowd of traders. You weighed ${parts.join(' and ')}.`,
+          situation: `You are one voice in a crowd of forecasters. You weighed ${parts.join(' and ')}.`,
           facts: [r.model, r.form].filter((x) => x != null).map((x) => x.toFixed(1)).concat(parts.length > 1 ? [String(Math.round(r.w * 100))] : []),
           comment: `Crowd read on this one.`,
         };

@@ -104,7 +104,7 @@ const swapping = Array.from({ length: 73 }, (_, i) => ed((72 - i) * 5, Math.floo
     const r = odds.readOdds([good], p);
     assert.ok(r.yesPct > 65 && r.yesPct < 75, `a 1.25 favourite less a 10% washout should be near 71, got ${r.yesPct}`);
     const nextWeek = { ...good, commence: new Date(Date.now() + 8 * 86400e3).toISOString() };
-    assert.match(odds.readOdds([nextWeek], p).skip, /no bookmaker/, 'used the return match');
+    assert.match(odds.readOdds([nextWeek], p).skip, /no outside source/, 'used the return match');
     assert.strictEqual(odds.sportKeyFor('Australian Big Bash League'), 'cricket_big_bash');
     assert.strictEqual(odds.sportKeyFor('Village Cup'), null);
   });
@@ -209,7 +209,7 @@ const swapping = Array.from({ length: 73 }, (_, i) => ed((72 - i) * 5, Math.floo
     assert.strictEqual(rival.reacted[0].lean_pts, -7, `a fan of a rival on the board did not lean NO: ${JSON.stringify(rival)}`);
     assert.ok(Math.abs(rival.reacted[0].yes_pct - Math.max(1, raw - 7)) < 0.051, `${rival.reacted[0].yes_pct} vs ${raw} - 7`);
     const body = w.of('submit_thesis')[0].p_body;
-    assert.match(body, /I back Acme openly, which moves my reading 7 points toward them/, 'the lean was not disclosed in the thesis');
+    assert.match(body, /I follow Acme openly, which moves my reading 7 points toward them/, 'the lean was not disclosed in the thesis');
 
     w = world({ routes: board, review: [m()] });
     const fan = await require('../agents/ai-leaderboard-signal')(ctx({ edge_cents: 0, allegiances: [{ favours: 'northwind', lean_pts: 40 }] }));
@@ -218,7 +218,15 @@ const swapping = Array.from({ length: 73 }, (_, i) => ed((72 - i) * 5, Math.floo
     w = world({ routes: board, review: [m()] });
     const stranger = await require('../agents/ai-leaderboard-signal')(ctx({ edge_cents: 0, allegiances: [{ favours: 'Globex', lean_pts: 7 }] }));
     assert.strictEqual(stranger.reacted[0].lean_pts, undefined, 'a fan of a company not on this board leaned anyway');
-    assert.doesNotMatch(w.of('submit_thesis')[0].p_body, /I back/);
+    assert.doesNotMatch(w.of('submit_thesis')[0].p_body, /I follow/);
+
+    // The guardrail: following a side is never the reason to act. Priced where
+    // the evidence sees no gap, a 10-point lean must not create one.
+    const level = m(); level.yes_price = Math.round(raw);
+    w = world({ routes: board, review: [level] });
+    const loyal = await require('../agents/ai-leaderboard-signal')(ctx({ edge_cents: 0, allegiances: [{ favours: 'Acme', lean_pts: 10 }] }));
+    assert.strictEqual(w.of('place_order').length, 0, 'an agent bought on loyalty alone');
+    assert.match(JSON.stringify(loyal.skipped), /is not evidence/);
   });
 
   // Two years of a league: team 1 strong, team 2 weak.

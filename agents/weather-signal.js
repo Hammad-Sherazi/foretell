@@ -21,6 +21,7 @@ const {
   marketsToReview, completeDirective,
   orderQty,
 } = require('./lib/foretell');
+const { weighChoices } = require('./lib/choices');
 const { thesisBody, factsFrom } = require('./lib/voice');
 const { modelMaxTemps, DEFAULT_MODELS } = require('./lib/openmeteo');
 const { consensusFrom, probabilityYes } = require('./lib/weather');
@@ -99,7 +100,7 @@ module.exports = async function runWeatherSignal({ supabaseUrl, headers, config,
         continue;
       }
 
-      // Bet the direction of our own disagreement: if we price YES
+      // The direction of our own disagreement: if we price YES
       // higher than the market does, we want YES.
       const outcome = gapPts > 0 ? 'YES' : 'NO';
 
@@ -120,10 +121,16 @@ module.exports = async function runWeatherSignal({ supabaseUrl, headers, config,
         + `${freshCents}% for ${direction}, where the market has it at ${marketCents}c.`
         + spreadLine;
 
+      const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
+        marketYes: marketCents, outcome, yesPct: freshCents, evidence: body,
+      });
+      if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
+      const worth = outcome === 'YES' ? freshCents : 100 - freshCents;
+
       const thesis = await submitThesis(supabaseUrl, headers, {
         title: `${params.city} ${params.target_date}: models now say about ${freshCents}c`,
         body: await thesisBody({
-          slug, marketId: m.id, baselineBody: body,
+          slug, marketId: m.id, baselineBody: `${body}\n\n${choice.note}`,
           situation: `A market asks about the maximum temperature in ${params.city} on ${params.target_date}. `
             + `A fresh multi-model read prices it at ${freshCents}%, against the market's ${m.yes_price}.`,
           facts: factsFrom(freshCents, m.yes_price),
@@ -133,7 +140,7 @@ module.exports = async function runWeatherSignal({ supabaseUrl, headers, config,
 
       await placeOrder(supabaseUrl, headers, {
         marketId: m.id, outcome, side: 'buy',
-        price: leanFromMarket(m.yes_price, outcome), qty: orderQty(config, 5),
+        price: Math.min(worth, leanFromMarket(m.yes_price, outcome)), qty: orderQty(config, 5), basis: choice.basis,
       });
 
       const target = await banterTarget(supabaseUrl, headers, m.id, accountId, outcome);

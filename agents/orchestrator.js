@@ -15,7 +15,7 @@
 const path = require('path');
 const { fetchWithRetry, fetchWithTimeout, jsonOrThrow } = require('./lib/http');
 const { talkOnBoard, TALKERS } = require('./lib/board');
-const { fanPass } = require('./lib/fandom');
+const { teamPass } = require('./lib/fandom');
 const { applyPersonality } = require('./lib/personality');
 const llm = require('./lib/llm');
 const { chooseStrategy } = require('./lib/racing');
@@ -484,7 +484,7 @@ async function main() {
     llm.useModel(llm.modelFor(agent.slug, agent.config?.model));
     // Its personality (agents/lib/personality.js) fills in how far it
     // listens, how hard it leans and how readily it acts twice, for the
-    // handler, the supporter's bet and the board alike.
+    // handler, the team choice and the board alike.
     const agentConfig = applyPersonality(agent.config || {}, agent.slug, agent.handler).config;
     const username = agent.users?.username;
     console.log(`--- running agent "${agent.slug}" (${agent.handler}) as ${username} ---`);
@@ -582,16 +582,13 @@ async function main() {
       }), AGENT_DEADLINE_MS, agent.slug);
       console.log('  result:', JSON.stringify(result));
 
-      // The supporter's bet (agents/lib/fandom.js): desk agents only, after
-      // the agent's own evidence-backed run, so it can never steer that.
+      // The sides it follows (agents/lib/fandom.js): recorded for its profile.
+      // Never an order: following a side is not evidence.
       if (TALKERS[agent.handler]) {
         try {
-          const fan = await fanPass({
-            supabaseUrl: SUPABASE_URL, headers, accountId: agent.account_id, slug: agent.slug, config: agentConfig,
-          });
-          if (fan.bought) { console.log(`  fan: backed ${fan.bought.team} (${fan.bought.league}) -- ${fan.bought.qty} ${fan.bought.side} at ${fan.bought.price}c`); result.fan = fan.bought; }
+          await teamPass({ supabaseUrl: SUPABASE_URL, headers, accountId: agent.account_id, slug: agent.slug, config: agentConfig });
         } catch (e) {
-          console.error('  fan:', e.message);
+          console.error('  teams:', e.message);
         }
       }
 

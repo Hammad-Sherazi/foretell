@@ -237,12 +237,13 @@ async function run({ supabaseUrl, headers, config, accountId }) {
       // position taken by an agent that has no view, which is exactly
       // what this agent must never hold -- so if the second leg fails
       // the first is reported as an error rather than left standing as
-      // an accidental bet.
+      // an accidental position.
+      const basis = { role: 'liquidity', evidence: `quoting both sides around the published fair value for ${m.id}` };
       await placeOrder(supabaseUrl, headers, {
-        marketId: m.id, outcome: 'YES', side: 'buy', price: quote.yesBid, qty,
+        marketId: m.id, outcome: 'YES', side: 'buy', price: quote.yesBid, qty, basis,
       });
       await placeOrder(supabaseUrl, headers, {
-        marketId: m.id, outcome: 'NO', side: 'buy', price: quote.noBid, qty,
+        marketId: m.id, outcome: 'NO', side: 'buy', price: quote.noBid, qty, basis,
       });
       result.quoted.push({
         market: m.id,

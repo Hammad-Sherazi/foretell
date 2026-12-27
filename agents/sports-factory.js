@@ -287,7 +287,8 @@ module.exports = async function runSportsFactory({ supabaseUrl, headers, config,
       }),
       marketId: market.id, outcome: 'YES',
     });
-    await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome: 'YES', side: 'buy', price: probabilityToCents(homeWinPrior), qty: orderQty(config, 6) });
+    await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome: 'YES', side: 'buy', price: probabilityToCents(homeWinPrior), qty: orderQty(config, 6),
+    basis: { evidence: baselineBody, yesPct: probabilityToCents(homeWinPrior) } });
     await postComment(supabaseUrl, headers, {
       marketId: market.id, accountId,
       body: `Fixture's real: ${fixture.strHomeTeam} vs ${fixture.strAwayTeam}, kickoff ${fixture.dateEvent} ` +

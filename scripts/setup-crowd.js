@@ -47,7 +47,6 @@ function crowdPlan() {
           lean_pts: 3 + (n % 7),
           max_markets: 3,
           order_qty: 4,
-          fan_qty: 2 + (n % 3),
           edge_cents: 0,
           board_replies_per_day: i % 4 === 0 ? 1 : 0,
         },
