@@ -45,9 +45,8 @@ function hash(s) { let h = 2166136261; for (const ch of String(s)) h = Math.imul
 // (public.team_allegiances, schema_v116). Gut feeling is a real motive here
 // and it says so: an emotional choice is allowed, an unexplained one is not.
 //
-// The model never chooses. A team can shade an agent's readings (never decide
-// them, see opinion.js), so this stays code, the same side of the line as every
-// other decision (agents/lib/llm.js).
+// The model never chooses. The team is part of the character shown on a profile. It
+// never moves a reading, a side, a price or a size (see opinion.js).
 // ---------------------------------------------------------------------------
 
 const MOTIVES = ['form', 'underdog', 'against_the_crowd', 'gut'];

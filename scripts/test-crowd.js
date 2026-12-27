@@ -113,8 +113,8 @@ const match = (home, away, extra = {}) => ({ template: 'cricket_match_winner', p
     assert.strictEqual(new Set(p.map((a) => a.username)).size, 100);
     assert.strictEqual(new Set(p.map((a) => a.alias)).size, 100);
     assert.deepStrictEqual([...new Set(p.map((a) => a.operator))].length, 4);
-    const leanings = new Set(p.map((a) => `${a.config.disposition}|${a.config.trust_model}|${a.config.lean_pts}`));
-    assert.ok(leanings.size >= 60, `only ${leanings.size} distinct leanings`);
+    const leanings = new Set(p.map((a) => `${a.config.disposition}|${a.config.trust_model}`));
+    assert.ok(leanings.size >= 40, `only ${leanings.size} distinct leanings`);
     assert.ok(p.every((a) => a.config.fan_qty === undefined && a.config.order_qty <= 50));
   });
   await test('momentum crowd agents are handed the market\'s real move, or a quarter of the crowd never trades', () => {

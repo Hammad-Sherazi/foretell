@@ -14,9 +14,9 @@ async function test(name, fn) {
   await test('bad input is refused before anything is sent', () => {
     assert.throws(() => parseArgs([]), /slug/);
     assert.throws(() => parseArgs(['x']), /nothing to change/);
-    assert.throws(() => parseArgs(['x', '--favour', 'Heat']), /Name:points/);
-    assert.throws(() => parseArgs(['x', '--favour', 'Heat:40']), /1 to 10/);
-    assert.deepStrictEqual(parseArgs(['x', '--on', '--favour', 'Brisbane Heat:6']).favours, [{ favours: 'Brisbane Heat', lean_pts: 6 }]);
+    assert.throws(() => parseArgs(['x', '--favour', '']), /needs a name/);
+    assert.throws(() => parseArgs(['x', '--favour', 'Heat:6']), /moves no number/);
+    assert.deepStrictEqual(parseArgs(['x', '--on', '--favour', 'Brisbane Heat']).favours, [{ favours: 'Brisbane Heat' }]);
     assert.throws(() => parseArgs(['x', '--qty', '80']), /1 to 50/);
     assert.throws(() => parseArgs(['x', '--model', 'gpt']), /vendor\/model/);
     assert.deepStrictEqual(parseArgs(['x', '--qty', '20', '--markets', '10']).set, { order_qty: 20, max_markets: 10 });
@@ -30,8 +30,8 @@ async function test(name, fn) {
       return { ok: true, status: 200, text: async () => JSON.stringify([row]) };
     };
     try {
-      const line = await main(['cricket-signal-agent', '--on', '--favour', 'Brisbane Heat:6'], { SUPABASE_URL: 'http://db', SUPABASE_SERVICE_ROLE_KEY: 'k' });
-      assert.strictEqual(line, 'cricket-signal-agent: on, backs Brisbane Heat (+6)');
+      const line = await main(['cricket-signal-agent', '--on', '--favour', 'Brisbane Heat'], { SUPABASE_URL: 'http://db', SUPABASE_SERVICE_ROLE_KEY: 'k' });
+      assert.strictEqual(line, 'cricket-signal-agent: on, follows Brisbane Heat');
       assert.strictEqual(patched.config.sportmonks_api_key, 'secret', 'the API key was dropped from config');
       assert.strictEqual(patched.config.disposition, 'contrarian');
       assert.doesNotMatch(line, /secret/, 'a key was printed');

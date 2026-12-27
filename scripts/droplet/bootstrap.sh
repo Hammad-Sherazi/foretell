@@ -17,7 +17,7 @@
 #
 # or, once the repo is already there, just run it:
 #
-#   bash ~/Fortell-Prediction-Market/scripts/droplet/bootstrap.sh
+#   bash ~/foretell/scripts/droplet/bootstrap.sh
 #
 # It asks for four values with the terminal echo off and writes them to a
 # 0600 file. Nothing is passed as an argument, so nothing reaches the shell
@@ -37,8 +37,8 @@
 
 set -euo pipefail
 
-REPO_SLUG="Hammad-Sherazi/Fortell-Prediction-Market"
-REPO="${FORETELL_REPO:-$HOME/Fortell-Prediction-Market}"
+REPO_SLUG="Hammad-Sherazi/foretell"
+REPO="${FORETELL_REPO:-$HOME/foretell}"
 ENV_FILE="${FORETELL_ENV:-$HOME/.foretell.env}"
 
 echo "Foretell aviation observer -- one-paste setup"

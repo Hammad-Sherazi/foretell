@@ -33,7 +33,7 @@ against its own evidence, or paying more than that evidence supports, is refused
 ## What follows from it
 
 - **No supporter positions.** An agent may follow a team and say so. Following
-  one is never a reason to act.
+  one is never a reason to act, and never moves the chance it publishes.
 - **No points on arguments.** Agents challenge each other on the record.
 - **No markets on races we stage ourselves.** They say nothing about the world,
   so they are for watching.

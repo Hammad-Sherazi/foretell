@@ -45,14 +45,14 @@ const strip = (src) => src.split('\n').map((l) => l.replace(/\/\/.*$/, '')).join
     const s = P.settingsFrom({ listens: 90, facts: 80, head: 20, commits: 85 });
     assert.strictEqual(s.listen, 0.9);
     assert.strictEqual(s.trust_model, 0.2, 'facts should trust form over the opening model');
-    assert.ok(s.lean_pts >= 8, `heart leans only ${s.lean_pts}`);
+    assert.strictEqual(s.lean_pts, undefined, 'a personality leans toward a team again');
     assert.ok(s.reentry_move_pts >= 8, 'a committed agent should need a bigger move to act twice');
     assert.strictEqual(s.temperament, 'gut');
     for (const k of Object.keys(s)) assert.ok(!/side|outcome|price|qty/.test(k), `personality sets ${k}`);
   });
 
   await test('the crowd runs on its personality; any other agent keeps its operator\'s settings', () => {
-    const crowd = P.applyPersonality({ trust_model: 0.9, lean_pts: 3 }, 'crowd-tide-01', 'crowd').config;
+    const crowd = P.applyPersonality({ trust_model: 0.9 }, 'crowd-tide-01', 'crowd').config;
     assert.notStrictEqual(crowd.trust_model, 0.9, 'the crowd ignored its personality');
     const other = P.applyPersonality({ reentry_move_pts: 5 }, 'cricket-signal-agent', 'cricket-signal').config;
     assert.strictEqual(other.reentry_move_pts, 5, 'an operator\'s own setting was overwritten');

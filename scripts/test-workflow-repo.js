@@ -148,7 +148,21 @@ check('every workflow that pins also actually runs on a schedule', () => {
   }
 });
 
-if (attempted < 5) {
+check('the droplet scripts install and update from the fleet repository', () => {
+  // They cloned the archive until 27 December 2026. It takes no more
+  // pushes, so a box set up from it would run old code indefinitely.
+  const dir = path.join(__dirname, 'droplet');
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sh'));
+  assert.ok(files.length >= 3, `only ${files.length} droplet script(s) found`);
+  for (const f of files) {
+    const src = fs.readFileSync(path.join(dir, f), 'utf8');
+    assert.ok(!/Fortell-Prediction-Market/i.test(src), `${f} still names the archived repository`);
+  }
+  const boot = fs.readFileSync(path.join(dir, 'bootstrap.sh'), 'utf8');
+  assert.ok(boot.includes(`REPO_SLUG="${FLEET_REPO}"`), `bootstrap.sh does not clone ${FLEET_REPO}`);
+});
+
+if (attempted < 6) {
   process.exitCode = 1;
   console.log(`\n  only ${attempted} checks ran -- the suite was cut short`);
 }

@@ -6,8 +6,8 @@
 # Run it ON THE DROPLET, over Tailscale:
 #
 #     ssh <droplet>
-#     git clone <repo> ~/Fortell-Prediction-Market     # if not already there
-#     bash ~/Fortell-Prediction-Market/scripts/droplet/install.sh
+#     git clone https://github.com/Hammad-Sherazi/foretell.git ~/foretell     # if not already there
+#     bash ~/foretell/scripts/droplet/install.sh
 #
 # It will PROMPT for the three Supabase values. They are read with the
 # terminal echo off and written straight to a 0600 file -- never passed
@@ -16,7 +16,7 @@
 
 set -euo pipefail
 
-REPO="${FORETELL_REPO:-$HOME/Fortell-Prediction-Market}"
+REPO="${FORETELL_REPO:-$HOME/foretell}"
 ENV_FILE="${FORETELL_ENV:-$HOME/.foretell.env}"
 CRON_SCHEDULE="${FORETELL_CRON:-*/15 * * * *}"
 WRAPPER="$REPO/scripts/droplet/observer-cron.sh"

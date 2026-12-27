@@ -151,10 +151,13 @@ const excused = (file, line) => EXCUSED.some(([f, l]) => f.test(file) && l.test(
     } finally { bind(require('../agents/lib/foretell').restGet); }
   });
 
-  await test('following a team can never reach an order', () => {
+  await test('following a team can never reach an order or a published chance', () => {
     const src = read('agents/lib/fandom.js').replace(/^\s*\/\/.*$/gm, '');
     assert.doesNotMatch(src, /placeOrder|place_order|postComment|submitThesis/);
-    assert.match(read('agents/lib/opinion.js'), /is not evidence, and without it there is no case/);
+    // Nor a published chance: a followed side is a sentence, never points.
+    for (const f of files('agents').filter((x) => x.endsWith('.js'))) {
+      assert.doesNotMatch(read(f).replace(/^\s*\/\/.*$/gm, ''), /lean_pts|applyLean/, `${f} moves a reading toward a side`);
+    }
   });
 
   await test('no agent opens a market on a race, and nobody can put points on a challenge', () => {
