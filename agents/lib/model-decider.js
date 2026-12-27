@@ -78,7 +78,7 @@ function buildPrompt({ name, typeName, personality, evidenceLines, voices = [] }
 
 // Pure: the checks. Returns the shape llm.judgeJson expects.
 // "I cannot say from this" is a valid answer: { thin: true }.
-function validateCall(obj, { facts = [] }) {
+function validateCall(obj, { facts = [], quotable = [] }) {
   if (obj && obj.yes_probability === null) return { ok: true, value: { thin: true } };
   const yes = Number(obj?.yes_probability);
   if (!Number.isFinite(yes) || yes < 1 || yes > 99) return { ok: false, reason: 'out_of_range' };
@@ -88,7 +88,7 @@ function validateCall(obj, { facts = [] }) {
   if (/https?:\/\/|www\./i.test(reason)) return { ok: false, reason: 'contained_url' };
   if (bettingLanguage(reason)) return { ok: false, reason: 'betting_language' };
   const allowed = [...facts.map(String), String(Math.round(yes))];
-  if (!llm.numbersAreGrounded(reason, allowed)) return { ok: false, reason: 'ungrounded_number' };
+  if (!llm.numbersAreGrounded(reason, [...allowed, ...quotable])) return { ok: false, reason: 'ungrounded_number' };
   if (!llm.citesAFact(reason, allowed)) return { ok: false, reason: 'cites_no_facts' };
   return { ok: true, value: { yesPct: Math.round(yes), reason } };
 }
@@ -147,7 +147,7 @@ async function decideMarket(ctx, market, read, opts = {}) {
   const context = { agent_slug: ctx.slug, market_id: market.id };
   const base = { name: opts.name || ctx.slug, typeName: opts.typeName, personality: opts.personality,
     evidenceLines: r.evidenceLines };
-  const validate = (o) => validateCall(o, { facts: r.facts });
+  const validate = (o) => validateCall(o, { facts: r.facts, quotable: r.quotable });
 
   const first = await llm.judgeJson({ prompt: buildPrompt(base), validate, context });
   const voices = (await influence.loadVoices(ctx, market.id)).filter((v) => Number(v.weight) > 0);
@@ -157,7 +157,7 @@ async function decideMarket(ctx, market, read, opts = {}) {
     // Having been shown the other forecasters' numbers, it may quote them.
     const heardFacts = voices.slice(0, MAX_VOICES).flatMap((v) => [Math.round(Number(v.yes_pct)), v.record_n].filter((x) => x != null));
     const second = await llm.judgeJson({ prompt: buildPrompt({ ...base, voices }), context,
-      validate: (o) => validateCall(o, { facts: [...r.facts, ...heardFacts] }) });
+      validate: (o) => validateCall(o, { facts: [...r.facts, ...heardFacts], quotable: r.quotable }) });
     if (second.value && !second.value.thin) { firstYes = first.value.yesPct; final = second; }
   }
 

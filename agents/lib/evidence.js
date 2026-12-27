@@ -92,7 +92,10 @@ function marketEvidence(market) {
     lines.push(`About ${hours} hour${hours === 1 ? '' : 's'} remain${hours === 1 ? 's' : ''}.`);
     facts.push(hours); evidence.hours_left = hours;
   }
-  return { evidenceLines: lines, facts: facts.filter((x) => Number.isFinite(Number(x))), evidence, title: `Model call: ${market.question}` };
+  // The question is shown to the model too, so its figures ("in 24 hours", a
+  // date) may be repeated. They are not evidence: a reason still has to quote a fact.
+  const quotable = String(market?.question || '').match(/\d[\d,]*(?:\.\d+)?/g) || [];
+  return { evidenceLines: lines, facts: facts.filter((x) => Number.isFinite(Number(x))), quotable, evidence, title: `Model call: ${market.question}` };
 }
 
 module.exports = { marketEvidence };
