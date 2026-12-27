@@ -12054,10 +12054,16 @@ still exports nothing that yields a side, and `judgeJson()` only parses an
 answer and hands it to the caller's own check. `agents/lib/model-decider.js`
 is the one place a model's answer becomes a position, and only
 `cricket-judge.js`, `captain.js` and the preacher (which never buys) use
-it. The checks: a chance of 1-99, a side consistent with it against the
-market price, at least 3 points of edge, and a reason under 300
-characters that quotes only figures it was given. Refusals are public
-(`model_decisions`). Stakes: at most 5 shares at its own stated chance,
+it. **The model is never shown the market price or the opening
+probability.** Shown them, it repeated them: on the first live run (27
+December) 31 of 32 captain answers landed within 3 points of the price.
+It is given the figures the market was opened from (`lib/evidence.js`)
+and asked for its own chance, and code then compares that with the price:
+3 or more points above is YES, below is NO, closer than that it waits.
+Football markets publish only an opening price, so model agents skip
+them. The checks: a chance of 1-99 (or null, meaning too thin to say)
+and a reason under 300 characters that quotes only figures it was given.
+Waits and refusals are public (`model_decisions`), with the number. Stakes: at most 5 shares at its own stated chance,
 so the price paid is the forecast scored. `scripts/test-agent-minds.js`
 fails if anything else reaches the decider or calls `judgeJson`.
 Decisions use paid models only and may run past the ramp's daily call

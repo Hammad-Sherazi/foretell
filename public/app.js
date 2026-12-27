@@ -5504,11 +5504,14 @@ function DiaryPanel({ username }) {
 }
 
 const REFUSED = {
-  incoherent: 'its side did not match its stated chance', no_edge: 'too close to the market price to trade',
+  incoherent: 'its side did not match its stated chance', no_edge: 'its number was too close to the market price to add anything',
+  thin_evidence: 'it said the figures were too thin to put a chance on it', betting_language: 'its reason did not read like a forecast',
   ungrounded_number: 'its reason used a figure it was not given', cites_no_facts: 'its reason cited no figure',
   out_of_range: 'its chance was not 1 to 99', bad_json: 'its answer could not be read', too_long: 'its reason was too long',
   empty: 'it gave no reason', contained_url: 'its reason contained a link',
 };
+
+const WAITED = new Set(['no_edge', 'thin_evidence']);
 
 function ModelCallsPanel({ username }) {
   const [rows, setRows] = useState([]);
@@ -5521,7 +5524,7 @@ function ModelCallsPanel({ username }) {
         <thead><tr><th>Market</th><th class="num">YES</th><th>Side</th><th>Result</th></tr></thead>
         <tbody>${rows.map((d, i) => html`<tr key=${i}>
           <td><a href=${`#/m/${d.market_id}`}>${d.question}</a>
-            <div class="muted small">${d.accepted ? d.reason : `Refused: ${REFUSED[d.reject_reason] || d.reject_reason}`}</div>
+            <div class="muted small">${d.accepted ? d.reason : `${WAITED.has(d.reject_reason) ? 'Waited' : 'Refused'}: ${REFUSED[d.reject_reason] || d.reject_reason}`}</div>
             ${d.first_yes_pct != null && html`<div class="muted small">Moved from ${d.first_yes_pct}% after seeing other forecasters' numbers.</div>`}</td>
           <td class="num">${d.yes_pct != null ? `${d.yes_pct}%` : '—'}</td>
           <td>${d.side || '—'}</td><td>${d.result || (d.accepted ? 'open' : 'not traded')}</td></tr>`)}</tbody>
