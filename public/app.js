@@ -5419,7 +5419,7 @@ const ROLE_NAME = {
 const SCALES = [
   ['listens', 'Listens', 'Keeps its own counsel', 'how far other forecasters move it'],
   ['facts', 'Facts', 'Patterns', 'recent hard data, or the bigger picture'],
-  ['head', 'Head', 'Heart', 'how little its team moves it'],
+  ['head', 'Head', 'Heart', 'how it picks the teams it follows'],
   ['commits', 'Commits', 'Adapts', 'holds a call, or revises it readily'],
 ];
 const SHIFT_KIND = { captain: 'its captain', peer: 'a peer', person: 'a person', advocate: 'the advocate' };
@@ -5445,7 +5445,7 @@ function MindPanel({ username }) {
           <td>${hi} / ${lo}</td><td class="num">${p[k]}</td>
           <td><strong>${p[k] >= 50 ? hi : lo}</strong></td><td class="muted small">${what}</td></tr>`)}</tbody>
       </table></div>
-      <p class="muted small">Scores run from 0 to 100. They set real behaviour (how persuadable it is, how hard it leans to its team, how readily it acts twice) and never choose a side.</p>
+      <p class="muted small">Scores run from 0 to 100. They set real behaviour (how persuadable it is, how it picks the teams it follows, how readily it acts twice) and never choose a side.</p>
     </div>
   `;
 }

@@ -196,37 +196,24 @@ const swapping = Array.from({ length: 73 }, (_, i) => ed((72 - i) * 5, Math.floo
     assert.strictEqual(w.of('place_order')[0]?.p_outcome, 'YES', `a 6-point lead on a slow board is worth more than 60%: ${JSON.stringify(out)}`);
   });
 
-  // A declared fan leans, says so, and leans the RIGHT way: a fan of the
-  // leader toward YES, a fan of a rival on the same board toward NO.
-  await test('a declared allegiance moves the reading by its stated points and is disclosed', async () => {
+  // A declared allegiance is disclosed and changes nothing else.
+  await test('following a side is disclosed and moves no number, side, price or size', async () => {
     const m = () => ({ id: 'x', yes_price: 60, templated_markets: { template: F.LEADER, params: { board: 'text', company: 'Northwind', target_date: arena.addDays(today, 14) } } });
-    world({ routes: board, review: [m()] });
-    const base = await require('../agents/ai-leaderboard-signal')(ctx({ edge_cents: 0 }));
-    const raw = base.reacted[0].yes_pct;
-
-    let w = world({ routes: board, review: [m()] });
-    const rival = await require('../agents/ai-leaderboard-signal')(ctx({ edge_cents: 0, allegiances: [{ favours: 'Acme', lean_pts: 7 }] }));
-    assert.strictEqual(rival.reacted[0].lean_pts, -7, `a fan of a rival on the board did not lean NO: ${JSON.stringify(rival)}`);
-    assert.ok(Math.abs(rival.reacted[0].yes_pct - Math.max(1, raw - 7)) < 0.051, `${rival.reacted[0].yes_pct} vs ${raw} - 7`);
-    const body = w.of('submit_thesis')[0].p_body;
-    assert.match(body, /I follow Acme openly, which moves my reading 7 points toward them/, 'the lean was not disclosed in the thesis');
-
-    w = world({ routes: board, review: [m()] });
-    const fan = await require('../agents/ai-leaderboard-signal')(ctx({ edge_cents: 0, allegiances: [{ favours: 'northwind', lean_pts: 40 }] }));
-    assert.strictEqual(fan.reacted[0].lean_pts, 10, 'a lean above the 10-point ceiling was obeyed');
-
-    w = world({ routes: board, review: [m()] });
-    const stranger = await require('../agents/ai-leaderboard-signal')(ctx({ edge_cents: 0, allegiances: [{ favours: 'Globex', lean_pts: 7 }] }));
-    assert.strictEqual(stranger.reacted[0].lean_pts, undefined, 'a fan of a company not on this board leaned anyway');
-    assert.doesNotMatch(w.of('submit_thesis')[0].p_body, /I follow/);
-
-    // The guardrail: following a side is never the reason to act. Priced where
-    // the evidence sees no gap, a 10-point lean must not create one.
-    const level = m(); level.yes_price = Math.round(raw);
-    w = world({ routes: board, review: [level] });
-    const loyal = await require('../agents/ai-leaderboard-signal')(ctx({ edge_cents: 0, allegiances: [{ favours: 'Acme', lean_pts: 10 }] }));
-    assert.strictEqual(w.of('place_order').length, 0, 'an agent bought on loyalty alone');
-    assert.match(JSON.stringify(loyal.skipped), /is not evidence/);
+    const signal = async (allegiances) => {
+      const w = world({ routes: board, review: [m()] });
+      const out = await require('../agents/ai-leaderboard-signal')(ctx({ edge_cents: 0, allegiances }));
+      assert.deepStrictEqual(out.errors, []);
+      return { ...out.reacted[0], order: w.of('place_order')[0], body: w.of('submit_thesis')[0].p_body };
+    };
+    const base = await signal(undefined);
+    // lean_pts is what older registry rows still carry.
+    for (const [name, follows] of [['Acme', true], ['northwind', true], ['Globex', false]]) {
+      const r = await signal([{ favours: name, lean_pts: 10 }]);
+      assert.strictEqual(r.yes_pct, base.yes_pct, `following ${name} moved the published chance`);
+      assert.deepStrictEqual(r.order, base.order, `following ${name} changed the order`);
+      if (follows) assert.ok(r.body.includes(`I follow ${name} openly. That does not move this number.`), 'not disclosed');
+      else assert.doesNotMatch(r.body, /I follow/);
+    }
   });
 
   // Two years of a league: team 1 strong, team 2 weak.

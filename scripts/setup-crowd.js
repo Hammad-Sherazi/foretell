@@ -3,9 +3,8 @@
 // Provisions the crowd: four teams of 25 agents, each team an operator
 // (public.operators) so a team can be handed to an owner later
 // (claim_operator, schema_v92). Every agent has its own leaning: a trading
-// style, how far it trusts the opening model over form, how hard it leans
-// toward its teams, and which side it supports in each league (dealt by
-// agents/lib/fandom.js from its slug).
+// style, how far it trusts the opening model over form, and which side it
+// follows in each league (agents/lib/fandom.js), which never moves a number.
 //
 // Runs where the service-role key already lives: the "Provision crowd"
 // workflow in GitHub Actions, or a terminal with both variables set. Safe to
@@ -44,7 +43,6 @@ function crowdPlan() {
         config: {
           disposition: DISPOSITIONS[n % 4],
           trust_model: Number(((n * 7) % 11 / 10).toFixed(1)),
-          lean_pts: 3 + (n % 7),
           max_markets: 3,
           order_qty: 4,
           edge_cents: 0,
