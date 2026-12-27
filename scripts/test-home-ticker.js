@@ -208,6 +208,30 @@ function stub({ coins = COINS_OK, news = NEWS_OK } = {}) {
     assert.strictEqual(res.body.topics.length, handler.TOPICS.length, 'the ticker keeps its shape');
   });
 
+  await test('a GDELT request that never answers cannot hold the prices', async () => {
+    // Production, 27 December 2026: no reply at all in 25s, because the
+    // deadline only stopped the NEXT topic from starting. The first count
+    // is kept: a cut-off must not discard what already arrived.
+    const realTopicMs = handler.CONFIG.topicMs;
+    handler.CONFIG.topicMs = 40;
+    stub();
+    const answered = global.fetch;
+    let asked = 0;
+    global.fetch = (url, opts) => {
+      if (url.startsWith('https://api.gdeltproject.org/') && ++asked > 1) return new Promise(() => {});
+      return answered(url, opts);
+    };
+    const res = fakeRes();
+    let guard;
+    try {
+      const hung = new Promise((_, reject) => { guard = setTimeout(() => reject(new Error('the reply hung')), 2000); });
+      await Promise.race([handler({}, res), hung]);
+    } finally { clearTimeout(guard); handler.CONFIG.topicMs = realTopicMs; }
+    assert.strictEqual(res.body.coins[0].usd, COINS_OK[handler.COINS[0].id].usd);
+    assert.deepStrictEqual(res.body.topics.map((t) => t.count), [42, null]);
+    assert.ok(res.body.errors.some((e) => /did not answer within/.test(e)));
+  });
+
   await test('every topic fits inside the real deadline', async () => {
     // The constraint that decides how many topics there are. Adding a
     // third fails here and says why, rather than quietly pinning the

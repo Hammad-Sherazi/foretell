@@ -67,7 +67,15 @@ const COINS = [
 const TOPICS = ['artificial intelligence', 'Federal Reserve'];
 const WINDOW_HOURS = 12;
 
-const CONFIG = { deadlineMs: 7000 };
+const CONFIG = { deadlineMs: 7000, topicMs: 8000 };
+
+function within(promise, ms) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`did not answer within ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
 
 // Every coin keeps its slot even when the fetch fails, so the client can
 // render the labels and show the prices as absent. A missing price must never
@@ -112,7 +120,10 @@ async function loadTopics() {
       continue;
     }
     try {
-      topics.push({ topic, count: await articleCount(topic, WINDOW_HOURS) });
+      // Bounded as well as skipped: one unanswered GDELT request is retried
+      // three times at 20s each, which held the whole reply for over 25s on
+      // 27 December 2026 while the prices sat ready.
+      topics.push({ topic, count: await within(articleCount(topic, WINDOW_HOURS), CONFIG.topicMs) });
     } catch (e) {
       errors.push(`${topic}: ${e.message}`);
       topics.push({ topic, count: null });

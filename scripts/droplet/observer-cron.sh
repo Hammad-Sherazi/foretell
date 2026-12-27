@@ -29,7 +29,7 @@
 
 set -uo pipefail
 
-REPO="${FORETELL_REPO:-$HOME/Fortell-Prediction-Market}"
+REPO="${FORETELL_REPO:-$HOME/foretell}"
 ENV_FILE="${FORETELL_ENV:-$HOME/.foretell.env}"
 LOG="${FORETELL_LOG:-$HOME/foretell-observer.log}"
 LOCK="${FORETELL_LOCK:-/tmp/foretell-observer.lock}"
