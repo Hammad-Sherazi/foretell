@@ -57,6 +57,7 @@ function stub({ markets = [MARKET], price = 66000, change = 3.2, theses = [] } =
     if (url.startsWith('https://api.coingecko.com/')) {
       return ok({ bitcoin: { usd: price, usd_24h_change: change } });
     }
+    if (url.includes('/rest/v1/markets?id=eq.')) return ok([{ status: 'open', yes_price: markets[0].yes_price }]);
     if (url.includes('/rest/v1/markets')) return ok(markets);
     if (url.includes('/rest/v1/theses')) return ok(theses);
     if (url.includes('/rpc/submit_thesis')) {

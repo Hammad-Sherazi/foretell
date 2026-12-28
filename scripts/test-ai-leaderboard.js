@@ -131,6 +131,7 @@ const swapping = Array.from({ length: 73 }, (_, i) => ed((72 - i) * 5, Math.floo
       }
       if (u.includes('/comments') && body) { calls.push(['comment', body[0]]); return reply([{}]); }
       if (u.includes('resolves_at=lte')) return reply(due[u.match(/template=eq\.(\w+)/)[1]] || []);
+      if (u.includes('markets?id=eq.')) return reply([{ status: 'open', yes_price: review[0]?.yes_price }]);
       if (u.includes('markets.status=eq.open')) return reply(open);
       if (/markets\?status=eq\.open&category=eq\./.test(u)) return reply(review);
       return reply([]);

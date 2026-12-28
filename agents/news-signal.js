@@ -17,6 +17,7 @@ const {
 } = require('./lib/foretell');
 const { weighChoices } = require('./lib/choices');
 const { thesisBody, factsFrom } = require('./lib/voice');
+const { stamp } = require('./lib/provenance');
 
 module.exports = async function runNewsSignal({ supabaseUrl, headers, config, accountId, slug}) {
   const maxMarkets = config?.max_markets ?? 3;
@@ -49,6 +50,7 @@ module.exports = async function runNewsSignal({ supabaseUrl, headers, config, ac
       // thesis counted over a different window than the market resolves
       // against is arguing about a different question.
       const marketWindow = windowHoursFor(params, m.question, windowHours);
+      const sources = [stamp('GDELT')];
       const count = await articleCount(params.query, marketWindow);
       const outcome = count >= params.threshold ? 'YES' : 'NO';
       const margin = Math.abs(count - params.threshold);
@@ -60,13 +62,11 @@ module.exports = async function runNewsSignal({ supabaseUrl, headers, config, ac
         + `vs. this market's ${params.threshold}-article threshold.`;
 
       const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
-
-        marketYes: m.yes_price, outcome, favours: outcome, evidence: baselineBody,
-
+        marketId: m.id, marketYes: m.yes_price, outcome, favours: outcome, evidence: baselineBody, sources,
+        // The count is a trailing one, so a count this near the bar could fall either side.
+        unclear: margin < Math.max(1, params.threshold * 0.1) ? `${count} articles is too close to the bar of ${params.threshold} to call` : null,
       });
-
       if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
-
 
       const thesis = await submitThesis(supabaseUrl, headers, {
         title: `Fresh count on "${params.query}": ${count} articles`,

@@ -24,6 +24,7 @@ const {
 } = require('./lib/foretell');
 const { bettingLanguage } = require('./lib/guardrail');
 const { thesisBody, factsFrom } = require('./lib/voice');
+const { stamp } = require('./lib/provenance');
 
 const TEMPLATE = 'policy_vote_occurred';
 
@@ -88,6 +89,7 @@ module.exports = async function runPolicyFactory({ supabaseUrl, headers, config,
     }
 
   try {
+    const sources = [stamp('congress.gov')];
     const bills = await recentBills(config.api_key, 20);
     // Avoid re-tracking a bill we already have an open market on.
     const alreadyTracked = await restGet(supabaseUrl, headers, `templated_markets?template=eq.${TEMPLATE}&select=params`);
@@ -128,7 +130,7 @@ module.exports = async function runPolicyFactory({ supabaseUrl, headers, config,
     const thesis = await submitThesis(supabaseUrl, headers, {
       title: `${bill.type} ${bill.number}: still short of a floor vote`,
       body: await thesisBody({
-        slug, marketId: market.id, baselineBody,
+        slug, marketId: market.id, baselineBody, sources,
         situation: `A market just opened asking whether ${bill.type} ${bill.number} gets a floor vote within `
           + `${Math.round(windowHours / 24)} days. congress.gov's action history shows no vote yet.`,
         facts: factsFrom(bill.number, Math.round(windowHours / 24)),
@@ -138,7 +140,7 @@ module.exports = async function runPolicyFactory({ supabaseUrl, headers, config,
     // Bid the agent's own number instead of a flat 60. Buying NO at
     // (100 - openCents) is the same view the opening price states.
     await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome: 'NO', side: 'buy', price: 100 - openCents, qty: orderQty(config, 6),
-    basis: { evidence: baselineBody, yesPct: openCents } });
+    basis: { evidence: baselineBody, sources, yesPct: openCents } });
     await postComment(supabaseUrl, headers, {
       marketId: market.id, accountId,
       body: `congress.gov's latest on ${bill.type} ${bill.number}: "${bill.latestAction?.text || 'unknown'}" ` +

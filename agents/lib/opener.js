@@ -9,10 +9,11 @@
 const { createTemplatedMarket, submitThesis, placeOrder, postComment, orderQty, thesisAllowance } = require('./foretell');
 const { probabilityToCents } = require('./probability');
 const { thesisBody } = require('./voice');
+const { sourceProblem } = require('./provenance');
 
 // spec: { question, description, researchNote, template, category, params,
 //   probability (0-1), resolvesAt, tradingClosesAt, title, evidence,
-//   situation, facts, comment }
+//   sources, situation, facts, comment }
 //
 // tradingClosesAt is for a question that starts being answered before it can
 // be settled, such as a match: schema_v110 stops trading then.
@@ -20,6 +21,8 @@ async function openMarket({ supabaseUrl, headers, config, accountId, slug }, spe
   if (!(spec.probability > 0 && spec.probability < 1)) {
     throw new Error(`an opening probability is required, got ${spec.probability}`);
   }
+  const unsourced = sourceProblem(spec.sources);
+  if (unsourced) throw new Error(`not opened: ${unsourced}`);
   const market = await createTemplatedMarket(supabaseUrl, headers, {
     question: spec.question, description: spec.description, researchNote: spec.researchNote,
     template: spec.template, category: spec.category, resolvesAt: spec.resolvesAt,
@@ -43,13 +46,13 @@ async function openMarket({ supabaseUrl, headers, config, accountId, slug }, spe
     marketId: market.id, outcome, title: spec.title,
     body: await thesisBody({
       slug, marketId: market.id, baselineBody: spec.evidence,
-      situation: spec.situation, facts: spec.facts,
+      situation: spec.situation, facts: spec.facts, sources: spec.sources,
     }),
   }));
   await step('order', () => placeOrder(supabaseUrl, headers, {
     marketId: market.id, outcome, side: 'buy',
     price: outcome === 'YES' ? cents : 100 - cents, qty: orderQty(config, 6),
-    basis: { evidence: spec.evidence, yesPct: cents },
+    basis: { evidence: spec.evidence, sources: spec.sources, yesPct: cents },
   }));
   await step('comment', () => postComment(supabaseUrl, headers, { marketId: market.id, accountId, body: spec.comment }));
   if (errors.length) made.error = errors.join('; ');

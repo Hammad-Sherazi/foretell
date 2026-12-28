@@ -16,6 +16,7 @@
 const { restGet, thesisAllowance } = require('./lib/foretell');
 const { tradeOpinion } = require('./lib/opinion');
 const { loadTeams } = require('./lib/fandom');
+const { stamp } = require('./lib/provenance');
 
 const MATCH = new Set(['cricket_match_winner', 'sports_match_winner']);
 
@@ -48,7 +49,7 @@ module.exports = async function runCrowd(ctx) {
   const { supabaseUrl, headers, config = {}, accountId, slug } = ctx;
   const result = { reacted: [], skipped: [], errors: [] };
   const rows = (await restGet(supabaseUrl, headers,
-    'markets?select=id,question,yes_price,no_price,closes_at,templated_markets!inner(template,params)&status=eq.open&limit=300')) || [];
+    'markets?select=id,question,created_at,yes_price,no_price,closes_at,templated_markets!inner(template,params)&status=eq.open&limit=300')) || [];
   const now = Date.now();
   const live = rows.filter((m) => {
     const closes = Date.parse(m.templated_markets?.params?.trading_closes_at || m.closes_at || '');
@@ -90,6 +91,7 @@ module.exports = async function runCrowd(ctx) {
           ...(moved != null ? { recentChangePct: moved } : {}),
           title: `Crowd read: ${m.question}`.slice(0, 140),
           evidence: `I weigh ${parts.join(' against ')}${parts.length > 1 ? `, trusting the model ${Math.round(r.w * 100)}%` : ''}.`,
+          sources: [stamp("this market's own record", m.created_at)],
           situation: `You are one voice in a crowd of forecasters. You weighed ${parts.join(' and ')}.`,
           facts: [r.model, r.form].filter((x) => x != null).map((x) => x.toFixed(1)).concat(parts.length > 1 ? [String(Math.round(r.w * 100))] : []),
           comment: `Crowd read on this one.`,

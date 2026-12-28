@@ -36,6 +36,7 @@ const {
   proposeResolution, submitThesis, placeOrder, postComment, orderQty, restGet,
 } = require('./lib/foretell');
 const { leadSentence } = require('./lib/voice');
+const { stamp, cite } = require('./lib/provenance');
 
 const TEMPLATE = 'quake_count';
 const CATEGORY = 'geophysical';
@@ -174,6 +175,7 @@ module.exports = async function runQuakeFactory({ supabaseUrl, headers, config, 
     const mag = cfg.min_magnitude;
     const perWindow = chosen.lambda.toFixed(2);
 
+    const sources = [stamp('USGS')];
     const baseline =
       `${box.label} has recorded ${chosen.rate.total} magnitude-${mag}+ events in the last `
       + `${cfg.lookback_days} days, which is ${perWindow} per ${cfg.window_hours}-hour window. `
@@ -228,13 +230,13 @@ module.exports = async function runQuakeFactory({ supabaseUrl, headers, config, 
       await submitThesis(supabaseUrl, headers, {
         marketId: market.id, outcome: side,
         title: `${box.label} runs ${perWindow} M${mag}+ per ${cfg.window_hours}h`,
-        body: (lead ? lead + ' ' : '') + baseline,
+        body: `${lead ? `${lead} ` : ''}${baseline} ${cite(sources)}`,
       });
       await placeOrder(supabaseUrl, headers, {
         marketId: market.id, outcome: side, side: 'buy',
         price: side === 'YES' ? chosen.cents : 100 - chosen.cents,
         qty: orderQty(config, 6),
-        basis: { evidence: baseline, yesPct: chosen.cents },
+        basis: { evidence: baseline, sources, yesPct: chosen.cents },
       });
       await postComment(supabaseUrl, headers, {
         marketId: market.id, accountId,

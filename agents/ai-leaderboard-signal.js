@@ -14,6 +14,7 @@ const { displayName, latestBoard, leaders, pairs } = require('./lib/arena');
 const { normalCdf } = require('./lib/probability');
 const { marketsToReview, completeDirective } = require('./lib/foretell');
 const { tradeOpinion } = require('./lib/opinion');
+const { stamp } = require('./lib/provenance');
 
 // A published interval is 95% wide: 1.96 standard errors each side.
 const errorOf = (r) => (r.lower === null || r.upper === null ? null : (r.upper - r.lower) / 3.92);
@@ -53,6 +54,7 @@ module.exports = async function runAiLeaderboardSignal(ctx) {
     if (!(days > 0)) { result.skipped.push({ id: m.id, reason: 'the date has passed' }); continue; }
     try {
       const out = await tradeOpinion(ctx, m, async () => {
+        const sources = [stamp('the public Arena leaderboard')];
         const read = leadRead(await latestBoard(p.board), p.company, await leaders(p.board), days);
         if (read.skip) return read;
         const lead = Math.round(Math.abs(read.margin));
@@ -66,6 +68,7 @@ module.exports = async function runAiLeaderboardSignal(ctx) {
           followContext: { contenders: [...new Set((read.board || []).map((r) => r.org))] },
           evidence: `${standing}, with ${read.rival.model} the closest model from anyone else. The top score here typically moves `
             + `about ${drift} points in ${left} day(s), and the board publishes its own margin of error. Both are in this number.`,
+          sources,
           situation: `${standing}. The top score typically moves about ${drift} points in ${left} days.`,
           facts: [lead, drift, left],
           comment: `${standing}. This board usually moves about ${drift} points in the time left.`,

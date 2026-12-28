@@ -27,6 +27,7 @@ const { modelMaxTemps, DEFAULT_MODELS } = require('./lib/openmeteo');
 const { consensusFrom, probabilityYes } = require('./lib/weather');
 const { probabilityToCents } = require('./lib/probability');
 const { thresholdDirection } = require('./lib/threshold');
+const { stamp } = require('./lib/provenance');
 
 module.exports = async function runWeatherSignal({ supabaseUrl, headers, config, accountId, slug }) {
   const maxMarkets = config?.max_markets ?? 3;
@@ -72,6 +73,7 @@ module.exports = async function runWeatherSignal({ supabaseUrl, headers, config,
         continue;
       }
 
+      const sources = [stamp('Open-Meteo')];
       const readings = await modelMaxTemps(
         params.latitude, params.longitude, params.target_date, models);
       const consensus = consensusFrom(readings);
@@ -122,7 +124,7 @@ module.exports = async function runWeatherSignal({ supabaseUrl, headers, config,
         + spreadLine;
 
       const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
-        marketYes: marketCents, outcome, yesPct: freshCents, evidence: body,
+        marketId: m.id, marketYes: marketCents, outcome, yesPct: freshCents, evidence: body, sources,
       });
       if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
       const worth = outcome === 'YES' ? freshCents : 100 - freshCents;

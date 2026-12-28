@@ -7,6 +7,9 @@ const path = require('path');
 const { RULE, bettingLanguage, checkRpc } = require('../agents/lib/guardrail');
 const { weighChoices, decideChoice, checkBasis, bind } = require('../agents/lib/choices');
 
+const { stamp } = require('../agents/lib/provenance');
+const sources = [stamp('a form table')];
+
 const ROOT = path.join(__dirname, '..');
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
 const files = (dir) => fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })
@@ -95,13 +98,14 @@ const excused = (file, line) => EXCUSED.some(([f, l]) => f.test(file) && l.test(
     const order = (o) => () => checkBasis({ side: 'buy', outcome: 'YES', price: 50, ...o });
     assert.throws(order({}), /no evidence/);
     assert.throws(order({ basis: { evidence: 'hunch', yesPct: 90 } }), /no evidence/);
-    assert.throws(order({ basis: { evidence: ev } }), /neither side/);
-    assert.throws(order({ basis: { evidence: ev, favours: 'NO' } }), /points to NO/);
-    assert.throws(order({ basis: { evidence: ev, yesPct: 40 } }), /costs more/);
-    assert.throws(order({ outcome: 'NO', price: 60, basis: { evidence: ev, yesPct: 60 } }), /costs more/);
-    order({ basis: { evidence: ev, yesPct: 60 } })();
-    order({ outcome: 'NO', price: 39, basis: { evidence: ev, yesPct: 60 } })();
-    order({ basis: { evidence: ev, favours: 'YES' } })();
+    assert.throws(order({ basis: { evidence: ev, sources } }), /neither side/);
+    assert.throws(order({ basis: { evidence: ev, sources, favours: 'NO' } }), /points to NO/);
+    assert.throws(order({ basis: { evidence: ev, sources, yesPct: 40 } }), /costs more/);
+    assert.throws(order({ outcome: 'NO', price: 60, basis: { evidence: ev, sources, yesPct: 60 } }), /costs more/);
+    order({ basis: { evidence: ev, sources, yesPct: 60 } })();
+    order({ outcome: 'NO', price: 39, basis: { evidence: ev, sources, yesPct: 60 } })();
+    order({ basis: { evidence: ev, sources, favours: 'YES' } })();
+    assert.throws(order({ basis: { evidence: ev, yesPct: 60 } }), /no source/);
     order({ side: 'sell' })();
   });
 
@@ -124,7 +128,7 @@ const excused = (file, line) => EXCUSED.some(([f, l]) => f.test(file) && l.test(
       for (const m of src.matchAll(/(?<!function )\bplaceOrder\((?!\))/g)) {
         calls++;
         const call = src.slice(m.index).split(/\}\)+;/)[0];
-        if (!/\bbasis\b/.test(call)) bare.push(`${f}: ${call.replace(/\s+/g, ' ').slice(0, 90)}`);
+        if (!/\bbasis\b/.test(call) || (f !== 'agents/market-maker.js' && !/\bsources\b|basis: choice\.basis/.test(call))) bare.push(`${f}: ${call.replace(/\s+/g, ' ').slice(0, 90)}`);
       }
     }
     assert.ok(calls >= 20, `only ${calls} orders found, so this is checking nothing`);
@@ -139,16 +143,18 @@ const excused = (file, line) => EXCUSED.some(([f, l]) => f.test(file) && l.test(
     assert.ok(!decideChoice({ outcome: 'YES', marketYes: 55 }).go, 'acted with no evidence');
     assert.ok(!decideChoice({ favours: 'NO', outcome: 'YES', marketYes: 55 }).go, 'acted against its evidence');
     const poor = { settled: 10, right: 3 };
+    const real = global.fetch;
     assert.ok(!decideChoice({ yesPct: 62, outcome: 'YES', marketYes: 55, record: poor }).go, 'a poor record changed nothing');
     assert.ok(decideChoice({ yesPct: 70, outcome: 'YES', marketYes: 55, record: poor }).go);
     try {
       bind(async () => [...Array(7).fill({ result: 'missed_it' }), ...Array(3).fill({ result: 'called_it' })]);
-      const w = await weighChoices({ accountId: 'a' }, { marketYes: 55, outcome: 'YES', yesPct: 62, evidence: 'a form table' });
+      const w = await weighChoices({ accountId: 'a' }, { marketId: 'm', marketYes: 55, outcome: 'YES', yesPct: 62, evidence: 'a form table', sources });
       assert.ok(!w.go && /3 of its last 10/.test(w.reason), JSON.stringify(w));
       bind(async () => { throw new Error('down'); });
-      const blind = await weighChoices({ accountId: 'a' }, { marketYes: 55, outcome: 'YES', yesPct: 62, evidence: 'a form table' });
+      global.fetch = async (u) => new Response(String(u).includes('markets?id=eq.') ? '[{"status":"open","yes_price":55}]' : '[]', { status: 200 });
+      const blind = await weighChoices({ accountId: 'a' }, { marketId: 'm', marketYes: 55, outcome: 'YES', yesPct: 62, evidence: 'a form table', sources });
       assert.ok(blind.go && blind.basis.yesPct === 62, 'an unreadable record stopped a supported call');
-    } finally { bind(require('../agents/lib/foretell').restGet); }
+    } finally { bind(require('../agents/lib/foretell').restGet); global.fetch = real; }
   });
 
   await test('following a team can never reach an order or a published chance', () => {

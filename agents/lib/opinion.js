@@ -17,8 +17,9 @@ const { thesisBody, factsFrom } = require('./voice');
 const { followedIn, disclosure } = require('./allegiance');
 const influence = require('./influence');
 const { weighChoices } = require('./choices');
+const { stamp } = require('./provenance');
 
-// read(): { skip } or { yesPct, title, evidence, situation, facts, comment,
+// read(): { skip } or { yesPct, title, evidence, sources, situation, facts, comment,
 // followContext? } where yesPct is the chance of YES out of 100. followContext is
 // merged over the market's params for an allegiance only (see allegiance.js),
 // e.g. the companies on a board today. It runs after the re-entry
@@ -46,6 +47,7 @@ async function tradeOpinion(ctx, market, read) {
   // Other forecasters' published numbers move it next, by how much this
   // agent listens (config.listen, from its personality) and by how much each
   // voice has earned (agents/lib/influence.js).
+  const heardAt = Date.now();
   const sway = config?.listen
     ? influence.swayReading({ reading: opinion.yesPct, voices: await influence.loadVoices(ctx, market.id), listen: config.listen })
     : null;
@@ -67,7 +69,8 @@ async function tradeOpinion(ctx, market, read) {
 
   // What it could do instead, weighed before it buys (agents/lib/choices.js).
   const choice = await weighChoices(ctx, {
-    marketYes: price, outcome: call.outcome, yesPct: opinion.yesPct, evidence: opinion.evidence,
+    marketId: market.id, marketYes: price, outcome: call.outcome, yesPct: opinion.yesPct, evidence: opinion.evidence,
+    sources: opinion.sources && [...opinion.sources, ...(swayNote ? [stamp("other forecasters' published numbers", heardAt)] : [])],
   });
   if (!choice.go) return { skipped: choice.reason };
 

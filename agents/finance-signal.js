@@ -22,6 +22,7 @@ const {
 const { weighChoices } = require('./lib/choices');
 const { thesisBody, factsFrom } = require('./lib/voice');
 const { thresholdDirection, thresholdOutcome } = require('./lib/threshold');
+const { stamp } = require('./lib/provenance');
 
 module.exports = async function runFinanceSignal({ supabaseUrl, headers, config, accountId, slug}) {
   // `skipped` is an array like every other signal handler, NOT null.
@@ -58,6 +59,7 @@ module.exports = async function runFinanceSignal({ supabaseUrl, headers, config,
     if (!gate.allow) { result.skipped.push({ id: m.id, reason: gate.reason }); continue; }
 
     try {
+      const sources = [stamp('Alpha Vantage')];
       const price = await currentQuote(params.symbol, config.api_key);
       // Which side this market's question is actually asking about -- a
       // "close below $X" market takes YES when the quote is UNDER the
@@ -68,6 +70,7 @@ module.exports = async function runFinanceSignal({ supabaseUrl, headers, config,
       const pctFromThreshold = Math.abs(price - params.threshold) / params.threshold * 100;
 
       const macro = await macroContextLine(config);
+      if (macro) sources.push(stamp('FRED'));
       const baselineBody = (gate.note ? gate.note + '\n\n' : '')
         + (directive?.market_id === m.id && directive.rationale
             ? `Looked at because the planner flagged it: ${directive.rationale}.\n\n` : '')
@@ -75,13 +78,10 @@ module.exports = async function runFinanceSignal({ supabaseUrl, headers, config,
         + `${price >= params.threshold ? 'above' : 'below'} the $${params.threshold} threshold.` + macro;
 
       const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
-
-        marketYes: m.yes_price, outcome, favours: outcome, evidence: baselineBody,
-
+        marketId: m.id, marketYes: m.yes_price, outcome, favours: outcome, evidence: baselineBody, sources,
+        unclear: pctFromThreshold < 0.5 ? `the price is within ${pctFromThreshold.toFixed(1)}% of the line` : null,
       });
-
       if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
-
 
       const thesis = await submitThesis(supabaseUrl, headers, {
         title: `${params.symbol} quote check: $${price}`,

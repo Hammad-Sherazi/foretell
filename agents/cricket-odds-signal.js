@@ -23,6 +23,7 @@ const { matchOutcomes } = require('./lib/teammatch');
 const { devig } = require('../lib/devig');
 const { marketsToReview, completeDirective } = require('./lib/foretell');
 const { tradeOpinion } = require('./lib/opinion');
+const { stamp } = require('./lib/provenance');
 
 // Our league names on the left, matched as words. The odds service splits
 // cricket by competition and has no "all cricket" key.
@@ -99,8 +100,9 @@ module.exports = async function runCricketOddsSignal(ctx) {
     if (!key) { result.skipped.push({ id: m.id, reason: `no price feed known for "${p.league_name}"` }); continue; }
     try {
       const out = await tradeOpinion(ctx, m, async () => {
-        if (!boards.has(key)) boards.set(key, h2hOdds(key, config.api_key, { regions: config.regions ?? 'uk' }));
-        const read = readOdds(await boards.get(key), p);
+        if (!boards.has(key)) boards.set(key, { sources: [stamp('a public price feed')], events: h2hOdds(key, config.api_key, { regions: config.regions ?? 'uk' }) });
+        const { sources, events } = boards.get(key);
+        const read = readOdds(await events, p);
         if (read.skip) return read;
         const pct = read.yesPct.toFixed(1);
         const washed = Math.round(read.washed * 100);
@@ -109,6 +111,7 @@ module.exports = async function runCricketOddsSignal(ctx) {
           title: `Outside prices make ${p.home} ${pct}%`,
           evidence: `${read.books} outside price source(s) on ${p.home} v ${p.away} (via a public price feed), with their margin taken out and a `
             + `${washed}% chance of no result allowed for.`,
+          sources,
           situation: `A market asks whether ${p.home} beat ${p.away}. ${read.books} outside price source(s), with the margin taken out, are the evidence.`,
           facts: [read.books],
           comment: `Read ${read.books} outside price source(s) and took their margin out.`,

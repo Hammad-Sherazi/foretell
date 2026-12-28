@@ -44,6 +44,7 @@ const { weighChoices } = require('./lib/choices');
 const { thesisBody, factsFrom } = require('./lib/voice');
 const { answerChallenges } = require('./lib/duel');
 const { racePass } = require('./lib/garage');
+const { stamp } = require('./lib/provenance');
 
 const CATEGORY = 'race';
 
@@ -83,6 +84,7 @@ module.exports = async function runRaceForecaster({ supabaseUrl, headers, config
     try {
       // The field's own records. A different table from the one the
       // opening price was computed off, which is the whole point.
+      const sources = [stamp("Foretell's race championship")];
       const board = await rpc(supabaseUrl, headers, 'race_championship', { p_limit: 100 }) || [];
       const byId = new Map(board.map((r) => [r.user_id, r]));
       const grid = Array.isArray(params.grid) ? params.grid : [];
@@ -136,7 +138,7 @@ module.exports = async function runRaceForecaster({ supabaseUrl, headers, config
         + `${decision.reason}.`;
 
       const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
-        marketYes: m.yes_price ?? 50, outcome: decision.outcome, yesPct: evidence, evidence: baselineBody,
+        marketId: m.id, marketYes: m.yes_price ?? 50, outcome: decision.outcome, yesPct: evidence, evidence: baselineBody, sources,
       });
       if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
 

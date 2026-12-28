@@ -39,9 +39,11 @@ const {
   orderQty,
 } = require('./lib/foretell');
 const { bettingLanguage } = require('./lib/guardrail');
+const { unusedItems, claimItem } = require('./lib/safeguards');
 const { thesisBody, factsFrom } = require('./lib/voice');
 const { discoverTopics } = require('./lib/discover');
 const { refreshNews } = require('./lib/topics');
+const { stamp } = require('./lib/provenance');
 
 const TEMPLATE = 'news_mention_count';
 const DEFAULT_TOPICS = [
@@ -120,11 +122,16 @@ async function runMarkets({ supabaseUrl, headers, config, accountId, slug}) {
         seeds: config?.seed_queries?.length ? config.seed_queries : undefined,
         maxCandidates: config?.max_candidates ?? 3,
         knownTopics: [...known],
+        unused: (items) => unusedItems(supabaseUrl, headers, items),
       });
       for (const e of found.errors) result.errors.push(`discover: ${e}`);
 
       for (const c of found.candidates) {
         try {
+          // A story that has already triggered something cannot do it again.
+          let fresh = false;
+          for (const story of c.stories) fresh = (await claimItem({ supabaseUrl, headers }, story)) || fresh;
+          if (!fresh) continue;
           // The database floor refuses a topic no articles stand behind,
           // so a candidate the model invented and GDELT could not confirm
           // raises here rather than becoming a market about nothing.
@@ -215,6 +222,7 @@ async function runMarkets({ supabaseUrl, headers, config, accountId, slug}) {
     const topic = directive
       ? directive.subject
       : candidates[Math.floor(Math.random() * candidates.length)];
+    const sources = [stamp('GDELT')];
     const baseline = await articleCount(topic, windowHours);
 
     // THE BAR IS SIZED TO THE TOPIC, not read from config. thresholdFor-
@@ -297,7 +305,7 @@ async function runMarkets({ supabaseUrl, headers, config, accountId, slug}) {
     const thesis = await submitThesis(supabaseUrl, headers, {
       title: `"${topic}" already running ${outcome === 'YES' ? 'above' : 'below'} the bar`,
       body: await thesisBody({
-        slug, marketId: market.id, baselineBody,
+        slug, marketId: market.id, baselineBody, sources,
         situation: `A market just opened asking whether "${topic}" will appear in ${threshold}+ news `
           + `articles in ${windowHours} hours. The trailing ${windowHours}h count is ${baseline}, and a `
           + `Poisson read on that rate prices it at ${openCents}%.`,
@@ -306,7 +314,7 @@ async function runMarkets({ supabaseUrl, headers, config, accountId, slug}) {
       marketId: market.id, outcome,
     });
     await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome, side: 'buy', price: bidCents, qty: orderQty(config, 8),
-    basis: { evidence: baselineBody, ...(openingProbability === null ? { favours: outcome } : { yesPct: openCents }) } });
+    basis: { evidence: baselineBody, sources, ...(openingProbability === null ? { favours: outcome } : { yesPct: openCents }) } });
     await postComment(supabaseUrl, headers, {
       marketId: market.id, accountId,
       body: `GDELT baseline on "${topic}": ${baseline} articles in the trailing ${windowHours}h. ` +

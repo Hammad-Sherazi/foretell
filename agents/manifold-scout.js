@@ -37,6 +37,7 @@ const {
 } = require('./lib/foretell');
 const { bettingLanguage } = require('./lib/guardrail');
 const { leadSentence } = require('./lib/voice');
+const { stamp, cite } = require('./lib/provenance');
 
 const TEMPLATE = 'manifold_sourced';
 const CATEGORY = 'crowd';
@@ -156,6 +157,7 @@ module.exports = async function runManifoldScout({ supabaseUrl, headers, config,
     }
 
     const used = await alreadySourced(supabaseUrl, headers);
+    const sources = [stamp('Manifold')];
     const markets = await listMarkets({ limit: cfg.scan });
     const reasons = [];
     const candidate = markets.find((m) => {
@@ -248,7 +250,7 @@ module.exports = async function runManifoldScout({ supabaseUrl, headers, config,
       await submitThesis(supabaseUrl, headers, {
         marketId: market.id, outcome: p >= 50 ? 'YES' : 'NO',
         title: `Manifold's crowd has this at ${p}%`,
-        body: (lead ? lead + ' ' : '') + baseline,
+        body: `${lead ? `${lead} ` : ''}${baseline} ${cite(sources)}`,
       });
       // Bids AT the crowd's own figure, leaning the way it leans. This
       // account has no view of its own beyond the crowd's, and bidding
@@ -256,7 +258,7 @@ module.exports = async function runManifoldScout({ supabaseUrl, headers, config,
       await placeOrder(supabaseUrl, headers, {
         marketId: market.id, outcome: p >= 50 ? 'YES' : 'NO',
         side: 'buy', price: p >= 50 ? p : 100 - p, qty: orderQty(config, 6),
-        basis: { evidence: baseline, yesPct: p },
+        basis: { evidence: baseline, sources, yesPct: p },
       });
       await postComment(supabaseUrl, headers, {
         marketId: market.id, accountId,

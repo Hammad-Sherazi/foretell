@@ -94,6 +94,7 @@ const code = (f) => fs.readFileSync(path.join(DIR, f), 'utf8').replace(/^\s*\/\/
       }
       if (u.includes('/comments') && body) { calls.push(['comment', body[0]]); return reply([{ id: 'c' }]); }
       if (u.includes('resolves_at=lte')) return reply(due);
+      if (u.includes('markets?id=eq.')) return reply([{ status: 'open' }]);
       return reply(rows[u] || []);
     };
     return calls;

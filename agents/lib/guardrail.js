@@ -68,6 +68,8 @@ const PUBLIC_TEXT = {
   submit_prediction: ['p_note'],
   declare_allegiance: ['p_reason', 'p_switch_reason'],
   record_model_decision: ['p_reason'],
+  record_pipeline_abort: ['p_detail'],
+  flag_reversal: ['p_detail'],
   write_captain_diary: null,   // null: every text argument
   record_arena_digest: null,
   record_agent_report: null,

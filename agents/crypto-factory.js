@@ -50,6 +50,7 @@ const TEMPLATE = 'crypto_price_threshold';
 // agents/planner.js -- see agents/lib/coins.js for why that mattered
 // rather than merely looked untidy.
 const { COINS: DEFAULT_COINS, coinById } = require('./lib/coins');
+const { stamp } = require('./lib/provenance');
 
 module.exports = async function runCryptoFactory({ supabaseUrl, headers, config, accountId, slug }) {
   const coins = config?.coins?.length ? config.coins : DEFAULT_COINS;
@@ -128,6 +129,7 @@ module.exports = async function runCryptoFactory({ supabaseUrl, headers, config,
       return result;
     }
     const coin = planned || candidates[Math.floor(Math.random() * candidates.length)];
+    const sources = [stamp('CoinGecko')];
     const { price, change24hPct } = await priceWithChange(coin.id);
     const direction = Math.random() < 0.5 ? 'below' : 'above';
 
@@ -229,7 +231,7 @@ module.exports = async function runCryptoFactory({ supabaseUrl, headers, config,
     const changeText = Number.isFinite(change24hPct) ? change24hPct.toFixed(2) : null;
 
     const body = await thesisBody({
-      slug, marketId: market.id, baselineBody,
+      slug, marketId: market.id, baselineBody, sources,
       situation: `A market just opened asking whether ${coin.symbol} will be ${direction} `
         + `$${thresholdText} in ${windowHours} hours. Spot is `
         + `$${spotText}, estimated daily volatility ${volText}%, `
@@ -244,7 +246,7 @@ module.exports = async function runCryptoFactory({ supabaseUrl, headers, config,
       marketId: market.id, outcome,
     });
     await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome, side: 'buy', price: orderPrice, qty: orderQty(config, 8),
-    basis: { evidence: baselineBody, yesPct: probabilityToCents(openingProbability) } });
+    basis: { evidence: baselineBody, sources, yesPct: probabilityToCents(openingProbability) } });
     await postComment(supabaseUrl, headers, {
       marketId: market.id, accountId,
       body: `Opened this off CoinGecko's live ${coin.symbol} price ($${price.toLocaleString()}) -- ` +

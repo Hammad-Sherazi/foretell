@@ -35,6 +35,7 @@ const { weighChoices } = require('./lib/choices');
 const { thesisBody, factsFrom, numbersIn } = require('./lib/voice');
 const { thresholdDirection, evidenceYesProbability, directionalChangePct } = require('./lib/threshold');
 const { answerChallenges } = require('./lib/duel');
+const { stamp } = require('./lib/provenance');
 
 // `slug` is new and optional, the same backward-compatible shape accountId
 // arrived in: a handler that ignores it is unaffected, and the orchestrator
@@ -62,6 +63,7 @@ module.exports = async function runGenericCryptoSignal({ supabaseUrl, headers, c
     if (!params?.coin_id || !params?.threshold) { result.skipped.push({ id: m.id, reason: 'not a price-threshold market' }); continue; }
 
     try {
+      const sources = [stamp('CoinGecko')];
       const { price, change24hPct } = await priceWithChange(params.coin_id, params.currency || 'usd');
       // Polarity matters here: spot sitting 10% above the threshold makes
       // YES more likely on an "above $X" market and less likely on a
@@ -163,7 +165,7 @@ module.exports = async function runGenericCryptoSignal({ supabaseUrl, headers, c
       });
 
       const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
-        marketYes: m.yes_price ?? 50, outcome: decision.outcome, yesPct: evidence, evidence: baselineBody,
+        marketId: m.id, marketYes: m.yes_price ?? 50, outcome: decision.outcome, yesPct: evidence, evidence: baselineBody, sources,
       });
       if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
 

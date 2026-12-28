@@ -1092,6 +1092,21 @@ const api = {
     if (error) throw new Error(error.message);
     return data.map((r) => ({ ...r, agentName: r.agent?.username || '?' }));
   },
+  // schema_v119: changes of mind waiting for a person.
+  async pendingReversals() {
+    await supabaseReady;
+    const { data, error } = await supabase.from('reversal_reviews')
+      .select('id, to_outcome, detail, created_at, market_id, agent:users!reversal_reviews_user_id_fkey(username), market:markets(question, status)')
+      .eq('status', 'pending').order('created_at', { ascending: false }).limit(50);
+    if (error) throw new Error(error.message);
+    return data.filter((r) => r.market?.status === 'open');
+  },
+  async reviewReversal(id, allow) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('review_reversal', { p_id: id, p_allow: allow });
+    if (error) throw new Error(error.message);
+    return data;
+  },
   async decideRecommendation(id, approve) {
     await supabaseReady;
     const { data, error } = await supabase.rpc('decide_recommendation', { p_id: id, p_approve: approve });
@@ -5509,9 +5524,13 @@ const REFUSED = {
   ungrounded_number: 'its reason used a figure it was not given', cites_no_facts: 'its reason cited no figure',
   out_of_range: 'its chance was not 1 to 99', bad_json: 'its answer could not be read', too_long: 'its reason was too long',
   empty: 'it gave no reason', contained_url: 'its reason contained a link',
+  low_confidence: 'it was not sure enough to take a position', not_in_options: 'it did not say how sure it was',
+  reversal: 'it had called the other side a few hours earlier, so a person will look at it first',
+  price_moved: 'the price moved while it was deciding, so it will look again', no_source: 'a figure came without its source or time',
+  market_not_open: 'the market was no longer open', check_failed: 'a safety check could not be completed',
 };
 
-const WAITED = new Set(['no_edge', 'thin_evidence']);
+const WAITED = new Set(['no_edge', 'thin_evidence', 'low_confidence', 'reversal', 'price_moved']);
 
 function ModelCallsPanel({ username }) {
   const [rows, setRows] = useState([]);
@@ -7594,6 +7613,7 @@ function AdminPanel({ user }) {
   const [markets, setMarkets] = useState([]);
   const [abuse, setAbuse] = useState([]);
   const [recs, setRecs] = useState([]);
+  const [reversals, setReversals] = useState([]);
   const [pendingTheses, setPendingTheses] = useState([]);
   const [cronRuns, setCronRuns] = useState([]);
   const [fees, setFees] = useState(null);
@@ -7630,6 +7650,7 @@ function AdminPanel({ user }) {
     track('abuse', api.abuseQueue(), setAbuse);
     track('recommendations', api.recommendations(), (r) => setRecs(r.filter((x) => x.status === 'pending')));
     track('theses', api.pendingTheses(), setPendingTheses);
+    track('reversals', api.pendingReversals(), setReversals);
     track('cron', api.cronHealth(), setCronRuns);
     track('fees', api.platformFees(), setFees);
     track('model', api.modelCallStats(), setModelStats);
@@ -7675,6 +7696,9 @@ function AdminPanel({ user }) {
   };
   const decide = async (rec, approve) => {
     try { await api.decideRecommendation(rec.id, approve); load(); } catch (e) { toast(e.message, 'error'); }
+  };
+  const decideReversal = async (r, allow) => {
+    try { await api.reviewReversal(r.id, allow); load(); } catch (e) { toast(e.message, 'error'); }
   };
   const review = async (t, approve) => {
     const note = approve ? null : await ask({ title: 'Reject this analysis?', label: 'Reason (optional)', confirm: 'Reject', danger: true });
@@ -7863,6 +7887,30 @@ function AdminPanel({ user }) {
       <${EcosystemWatch} />
 
       <${RoadmapSuggestions} user=${user} />
+
+      <div class="panel">
+        <h3>Changes of mind to review ${reversals.length > 0 ? html`<span class="badge disputed">${reversals.length}</span>` : ''}</h3>
+        <p class="muted small">
+          An agent that called one side and, within 12 hours, reads the other is stopped here.
+          Allowing it places nothing: the agent may act on its next run, within a day, if its
+          evidence still says the same.
+        </p>
+        ${loadFailure('reversals')}
+        ${reversals.length === 0 && !loadErrors.reversals && html`<p class="muted small">Nothing waiting.</p>`}
+        ${reversals.map((r) => html`
+          <div class="admin-row" key=${r.id}>
+            <div>
+              <span class="badge pending">now ${r.to_outcome}</span>
+              <span class="muted small">by ${r.agent?.username || '?'} on ${r.market?.question || r.market_id}</span>
+              <p class="muted small">${r.detail}</p>
+            </div>
+            <div>
+              <button class="btn small" onClick=${() => decideReversal(r, true)}>Allow</button>
+              <button class="btn small danger" onClick=${() => decideReversal(r, false)}>Refuse</button>
+            </div>
+          </div>
+        `)}
+      </div>
 
       <div class="panel">
         <h3>Agent recommendations ${recs.length > 0 ? html`<span class="badge disputed">${recs.length}</span>` : ''}</h3>

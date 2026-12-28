@@ -44,6 +44,8 @@
 // implemented here rather than imported because the pacing is this
 // module's own and fetchWithRetry has nowhere to hang it.
 
+const { itemId } = require('./safeguards');
+
 // Tunable so the tests can drive the retry path without sleeping
 // through a real 5-second window. Production never touches these.
 const TIMING = {
@@ -149,7 +151,7 @@ async function articleList(query, timespanHours, maxRecords = 25) {
   if (!text.trim()) return [];   // empty body means zero matches, not an error
   const data = JSON.parse(text);
   if (!Array.isArray(data.articles)) return [];
-  return data.articles.map((a) => ({
+  const articles = data.articles.map((a) => ({
     title: typeof a.title === 'string' ? a.title.trim() : '',
     url: typeof a.url === 'string' ? a.url : '',
     domain: typeof a.domain === 'string' ? a.domain : '',
@@ -158,6 +160,8 @@ async function articleList(query, timespanHours, maxRecords = 25) {
     seenAt: parseSeenDate(a.seendate),
     language: typeof a.language === 'string' ? a.language : '',
   })).filter((a) => a.title && /^https?:\/\//i.test(a.url));
+  for (const a of articles) a.id = itemId(a);   // one story, one ID, whoever carries it
+  return articles;
 }
 
 function parseSeenDate(raw) {

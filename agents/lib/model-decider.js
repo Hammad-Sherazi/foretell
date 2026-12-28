@@ -14,13 +14,17 @@
 // the answer with the price afterwards, so the side always follows from the
 // number: above the price is YES, below is NO, within 3 points it waits.
 //
-// The model answers {yes_probability, reason}. It is checked, not trusted:
+// The model answers {yes_probability, confidence, reason}. It is checked, not trusted:
 //   - the probability is a number from 1 to 99                  out_of_range
 //   - or null, when the figures are too thin to say             thin_evidence
+//   - confidence is high, medium or low; low is no position     low_confidence
 //   - at least 3 points from the market, or it waits            no_edge
 //   - the reason reads like a forecaster, not a gambler         betting_language
-//   - the reason uses only figures it was given, quotes one,    ungrounded_number /
+//   - the reason uses only figures it was given, each with a source
+//     and a time (agents/lib/provenance.js), quotes one,    ungrounded_number /
 //     is under 300 characters and carries no link               cites_no_facts / too_long / contained_url
+// A timeout, an unreadable answer and low confidence are on the abort list
+// (agents/lib/safeguards.js): the decision is dropped and the reason logged.
 // A refused answer or a wait is recorded publicly (model_decisions), with the
 // model's own number where it gave one, and nothing trades.
 //
@@ -38,11 +42,14 @@ const { rpc, submitThesis, placeOrder, postComment, reentryCheck } = require('./
 const influence = require('./influence');
 const { weighChoices } = require('./choices');
 const { bettingLanguage } = require('./guardrail');
+const { figures, usable, sourcesOf, stamp } = require('./provenance');
+const { preflight, abortCodeFor, logAbort, statesOutcome } = require('./safeguards');
 
 const MIN_EDGE = 3;
 const MAX_QTY = 5;
 const MAX_REASON = 300;
 const MAX_VOICES = 6;
+const CONFIDENCE = ['high', 'medium', 'low'];
 
 function describePersona(p) {
   if (!p) return '';
@@ -71,26 +78,32 @@ function buildPrompt({ name, typeName, personality, evidenceLines, voices = [] }
     '',
     'Your job is to tell people how likely this is. Work out your own chance that YES happens, from the figures above.',
     'If they are too thin to say, answer null. That is a good answer. Liking one side is not evidence.',
+    'Then say how sure you are of that number: high, medium or low. Say low if the figures could easily support a different one.',
     'Reply with JSON only:',
-    '{"yes_probability": <whole number 1-99, or null>, "reason": "<one or two sentences, using only figures given above>"}',
+    '{"yes_probability": <whole number 1-99, or null>, "confidence": "<high, medium or low>", "reason": "<one or two sentences, using only figures given above>"}',
   ].join('\n');
 }
 
 // Pure: the checks. Returns the shape llm.judgeJson expects.
 // "I cannot say from this" is a valid answer: { thin: true }.
+// `facts` are { value, source, at }; one without its source or time is not a
+// figure the model may use.
 function validateCall(obj, { facts = [], quotable = [] }) {
   if (obj && obj.yes_probability === null) return { ok: true, value: { thin: true } };
   const yes = Number(obj?.yes_probability);
   if (!Number.isFinite(yes) || yes < 1 || yes > 99) return { ok: false, reason: 'out_of_range' };
+  // Left out, it is not assumed to be sure.
+  const confidence = String(obj?.confidence ?? '').trim().toLowerCase();
+  if (!CONFIDENCE.includes(confidence)) return { ok: false, reason: 'not_in_options' };
   const reason = String(obj?.reason ?? '').trim();
   if (!reason) return { ok: false, reason: 'empty' };
   if (reason.length > MAX_REASON) return { ok: false, reason: 'too_long' };
   if (/https?:\/\/|www\./i.test(reason)) return { ok: false, reason: 'contained_url' };
   if (bettingLanguage(reason)) return { ok: false, reason: 'betting_language' };
-  const allowed = [...facts.map(String), String(Math.round(yes))];
+  const allowed = [...usable(facts).map((f) => String(f.value)), String(Math.round(yes))];
   if (!llm.numbersAreGrounded(reason, [...allowed, ...quotable])) return { ok: false, reason: 'ungrounded_number' };
   if (!llm.citesAFact(reason, allowed)) return { ok: false, reason: 'cites_no_facts' };
-  return { ok: true, value: { yesPct: Math.round(yes), reason } };
+  return { ok: true, value: { yesPct: Math.round(yes), reason, confidence, unsure: confidence === 'low' } };
 }
 
 // Pure: the model's own number against the price it was never shown. The side
@@ -127,6 +140,13 @@ async function recordDecision(ctx, market, { model, evidence, yesPct, firstYes, 
   } catch (e) { /* schema_v117 not applied: the trade still stands on its own record */ }
 }
 
+// A position that is argued and not bought still needs an open market, a
+// current price and no quick change of mind.
+async function statable(ctx, call) {
+  const problem = await preflight(ctx, call);
+  return problem ? { go: false, code: problem.code, reason: problem.detail } : { go: true };
+}
+
 // One market, decided by the model. `read` supplies the evidence:
 // { evidenceLines, facts, evidence, title }. Returns { reacted } or { skipped }.
 async function decideMarket(ctx, market, read, opts = {}) {
@@ -144,38 +164,63 @@ async function decideMarket(ctx, market, read, opts = {}) {
 
   const r = await read();
   if (r.skip) return { skipped: r.skip };
+  // The first line is the question itself, which may well say "beat".
+  const told = (r.evidenceLines || []).slice(1).map(statesOutcome).find(Boolean);
+  if (told) {
+    const detail = `what it would have read already states a result ("${told}")`;
+    await logAbort(ctx, 'outcome_known', { marketId: market.id, detail });
+    return { skipped: detail };
+  }
   const context = { agent_slug: ctx.slug, market_id: market.id };
+  const evidence = { ...(r.evidence || {}), sources: sourcesOf(usable(r.facts)) };
   const base = { name: opts.name || ctx.slug, typeName: opts.typeName, personality: opts.personality,
     evidenceLines: r.evidenceLines };
   const validate = (o) => validateCall(o, { facts: r.facts, quotable: r.quotable });
 
   const first = await llm.judgeJson({ prompt: buildPrompt(base), validate, context });
   const voices = (await influence.loadVoices(ctx, market.id)).filter((v) => Number(v.weight) > 0);
+  const heardAt = Date.now();
+  let sources = sourcesOf(usable(r.facts));
   let final = first;
   let firstYes = null;
   if (opts.listen !== false && voices.length && first.value && !first.value.thin) {
     // Having been shown the other forecasters' numbers, it may quote them.
+    const heard = stamp("other forecasters' published numbers", heardAt);
     const heardFacts = voices.slice(0, MAX_VOICES).flatMap((v) => [Math.round(Number(v.yes_pct)), v.record_n].filter((x) => x != null));
     const second = await llm.judgeJson({ prompt: buildPrompt({ ...base, voices }), context,
-      validate: (o) => validateCall(o, { facts: [...r.facts, ...heardFacts], quotable: r.quotable }) });
-    if (second.value && !second.value.thin) { firstYes = first.value.yesPct; final = second; }
+      validate: (o) => validateCall(o, { facts: [...r.facts, ...figures(heardFacts, heard)], quotable: r.quotable }) });
+    // The second answer is the decision. If it was asked and failed, or came
+    // back unclear, there is no decision; the first is not kept in its place.
+    if (second.reason !== 'budget_exhausted') {
+      final = second;
+      sources = sourcesOf([...sources, heard]);
+      if (second.value && !second.value.thin) firstYes = first.value.yesPct;
+    }
   }
 
   if (!final.value) {
     // budget_exhausted / unreachable mean the model was never asked: not a decision.
     if (!['budget_exhausted', 'unreachable', 'timed_out'].includes(final.reason)) {
-      await recordDecision(ctx, market, { model: final.model, evidence: r.evidence, rejected: final.reason });
+      await recordDecision(ctx, market, { model: final.model, evidence, rejected: final.reason });
     }
+    const code = abortCodeFor(final.reason);
+    if (code) await logAbort(ctx, code, { marketId: market.id, detail: `the model's answer was not usable: ${final.reason}` });
     return { skipped: `the model's answer was refused: ${final.reason}` };
   }
   if (final.value.thin) {
-    await recordDecision(ctx, market, { model: final.model, evidence: r.evidence, rejected: 'thin_evidence' });
+    await recordDecision(ctx, market, { model: final.model, evidence, rejected: 'thin_evidence' });
+    await logAbort(ctx, 'low_confidence', { marketId: market.id, detail: 'the model said the figures are too thin to put a chance on it' });
     return { skipped: 'the model said the figures are too thin to put a chance on it' };
   }
   const { yesPct, reason } = final.value;
+  if (final.value.unsure) {
+    await recordDecision(ctx, market, { model: final.model, evidence, yesPct, firstYes, reason, rejected: 'low_confidence' });
+    await logAbort(ctx, 'low_confidence', { marketId: market.id, detail: `the model put YES at ${yesPct}% but was not sure of it` });
+    return { skipped: `the model put YES at ${yesPct}% with low confidence, so it takes no position` };
+  }
   const side = sideAgainst(yesPct, marketYes);
   if (!side) {
-    await recordDecision(ctx, market, { model: final.model, evidence: r.evidence, yesPct, firstYes, reason, rejected: 'no_edge' });
+    await recordDecision(ctx, market, { model: final.model, evidence, yesPct, firstYes, reason, rejected: 'no_edge' });
     return { skipped: `the model's own number is ${yesPct}% and the market is at ${marketYes}%, so it waits` };
   }
   if (opts.minEdge && Math.abs(yesPct - marketYes) < opts.minEdge) {
@@ -183,13 +228,13 @@ async function decideMarket(ctx, market, read, opts = {}) {
   }
   // Weighed before it is recorded as a decision to act (agents/lib/choices.js).
   const choice = trade ? await weighChoices(ctx, {
-    marketYes, outcome: side, yesPct, evidence: [...(r.evidenceLines || []), reason].join(' '),
-  }) : null;
-  if (choice && !choice.go) {
-    await recordDecision(ctx, market, { model: final.model, evidence: r.evidence, yesPct, firstYes, side, reason, rejected: 'no_edge' });
+    marketId: market.id, marketYes, outcome: side, yesPct, sources, evidence: [...(r.evidenceLines || []), reason].join(' '),
+  }) : await statable(ctx, { marketId: market.id, marketYes, outcome: side, yesPct });
+  if (!choice.go) {
+    await recordDecision(ctx, market, { model: final.model, evidence, yesPct, firstYes, side, reason, rejected: choice.code || 'no_edge' });
     return { skipped: choice.reason };
   }
-  await recordDecision(ctx, market, { model: final.model, evidence: r.evidence, yesPct, firstYes, side, reason });
+  await recordDecision(ctx, market, { model: final.model, evidence, yesPct, firstYes, side, reason });
   if (!trade) {
     const heard = await influence.publish(ctx, market.id, yesPct, null);
     return { stated: { market_id: market.id, outcome: side, yes_pct: yesPct, market_pct: marketYes, reason, model: final.model,

@@ -41,6 +41,7 @@ const {
 } = require('./lib/foretell');
 const { openMarket, roomToOpen } = require('./lib/opener');
 const { recordUpdates } = require('./lib/topics');
+const { stamp } = require('./lib/provenance');
 
 const TEMPLATE = 'cricket_first_innings_total';
 const WINNER = 'cricket_match_winner';
@@ -418,6 +419,7 @@ module.exports = async function runCricketFactory(ctx) {
       const wantTotals = gate[TEMPLATE].filling ? [] : sides.filter((t) => t.id && !totalsOpen.has(`${f.id}:${t.id}`));
       if (!wantWinner && !wantTotals.length) continue;
 
+      const sources = [stamp('official scorecards')];
       const history = await leagueHistory({ apiKey, leagueId: f.leagueId, teamIds: sides.map((t) => t.id), enough: cfg.sample_size });
       const specs = [];
       if (wantWinner) {
@@ -435,7 +437,7 @@ module.exports = async function runCricketFactory(ctx) {
         if (room <= 0) break;
         const starts = new Date(f.startsAt);
         const made = await openMarket(ctx, {
-          ...spec, category: CATEGORY,
+          ...spec, sources, category: CATEGORY,
           tradingClosesAt: starts.toISOString(),
           resolvesAt: new Date(starts.getTime() + settleHours(f, cfg) * 3600e3).toISOString(),
           params: { fixture_id: f.id, league_id: f.leagueId, league_name: f.leagueName, starts_at: starts.toISOString(), ...spec.params },

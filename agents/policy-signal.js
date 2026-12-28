@@ -15,7 +15,9 @@ const {
   orderQty,
 } = require('./lib/foretell');
 const { weighChoices } = require('./lib/choices');
+const { logAbort } = require('./lib/safeguards');
 const { thesisBody, factsFrom } = require('./lib/voice');
+const { stamp } = require('./lib/provenance');
 
 module.exports = async function runPolicySignal({ supabaseUrl, headers, config, accountId, slug}) {
   const result = { reacted: [], skipped: [], errors: [] };
@@ -48,6 +50,7 @@ module.exports = async function runPolicySignal({ supabaseUrl, headers, config, 
       // its latest action, and calling that "still short of a vote" is
       // how the factory used to resolve these markets backwards. Falls
       // back to the single-action read if the history call fails.
+      const sources = [stamp('congress.gov')];
       let vote = null;
       let action = null;
       try {
@@ -58,6 +61,14 @@ module.exports = async function runPolicySignal({ supabaseUrl, headers, config, 
         vote = action && looksLikeARecordedVote(action.text) ? { text: action.text, actionDate: action.date } : null;
       }
       const outcome = vote ? 'YES' : 'NO';
+      // The vote is the answer to the question, not evidence about it. The
+      // factory settles the market from the same record; nobody trades on it.
+      if (vote) {
+        const detail = 'the record already shows the vote this market asks about';
+        await logAbort({ supabaseUrl, headers }, 'outcome_known', { marketId: m.id, detail });
+        result.skipped.push({ id: m.id, reason: detail });
+        continue;
+      }
 
       // The deterministic body. The ternary MUST stay parenthesised: `+`
       // binds tighter than `?:`, so without these brackets the condition is
@@ -76,13 +87,9 @@ module.exports = async function runPolicySignal({ supabaseUrl, headers, config, 
               + `latest action is "${action?.text || 'unchanged'}".`);
 
       const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
-
-        marketYes: m.yes_price, outcome, favours: outcome, evidence: baselineBody,
-
+        marketId: m.id, marketYes: m.yes_price, outcome, favours: outcome, evidence: baselineBody, sources,
       });
-
       if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
-
 
       const thesis = await submitThesis(supabaseUrl, headers, {
         title: `${params.bill_type} ${params.bill_number} status check`,

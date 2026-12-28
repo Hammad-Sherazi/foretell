@@ -53,6 +53,7 @@ const {
 } = require('./lib/foretell');
 const { weighChoices } = require('./lib/choices');
 const { thesisBody, factsFrom } = require('./lib/voice');
+const { stamp } = require('./lib/provenance');
 
 // The median de-vigged home probability across every bookmaker that priced
 // the fixture. Median rather than mean on purpose: one stale or erroring
@@ -100,6 +101,7 @@ module.exports = async function runSportsOddsSignal({ supabaseUrl, headers, conf
   // ONE call for the whole sport, reused across every market below. Per
   // market would multiply the credit cost by the board size for data the
   // provider already returned in full.
+  const sources = [stamp('a public price feed')];
   let events;
   try {
     events = await h2hOdds(sport, config.api_key, { regions });
@@ -182,7 +184,7 @@ module.exports = async function runSportsOddsSignal({ supabaseUrl, headers, conf
         + `Recompute it yourself: the method is published in lib/devig.js and the prices are public.`;
 
       const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
-        marketYes: marketYesPrice, outcome: call.outcome, yesPct: evidenceYesProbability, evidence: baselineBody,
+        marketId: m.id, marketYes: marketYesPrice, outcome: call.outcome, yesPct: evidenceYesProbability, evidence: baselineBody, sources,
       });
       if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
 

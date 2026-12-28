@@ -19,7 +19,7 @@ module.exports = async function runCricketJudge(ctx) {
   const { supabaseUrl, headers, accountId, config = {}, slug } = ctx;
   const result = { reacted: [], skipped: [], errors: [] };
   const { markets, directive } = await marketsToReview(supabaseUrl, headers, {
-    category: CATEGORY, select: 'id,question,yes_price,closes_at,templated_markets(template,params,resolves_at)',
+    category: CATEGORY, select: 'id,question,created_at,yes_price,closes_at,templated_markets(template,params,resolves_at)',
     limit: Number(config.max_markets) || 12,
   });
   if (!markets.length) result.skipped.push({ reason: 'no open cricket markets' });

@@ -170,6 +170,7 @@ async function main() {
     if (u.includes('markets?status=eq.open') && u.includes('category=eq.race')) return json([mkt]);
     // u-a has the pace and NO record; u-c has won repeatedly. Pace and
     // form point opposite ways, which is the case this agent exists for.
+    if (u.includes('markets?id=eq.')) return json([{ status: 'open', yes_price: mkt.yes_price }]);
     if (u.includes('/rpc/race_championship')) {
       return json([
         { user_id: 'u-a', wins: 0, races: 6 },
