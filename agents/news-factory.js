@@ -84,6 +84,13 @@ async function runMarkets({ supabaseUrl, headers, config, accountId, slug}) {
       const closed = row.resolves_at;
       const opened = new Date(Date.parse(closed) - marketWindow * 3600e3).toISOString();
       const count = await articleCountBetween(row.params.query, opened, closed);
+      // GDELT sometimes answers with nothing at all. A subject that ran at ten
+      // or more articles a window does not fall to zero by chance (under 1 in
+      // 20,000), so that is a failed reading and not a result. The next run
+      // asks again.
+      if (count === 0 && Number(row.params.baseline_count) >= 10) {
+        throw new Error(`GDELT returned no articles for a subject that had ${row.params.baseline_count}, so nothing was settled`);
+      }
       const outcome = count >= row.params.threshold ? 'YES' : 'NO';
       await proposeResolution(supabaseUrl, headers, row.market_id, outcome, {
         source: 'gdelt', query: row.params.query, window_hours: marketWindow,

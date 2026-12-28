@@ -12198,6 +12198,8 @@ measure.
 
 **News counts settle on the market's own hours.** `articleCountBetween()`
 counts from opening to close, however late the run is. `articleCount()` counts
-back from now and is for reading the news, never for settling a market.
+back from now and is for reading the news, never for settling a market. A count
+of zero for a subject that opened with ten or more settles nothing: GDELT
+sometimes answers with an empty page.
 
 `scripts/test-safeguards.js` pins all of it.

@@ -44,8 +44,8 @@ function world({ published = [], due = [], ignoreWindow = false } = {}) {
   // A whole second: the service is asked in seconds.
   const now = Math.floor(Date.now() / 1000) * 1000;
   const close = now - 5 * HOUR; const open = close - 12 * HOUR;
-  const settle = async (published) => {
-    const calls = world({ published, due: [{ market_id: 'm', resolves_at: iso(close), params: { query: 'Lisbon', threshold: 3, window_hours: 12 },
+  const settle = async (published, more = {}) => {
+    const calls = world({ published, due: [{ market_id: 'm', resolves_at: iso(close), params: { query: 'Lisbon', threshold: 3, window_hours: 12, ...more },
       markets: { status: 'open', question: 'q', created_at: iso(open) } }] });
     const r = await runNews({ supabaseUrl: 'http://db', headers: {}, config: { max_open: 1, discovery_hour_mod: 0 }, accountId: 'a', slug: 'news-factory' });
     return { calls, r, resolved: calls.filter((c) => c.fn === 'propose_resolution').map((c) => c.body) };
@@ -71,6 +71,13 @@ function world({ published = [], due = [], ignoreWindow = false } = {}) {
   await test('nothing published is zero, and settles the market NO', async () => {
     const { resolved } = await settle([]);
     assert.deepStrictEqual([resolved[0].p_outcome, resolved[0].p_evidence.reading], ['NO', 0]);
+  });
+
+  await test('an empty answer for a busy subject is a failed reading, not a NO', async () => {
+    const { resolved, r } = await settle([], { baseline_count: 68 });
+    assert.deepStrictEqual(resolved, []);
+    assert.match(r.errors.join(), /no articles for a subject that had 68/);
+    assert.strictEqual((await settle([], { baseline_count: 9 })).resolved.length, 1);
   });
 
   await test('a window that was not honoured, not closed or not a window settles nothing', async () => {
