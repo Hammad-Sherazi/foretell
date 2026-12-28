@@ -9,12 +9,17 @@
 //   2. RECORD    how its own settled calls have turned out. An agent that has
 //                been wrong more often than right needs a clearly
 //                bigger gap before it acts again.
+//      Unclear evidence is no evidence: under MIN_GAP points from the price, or
+//      too close to the line to favour a side, and it waits. Never a small order.
 //   3. CHOICES   YES, NO and waiting, side by side: what each is worth on the
 //                evidence against what it costs. Waiting is always on the list
 //                and costs nothing.
-//   4. CHOICE    published with its reason, so anyone can check it.
+//   4. CHECKS    every reading has a source and a time (provenance.js), the
+//                market is open at the same price, and this is not a quick reversal
+//                (agents/lib/safeguards.js). A decision dropped here is logged.
+//   5. CHOICE    published with its reason, so anyone can check it.
 //
-// Signal agents run all four through weighChoices(). Every order from any
+// Signal agents run all five through weighChoices(). Every order from any
 // agent then passes checkBasis() inside foretell.placeOrder(), which refuses
 // one that arrives without evidence, that goes against its own evidence, or
 // that pays more than the evidence says the share is worth. That check is not
@@ -24,6 +29,10 @@
 // (bind) rather than being required back.
 const io = { restGet: null };
 function bind(restGet) { io.restGet = restGet; }
+
+const safeguards = require('./safeguards');
+const { MIN_GAP } = safeguards;
+const { sourceProblem, cite } = require('./provenance');
 
 const MIN_RECORD = 5;        // fewer settled calls than this is not a record
 const POOR_RECORD_BAR = 8;   // points of disagreement needed after a poor one
@@ -48,15 +57,20 @@ const pct = (n) => `${Math.round(Number(n))}%`;
 // Pure. `yesPct` is what the EVIDENCE alone says, with no loyalty in it.
 // `outcome` is the side the agent's own rule picked. A reader with a direction
 // but no percentage (a form table, an article count) passes `favours` instead.
-function decideChoice({ yesPct = null, favours = null, outcome, marketYes, record = null }) {
+function decideChoice({ yesPct = null, favours = null, outcome, marketYes, record = null, unclear = null }) {
   const price = Number(marketYes);
   const hasPct = typeof yesPct === 'number' && Number.isFinite(yesPct);
   if (!hasPct && favours !== 'YES' && favours !== 'NO') {
-    return { go: false, reason: 'no evidence to weigh, so it waits' };
+    return { go: false, code: 'low_confidence', reason: 'no evidence to weigh, so it waits' };
   }
+  if (unclear) return { go: false, code: 'low_confidence', reason: `${unclear}, so it waits` };
   const settled = record?.settled || 0;
   const poor = settled >= MIN_RECORD && record.right / settled < 0.5;
   const gap = hasPct && Number.isFinite(price) ? Math.abs(yesPct - price) : null;
+
+  if (gap !== null && gap < MIN_GAP) {
+    return { go: false, code: 'low_confidence', reason: `its own number is ${gap.toFixed(1)} points from the price, too close to say anything, so it waits` };
+  }
 
   const lines = [];
   if (hasPct && Number.isFinite(price)) {
@@ -76,18 +90,32 @@ function decideChoice({ yesPct = null, favours = null, outcome, marketYes, recor
   return { go: true, note: `Choices weighed: ${lines.join('; ')}. I chose ${outcome}.${past}` };
 }
 
-// The four steps together. Returns { go, reason } to wait, or
+// The steps together. `unclear` is a sentence, set when a reader with only a
+// direction is too close to the line for that direction to mean anything. Returns { go, reason } to wait, or
 // { go, note, basis } where note is published and basis goes to placeOrder.
-async function weighChoices({ supabaseUrl, headers, accountId }, { marketYes, outcome, yesPct, favours, evidence }) {
-  const record = await ownRecord(supabaseUrl, headers, accountId);
-  const c = decideChoice({ yesPct, favours, outcome, marketYes, record });
-  if (!c.go) return c;
-  return { ...c, record, basis: { evidence, ...(typeof yesPct === 'number' ? { yesPct } : { favours }) } };
+async function weighChoices(ctx, { marketId, marketYes, outcome, yesPct, favours, evidence, sources, unclear }) {
+  const unsourced = sourceProblem(sources);
+  if (unsourced) {
+    await safeguards.logAbort(ctx, 'no_source', { marketId, detail: unsourced });
+    return { go: false, code: 'no_source', reason: `${unsourced}, so it may not be cited` };
+  }
+  const record = await ownRecord(ctx.supabaseUrl, ctx.headers, ctx.accountId);
+  const c = decideChoice({ yesPct, favours, outcome, marketYes, record, unclear });
+  if (!c.go) {
+    if (c.code) await safeguards.logAbort(ctx, c.code, { marketId, detail: c.reason });
+    return c;
+  }
+  // Read after the evidence was, so evidence gathered once the answer had
+  // started to show (a match under way, a window that has closed) stops here.
+  const problem = await safeguards.preflight(ctx, { marketId, outcome, marketYes, yesPct });
+  if (problem) return { go: false, code: problem.code, reason: problem.detail };
+  return { ...c, note: `${c.note} ${cite(sources)}`, record,
+    basis: { evidence, sources, marketYes: Number(marketYes), ...(typeof yesPct === 'number' ? { yesPct } : { favours }) } };
 }
 
 // Called by placeOrder on every order. Throws; never returns a softer answer.
-//   { evidence, yesPct }              a probability: the price may not exceed it
-//   { evidence, favours }             a direction: the side must match it
+//   { evidence, sources, yesPct }     a probability: the price may not exceed it
+//   { evidence, sources, favours }    a direction: the side must match it
 //   { evidence, role: 'liquidity' }   the market maker, quoting both sides
 function checkBasis({ outcome, side = 'buy', price, basis }) {
   if (side !== 'buy') return;   // selling reduces a position it already holds
@@ -96,6 +124,8 @@ function checkBasis({ outcome, side = 'buy', price, basis }) {
     no('it came with no evidence');
   }
   if (basis.role === 'liquidity') return;
+  const unsourced = sourceProblem(basis.sources);
+  if (unsourced) no(unsourced);
   if (typeof basis.yesPct === 'number' && Number.isFinite(basis.yesPct)) {
     const worth = outcome === 'YES' ? basis.yesPct : 100 - basis.yesPct;
     // One point of slack: prices are whole cents.
@@ -106,4 +136,4 @@ function checkBasis({ outcome, side = 'buy', price, basis }) {
   if (basis.favours !== outcome) no(`its evidence points to ${basis.favours}, not ${outcome}`);
 }
 
-module.exports = { weighChoices, decideChoice, checkBasis, ownRecord, bind, MIN_RECORD, POOR_RECORD_BAR };
+module.exports = { weighChoices, decideChoice, checkBasis, ownRecord, bind, MIN_GAP, MIN_RECORD, POOR_RECORD_BAR };

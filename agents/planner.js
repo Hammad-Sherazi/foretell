@@ -91,6 +91,7 @@ const { articleList } = require('./lib/gdelt');
 const { pricesWithChange } = require('./lib/coingecko');
 const { rpc, restGet } = require('./lib/foretell');
 const { COIN_IDS } = require('./lib/coins');
+const { pointInTime, unusedItems, claimItem } = require('./lib/safeguards');
 const { phraseIsGrounded, topicIsWellFormed, significantWords } = require('./lib/discover');
 
 // Which template serves which lane. A directive's template is checked
@@ -209,7 +210,7 @@ function intakeRecorder(supabaseUrl, headers, result) {
 // assembled out of nothing never reaches the queue: every significant word
 // has to appear in the text it was shown. Same idea as llm.js's own
 // numbersAreGrounded, applied to words.
-async function newsCandidates({ windowHours, maxCandidates, known, errors, note, seedCount, headlineCount }) {
+async function newsCandidates({ supabaseUrl, headers, windowHours, maxCandidates, known, errors, note, seedCount, headlineCount }) {
   // HOW WIDE THIS READS IS BOUNDED BY GDELT, NOT BY THE MODEL.
   //
   // agents/lib/gdelt.js throttles to one request per 5 seconds, so N seeds
@@ -221,21 +222,21 @@ async function newsCandidates({ windowHours, maxCandidates, known, errors, note,
   // that is no longer capped at 120s. Raising it further stops being free:
   // the throttle is linear and the returns are not, because the seeds are
   // deliberately generic and their results overlap.
-  const headlines = [];
+  const read = [];
   for (const seed of SEED_QUERIES.slice(0, Math.max(1, Math.min(seedCount ?? 4, SEED_QUERIES.length)))) {
     try {
       const list = await articleList(seed, windowHours, 25);
-      // Same story reached through two seeds is one story. Deduping here
-      // rather than letting the model see it twice: a duplicate in the list
-      // wastes one of its picks and one extraction on a headline already
-      // considered, and the intake log would show it twice as well.
-      for (const a of list) {
-        if (a.title && !headlines.includes(a.title)) headlines.push(a.title);
-      }
+      // Dated and not in the future: an undated story cannot be placed in time.
+      read.push(...pointInTime(list));
     } catch (e) {
       errors.push(`headlines("${seed}"): ${e.message}`);
     }
   }
+  // One story reached through two seeds, or carried by two sites, is one story,
+  // and one that has already triggered something is not offered again
+  // (agents/lib/safeguards.js).
+  const stories = await unusedItems(supabaseUrl, headers, read);
+  const headlines = [...new Set(stories.map((a) => a.title))];
   if (headlines.length < 3) {
     // Same rule as the crypto lane below: say it rather than returning []
     // into a result that then reads "nothing on the wires this run". With
@@ -323,6 +324,18 @@ async function newsCandidates({ windowHours, maxCandidates, known, errors, note,
       });
       continue;
     }
+    // Claimed before anything is filed. Another agent, or an overlapping run,
+    // may have taken it since the list was read.
+    const story = stories.find((a) => a.title === headline);
+    if (!await claimItem({ supabaseUrl, headers }, story)) {
+      await note({
+        category: 'news', kind: 'headline', source: 'gdelt',
+        reading: `Already acted on once, so left alone: ${name}`,
+        evidence: { headline, subject: name, item_id: story.id },
+        selected: false, why: 'this story has already triggered something',
+      });
+      continue;
+    }
     known.add(key);
 
     await note({
@@ -335,7 +348,7 @@ async function newsCandidates({ windowHours, maxCandidates, known, errors, note,
     out.push({
       subject: name,
       rationale: `read out of a real headline: "${headline.slice(0, 140)}"`,
-      evidence: { source: 'gdelt', headline, window_hours: windowHours },
+      evidence: { source: 'gdelt', headline, window_hours: windowHours, item_id: story.id, seen_at: story.seenAt },
     });
   }
   return out;
@@ -734,7 +747,7 @@ module.exports = async function runPlanner({ supabaseUrl, headers, config }) {
   if (categories.includes('news')) {
     try {
       const cands = await newsCandidates({
-        windowHours, maxCandidates: maxPer, known, errors: result.errors, note,
+        supabaseUrl, headers, windowHours, maxCandidates: maxPer, known, errors: result.errors, note,
         seedCount: config?.seed_count, headlineCount: config?.headline_count,
       });
       for (const c of cands) {
@@ -823,3 +836,4 @@ module.exports.REVIEW_CATEGORIES = REVIEW_CATEGORIES;
 // rather than either file's own idea of the field name -- which is the
 // defect it was written for.
 module.exports.cryptoCandidates = cryptoCandidates;
+module.exports.newsCandidates = newsCandidates;

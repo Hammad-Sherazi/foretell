@@ -350,3 +350,6 @@ psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v117_agen
 psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v118_forecast_log.sql" 2>&1 \
   | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^BEGIN$|^ROLLBACK$|^SET$|^RESET$|^-+$|^\(1 row\)|^$|^ *\(" \
   | sed 's/^psql:[^ ]* //'
+psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v119_pipeline_safeguards.sql" 2>&1 \
+  | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^BEGIN$|^ROLLBACK$|^SET$|^RESET$|^-+$|^\(1 row\)|^$|^ *\(" \
+  | sed 's/^psql:[^ ]* //'

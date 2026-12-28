@@ -29,7 +29,7 @@ function busiest(readings = [], open = []) {
   return [...open].sort((a, b) => (count.get(b.id) || 0) - (count.get(a.id) || 0));
 }
 
-const WAITS = new Set(['no_edge', 'thin_evidence']);
+const WAITS = new Set(['no_edge', 'thin_evidence', 'low_confidence']);
 
 // Pure: the day's figures and the entry built from them.
 function diaryEntry({ day, decisions = [], followed = [], record = {} }) {
@@ -50,7 +50,7 @@ function diaryEntry({ day, decisions = [], followed = [], record = {} }) {
   } else {
     parts.push('I made no calls today.');
   }
-  if (waited) parts.push(`On ${waited} market${waited === 1 ? '' : 's'} I waited, because my number was close to the price or the figures were too thin.`);
+  if (waited) parts.push(`On ${waited} market${waited === 1 ? '' : 's'} I waited, because my number was close to the price, or I was not sure enough of it.`);
   if (refused) parts.push(`${refused} of my answers were refused by the checks and did not trade.`);
   parts.push(listeners
     ? `${listeners} member${listeners === 1 ? '' : 's'} of the squad moved toward my readings, by ${avgShift} points on average.`
@@ -73,7 +73,7 @@ module.exports = async function runCaptain(ctx) {
   if (!me?.operator_id) { result.skipped.push({ reason: 'this captain has no squad operator' }); return result; }
 
   const open = ((await restGet(supabaseUrl, headers,
-    'markets?select=id,question,yes_price,closes_at,templated_markets!inner(template,params)&status=eq.open&order=created_at.desc&limit=200')) || [])
+    'markets?select=id,question,created_at,yes_price,closes_at,templated_markets!inner(template,params)&status=eq.open&order=created_at.desc&limit=200')) || [])
     .filter((m) => { const c = Date.parse(m.templated_markets?.params?.trading_closes_at || m.closes_at || ''); return !Number.isFinite(c) || c > Date.now() + 15 * 60e3; });
   let readings = [];
   try {

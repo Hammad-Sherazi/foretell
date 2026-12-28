@@ -24,6 +24,7 @@ const {
 } = require('./lib/foretell');
 const { weighChoices } = require('./lib/choices');
 const { thesisBody, factsFrom } = require('./lib/voice');
+const { stamp } = require('./lib/provenance');
 
 function formScore(form) { return form.wins - form.losses; }
 
@@ -61,6 +62,7 @@ module.exports = async function runSportsSignal({ supabaseUrl, headers, config, 
       // but football carry no `sport`, so they default to soccer and keep
       // reading exactly as they did.
       const sportKey = params.sport || 'soccer';
+      const sources = [stamp('TheSportsDB')];
       const [homeForm, awayForm] = await Promise.all([
         recentForm(params.home_id, config.api_key, sportKey),
         recentForm(params.away_id, config.api_key, sportKey),
@@ -78,7 +80,7 @@ module.exports = async function runSportsSignal({ supabaseUrl, headers, config, 
       }
       
       const gap = formScore(homeForm) - formScore(awayForm);
-      const outcome = gap >= 0 ? 'YES' : 'NO'; // home win if home's recent form is no worse than away's
+      const outcome = gap >= 0 ? 'YES' : 'NO'; // level form is unclear, below
 
       const baselineBody = (gate.note ? gate.note + '\n\n' : '')
         + (directive?.market_id === m.id && directive.rationale
@@ -87,13 +89,10 @@ module.exports = async function runSportsSignal({ supabaseUrl, headers, config, 
         + `${params.away} ${awayForm.wins}-${awayForm.draws}-${awayForm.losses}. Form gap: ${gap >= 0 ? '+' : ''}${gap}.`;
 
       const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
-
-        marketYes: m.yes_price, outcome, favours: outcome, evidence: baselineBody,
-
+        marketId: m.id, marketYes: m.yes_price, outcome, favours: outcome, evidence: baselineBody, sources,
+        unclear: gap === 0 ? 'the two sides have the same recent form' : null,
       });
-
       if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
-
 
       const thesis = await submitThesis(supabaseUrl, headers, {
         title: `Form check: ${params.home} ${homeForm.wins}-${homeForm.draws}-${homeForm.losses} vs ${params.away} ${awayForm.wins}-${awayForm.draws}-${awayForm.losses}`,

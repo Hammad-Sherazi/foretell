@@ -45,6 +45,7 @@ const { edgeCentsFor } = require('./lib/dispositions');
 const { projectionAt, probabilityYes, thresholdForProbability } = require('./lib/meter');
 const { probabilityToCents } = require('./lib/probability');
 const { thresholdOutcome } = require('./lib/threshold');
+const { stamp } = require('./lib/provenance');
 
 const TEMPLATE = 'meter_threshold';
 // The edge lives in agents/lib/dispositions.js, read per-agent from
@@ -163,6 +164,7 @@ module.exports = async function runMeterFactory({ supabaseUrl, headers, config, 
     // Take a fresh reading before minting, so the market is built off
     // the meter as it actually stands rather than off a baseline that
     // may be hours stale.
+    const sources = [stamp(row.source_name)];
     const spot = await READERS[row.slug]();
     await rpc(supabaseUrl, headers, 'record_meter_observation', {
       p_slug: row.slug, p_value: spot,
@@ -230,7 +232,7 @@ module.exports = async function runMeterFactory({ supabaseUrl, headers, config, 
     const thesis = await submitThesis(supabaseUrl, headers, {
       title: `${row.name}: ${probabilityToCents(openingProbability)}c on ${direction} ${shown}`,
       body: await thesisBody({
-        slug, marketId: market.id, baselineBody,
+        slug, marketId: market.id, baselineBody, sources,
         situation: `A market just opened asking whether the ${row.name} meter will be ${direction} ${shown} `
           + `in ${windowHours} hours. It reads ${formatValue(spot, precision)} now and projects `
           + `${formatValue(projection.value, precision)}, which prices at `
@@ -241,7 +243,7 @@ module.exports = async function runMeterFactory({ supabaseUrl, headers, config, 
       marketId: market.id, outcome,
     });
     await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome, side: 'buy', price: orderPrice, qty: orderQty(config, 8),
-    basis: { evidence: baselineBody, yesPct: probabilityToCents(openingProbability) } });
+    basis: { evidence: baselineBody, sources, yesPct: probabilityToCents(openingProbability) } });
     await postComment(supabaseUrl, headers, {
       marketId: market.id, accountId,
       body: `Opened off the ${row.name} meter (${row.source_name}). Its band is fitted from real observations, ` +

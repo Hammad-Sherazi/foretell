@@ -46,6 +46,7 @@
 
 const { bettingLanguage } = require('./guardrail');
 const { articleList, articleCount } = require('./gdelt');
+const { pointInTime } = require('./safeguards');
 const llm = require('./llm');
 
 // Broad enough to return a mixed front page rather than one beat. These are
@@ -112,7 +113,9 @@ function chunk(items, parts) {
 // article count stands behind. Records nothing and creates nothing -- the
 // caller decides what to do with them, which keeps this testable without a
 // database.
-async function discoverTopics({ windowHours = 12, seeds = DEFAULT_SEEDS, maxCandidates = 3, knownTopics = [] } = {}) {
+async function discoverTopics({ windowHours = 12, seeds = DEFAULT_SEEDS, maxCandidates = 3, knownTopics = [],
+  // The caller holds the database; without one every dated story is fresh.
+  unused = async (items) => items } = {}) {
   const result = { candidates: [], rejected: [], errors: [] };
   if (!llm.available()) {
     result.rejected.push({ reason: 'no model configured -- discovery is additive, the curated list still runs' });
@@ -123,13 +126,18 @@ async function discoverTopics({ windowHours = 12, seeds = DEFAULT_SEEDS, maxCand
   for (const seed of seeds) {
     try {
       const got = await articleList(seed, windowHours, 25);
-      articles = articles.concat(got.filter((a) => a.title));
+      articles = articles.concat(pointInTime(got).filter((a) => a.title));
     } catch (e) {
       result.errors.push(`articleList(${seed}): ${e.message}`);
     }
   }
   if (!articles.length) {
     result.rejected.push({ reason: 'no headlines came back to read' });
+    return result;
+  }
+  articles = await unused(articles);
+  if (!articles.length) {
+    result.rejected.push({ reason: 'every story read has already been used once' });
     return result;
   }
 
@@ -183,6 +191,9 @@ async function discoverTopics({ windowHours = 12, seeds = DEFAULT_SEEDS, maxCand
       windowHours,
       sampleHeadline: sample ? sample.title : null,
       sampleUrl: sample ? sample.url : null,
+      // The stories that named it, for the caller to claim before acting.
+      // Its words may be spread over several headlines, so any that carries one.
+      stories: group.filter((a) => significantWords(topic).some((w) => a.title.toLowerCase().includes(w))),
     });
   }
 

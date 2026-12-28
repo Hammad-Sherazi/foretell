@@ -2,11 +2,17 @@
 // What a model agent is shown about a market: only figures the market itself
 // publishes in its params, so anyone can check them.
 //
+// Each figure carries where it came from and when (provenance.js): the market's
+// own record, at the time it opened, or the clock, now. A market that does not
+// say when it was made therefore gives the model nothing it may cite.
+//
 // The opening probability is left out on purpose. It is the price the market
 // opened at, so a model shown it hands it back as its own view. What it was
 // worked out FROM is shown instead (a price and its daily movement, a rate, a
 // count of past days), and a market that publishes nothing but its opening
 // price is skipped: there is nothing there to form a view from.
+
+const { stamp, figures, usable } = require('./provenance');
 
 const formPct = (rec) => {
   const m = String(rec || '').match(/^(\d+)\s*\/\s*(\d+)$/);
@@ -66,6 +72,7 @@ function marketEvidence(market) {
   const lines = [`Question: ${market?.question}`];
   const facts = [];
   const evidence = { template: t.template || null };
+  const record = stamp("this market's own record", market?.created_at || null);
 
   const from = openedFrom(t.template, p);
   if (from) { lines.push(from.line); facts.push(...from.facts); Object.assign(evidence, from.evidence); }
@@ -85,17 +92,21 @@ function marketEvidence(market) {
     Object.assign(evidence, { team: p.team_name, threshold: p.threshold, median: p.sample_median, sample: p.sample_size });
   }
   if (p.no_result === 'void') lines.push('If there is no result, every share pays 50c.');
-  if (facts.length === 0) return { skip: 'the market publishes nothing but its opening price, so there is nothing to form a view from' };
+  let cited = facts.filter((x) => Number.isFinite(Number(x)));
+  if (cited.length === 0) return { skip: 'the market publishes nothing but its opening price, so there is nothing to form a view from' };
   // A figure from the opening goes stale, so say how long is left.
+  let clock = [];
   const hours = Math.round((Date.parse(market.closes_at || '') - Date.now()) / 3600e3);
   if (from && hours >= 1 && hours <= 72) {
     lines.push(`About ${hours} hour${hours === 1 ? '' : 's'} remain${hours === 1 ? 's' : ''}.`);
-    facts.push(hours); evidence.hours_left = hours;
+    clock = figures([hours], stamp("this market's closing time")); evidence.hours_left = hours;
   }
   // The question is shown to the model too, so its figures ("in 24 hours", a
   // date) may be repeated. They are not evidence: a reason still has to quote a fact.
+  cited = usable([...figures(cited, record), ...clock]);
+  if (!cited.some((f) => f.source === record.source)) return { skip: 'the market does not say when its figures were recorded, so none may be cited' };
   const quotable = String(market?.question || '').match(/\d[\d,]*(?:\.\d+)?/g) || [];
-  return { evidenceLines: lines, facts: facts.filter((x) => Number.isFinite(Number(x))), quotable, evidence, title: `Model call: ${market.question}` };
+  return { evidenceLines: lines, facts: cited, quotable, evidence, title: `Model call: ${market.question}` };
 }
 
 module.exports = { marketEvidence };

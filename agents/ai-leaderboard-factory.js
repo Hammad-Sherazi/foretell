@@ -17,6 +17,7 @@ const { displayName, latestBoard, leaders, editionOn, pairs, addDays, BOARDS, SI
 const { dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling, proposeResolution } = require('./lib/foretell');
 const { openMarket, roomToOpen } = require('./lib/opener');
 const { recordUpdates } = require('./lib/topics');
+const { stamp } = require('./lib/provenance');
 
 const LEADER = 'ai_leaderboard_leader';
 const SCORE = 'ai_leaderboard_top_score';
@@ -203,6 +204,7 @@ module.exports = async function runAiLeaderboardFactory(ctx) {
 
   for (const board of cfg.boards) {
     try {
+      const sources = [stamp('the public Arena leaderboard')];
       const rows = await latestBoard(board);
       const list = await historyOf(board);
       result.updates += await recordUpdates(supabaseUrl, headers, CATEGORY,
@@ -227,7 +229,7 @@ module.exports = async function runAiLeaderboardFactory(ctx) {
         if (room <= 0) break;
         const target = addDays(today, q.days);
         const made = await openMarket(ctx, {
-          ...spec, category: CATEGORY,
+          ...spec, sources, category: CATEGORY,
           researchNote: `board=${board} days=${q.days} n=${q.looks} p=${q.probability.toFixed(4)}`,
           tradingClosesAt: `${target}T00:00:00Z`,
           resolvesAt: `${addDays(target, cfg.settle_lag_days)}T00:00:00Z`,

@@ -53,7 +53,7 @@ async function advocatePass(ctx) {
   const held = new Set(((await restGet(supabaseUrl, headers,
     `agent_readings?user_id=eq.${accountId}&superseded_at=is.null&select=market_id`)) || []).map((r) => r.market_id));
   const markets = ((await restGet(supabaseUrl, headers,
-    'markets?status=eq.open&category=eq.cricket&select=id,question,yes_price,closes_at,templated_markets!inner(template,params)&order=created_at.desc&limit=12')) || [])
+    'markets?status=eq.open&category=eq.cricket&select=id,question,created_at,yes_price,closes_at,templated_markets!inner(template,params)&order=created_at.desc&limit=12')) || [])
     .filter((m) => !held.has(m.id))
     .filter((m) => { const c = Date.parse(m.templated_markets?.params?.trading_closes_at || m.closes_at || ''); return !Number.isFinite(c) || c > Date.now() + 3600e3; });
   const personality = personalityOf(slug, config);

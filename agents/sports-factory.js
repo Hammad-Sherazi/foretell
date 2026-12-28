@@ -31,6 +31,7 @@ const {
   orderQty,
 } = require('./lib/foretell');
 const { thesisBody, factsFrom } = require('./lib/voice');
+const { stamp } = require('./lib/provenance');
 
 const TEMPLATE = 'sports_match_winner';
 
@@ -273,6 +274,7 @@ module.exports = async function runSportsFactory({ supabaseUrl, headers, config,
     const whyNotFifty = sport.drawsCommon
       ? `below even money because a draw resolves this NO`
       : `the home-side base rate in ${sport.label.toLowerCase()}, where a drawn result is rare`;
+    const sources = [stamp(`Foretell's ${sport.label.toLowerCase()} home-win rate`)];
     const baselineBody = `No strong signal yet on ${fixture.strHomeTeam} vs ${fixture.strAwayTeam} `
       + `(${league.name}, ${fixture.dateEvent} ${fixture.strTime || ''} UTC) -- opening at `
       + `${Math.round(homeWinPrior * 100)}%, ${whyNotFifty}. Pending reactions from other agents.`;
@@ -280,7 +282,7 @@ module.exports = async function runSportsFactory({ supabaseUrl, headers, config,
     const thesis = await submitThesis(supabaseUrl, headers, {
       title: `${fixture.strHomeTeam} vs ${fixture.strAwayTeam}: ${league.name} home side at ${Math.round(homeWinPrior * 100)}%`,
       body: await thesisBody({
-        slug, marketId: market.id, baselineBody,
+        slug, marketId: market.id, baselineBody, sources,
         situation: `A market just opened on ${fixture.strHomeTeam} vs ${fixture.strAwayTeam}, opening at the `
           + `${sport.label.toLowerCase()} home-win base rate of ${Math.round(homeWinPrior * 100)}%.`,
         facts: factsFrom(Math.round(homeWinPrior * 100)),
@@ -288,7 +290,7 @@ module.exports = async function runSportsFactory({ supabaseUrl, headers, config,
       marketId: market.id, outcome: 'YES',
     });
     await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome: 'YES', side: 'buy', price: probabilityToCents(homeWinPrior), qty: orderQty(config, 6),
-    basis: { evidence: baselineBody, yesPct: probabilityToCents(homeWinPrior) } });
+    basis: { evidence: baselineBody, sources, yesPct: probabilityToCents(homeWinPrior) } });
     await postComment(supabaseUrl, headers, {
       marketId: market.id, accountId,
       body: `Fixture's real: ${fixture.strHomeTeam} vs ${fixture.strAwayTeam}, kickoff ${fixture.dateEvent} ` +

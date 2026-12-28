@@ -16,6 +16,7 @@ const { leagueHistory, firstInningsTotal } = require('./lib/cricket');
 const { probabilityToCents } = require('./lib/probability');
 const { marketsToReview, completeDirective } = require('./lib/foretell');
 const { tradeOpinion } = require('./lib/opinion');
+const { stamp } = require('./lib/provenance');
 
 const CATEGORY = 'cricket';
 const TEMPLATE = 'cricket_first_innings_total';
@@ -97,9 +98,11 @@ module.exports = async function runCricketSignal(ctx) {
         if (!p.opponent_id) return { skip: 'the market does not say who is bowling' };
         const key = `${p.league_id}:${p.opponent_id}`;
         if (!histories.has(key)) {
-          histories.set(key, leagueHistory({ apiKey, leagueId: p.league_id, teamIds: [p.opponent_id], enough: cfg.sample_size }));
+          histories.set(key, { sources: [stamp('official scorecards')],
+            rows: leagueHistory({ apiKey, leagueId: p.league_id, teamIds: [p.opponent_id], enough: cfg.sample_size }) });
         }
-        const history = await histories.get(key);
+        const { sources } = histories.get(key);
+        const history = await histories.get(key).rows;
         const conceded = history
           .filter((f) => [f.homeId, f.awayId].map(String).includes(String(p.opponent_id)))
           .flatMap((f) => concededIn(f, p.opponent_id, firstInningsTotal)).slice(0, cfg.sample_size);
@@ -110,6 +113,7 @@ module.exports = async function runCricketSignal(ctx) {
           title: `Sides usually make about ${read.median} against ${p.opponent}`,
           evidence: `Looking at the bowling instead of the batting: sides facing ${p.opponent} have reached `
             + `${p.threshold} in ${read.cleared} of the last ${read.sampleSize} innings, with a middle score of ${read.median}.`,
+          sources,
           situation: `A market asks whether ${p.team_name} reach ${p.threshold} against ${p.opponent}. Sides facing that attack `
             + `reached it in ${read.cleared} of ${read.sampleSize} innings, with a middle score of ${read.median}.`,
           facts: [p.threshold, read.cleared, read.sampleSize, read.median],

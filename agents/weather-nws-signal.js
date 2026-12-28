@@ -13,6 +13,7 @@ const { forecastMaxC, covers } = require('./lib/nws');
 const { probabilityYes } = require('./lib/weather');
 const { thresholdDirection } = require('./lib/threshold');
 const { factsFrom } = require('./lib/voice');
+const { stamp } = require('./lib/provenance');
 
 // One forecast carries no spread of its own, so its error has to be assumed:
 // 1.8C the day before, wider with each day of lead. An assumption, stated in
@@ -40,6 +41,7 @@ module.exports = async function runWeatherNwsSignal(ctx) {
     }
     try {
       const out = await tradeOpinion(ctx, m, async () => {
+        const sources = [stamp('the US National Weather Service')];
         const { max, hours } = await forecastMaxC(p.latitude, p.longitude, p.target_date);
         if (max === null) return { skip: `only ${hours} hours of ${p.target_date} are forecast` };
         const lead = Math.ceil((Date.parse(`${p.target_date}T00:00:00Z`) - Date.now()) / 86400000);
@@ -53,6 +55,7 @@ module.exports = async function runWeatherNwsSignal(ctx) {
           evidence: `The US National Weather Service forecasts a high of ${top}C in ${p.city} on ${p.target_date} (UTC), `
             + `and the question is whether it goes ${direction} ${p.threshold}C. I allow ${spread}C either way for forecast error, `
             + 'which is an assumption and not something they publish.',
+          sources,
           situation: `A market asks whether the high in ${p.city} will be ${direction} ${p.threshold}C. `
             + `The US National Weather Service forecasts ${top}C.`,
           facts: factsFrom(top, p.threshold),

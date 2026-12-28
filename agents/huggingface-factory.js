@@ -36,6 +36,7 @@ const {
   proposeResolution, submitThesis, placeOrder, postComment, orderQty,
 } = require('./lib/foretell');
 const { leadSentence } = require('./lib/voice');
+const { stamp, cite } = require('./lib/provenance');
 
 const TEMPLATE = 'huggingface_model_releases';
 const CATEGORY = 'ai';
@@ -187,6 +188,7 @@ module.exports = async function runHuggingFaceFactory({ supabaseUrl, headers, co
     }
     const tag = candidates[Math.floor(Math.random() * candidates.length)];
 
+    const sources = [stamp('Hugging Face')];
     const rate = await rateFor(tag, cfg);
     const chosen = marketFor(rate, cfg);
     if (chosen.skip) {
@@ -252,13 +254,13 @@ module.exports = async function runHuggingFaceFactory({ supabaseUrl, headers, co
       await submitThesis(supabaseUrl, headers, {
         marketId: market.id, outcome: side,
         title: `${tag} runs ${perWindow} releases per ${hours}h`,
-        body: (lead ? lead + ' ' : '') + baseline,
+        body: `${lead ? `${lead} ` : ''}${baseline} ${cite(sources)}`,
       });
       await placeOrder(supabaseUrl, headers, {
         marketId: market.id, outcome: side, side: 'buy',
         price: side === 'YES' ? chosen.cents : 100 - chosen.cents,
         qty: orderQty(config, 6),
-        basis: { evidence: baseline, yesPct: chosen.cents },
+        basis: { evidence: baseline, sources, yesPct: chosen.cents },
       });
       await postComment(supabaseUrl, headers, {
         marketId: market.id, accountId,

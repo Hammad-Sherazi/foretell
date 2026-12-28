@@ -12141,3 +12141,63 @@ does it beat two simple alternatives?
 - Applying the migration also rebuilds the log from readings and model
   decisions since schema_v117. Until it is applied, logging prints a warning
   and the page leaves the section out.
+
+## Reasons to do nothing (agents/lib/safeguards.js, schema_v119)
+
+Seven checks between an agent's evidence and its position. All of them end in
+no position, never a smaller one.
+
+- **Abort list.** `ABORT_CODES`: a model timeout, a model that cannot be
+  reached, an answer that cannot be read, low confidence, a market that is not
+  open, text that already gives the result, a quick reversal, a price that
+  moved, a figure with no source, or a check that could not be completed. Each is printed in the run log and stored in
+  `pipeline_aborts` (public, one row per agent, market, reason and day, with a
+  count). Whether the market is open is read fresh in `weighChoices()` before
+  anything is published and again in `placeOrder()`.
+- **Abstain.** `weighChoices()` waits when the agent's number is within 3
+  points of the price, or when a reader with only a direction passes
+  `unclear`: level form, a price within 0.5% of the line, a count within 10%
+  of the bar. Model agents now answer with `confidence`, and `low` is no
+  position. A missing confidence is an unreadable answer, not a sure one. If
+  the second answer (after hearing other forecasters) fails or turns unclear,
+  the first is not used in its place.
+- **Reversals.** The other side within 12 hours of an agent's own last call is
+  filed in `reversal_reviews` and nothing trades. An admin allows or refuses it
+  in the admin panel. Allowing places nothing: the agent may act within a day
+  if its evidence still says so.
+- **One story, one trigger.** `itemId()` is made from the headline, so
+  syndicated copies share it. The planner and topic discovery claim a story
+  before acting on it (`claim_feed_item()`, atomic across agents and runs) and
+  it is not used again for a week.
+- **Every figure has a source and a time.** `stamp('GDELT')` is taken at the
+  call that reads it (`agents/lib/provenance.js`) and passed as `sources`.
+  `weighChoices()` drops a decision without one before anything is published,
+  `checkBasis()` refuses the order, and the published case ends with the line
+  "Figures from GDELT, 2026-12-28 10:40 UTC". For a model agent each figure
+  carries its own stamp, and one without a stamp is refused as
+  `ungrounded_number`. Any query that feeds `marketEvidence()` must select
+  `created_at`, or the model has nothing it may cite.
+- **Fresh price.** The price is read again in `weighChoices()` and again in
+  `placeOrder()`. If it moved 5 points since the agent read it, or the agent's
+  number is no longer 3 points away, the decision is dropped as `price_moved`
+  and taken again next run. A stop at the second check leaves the published
+  case standing with no position behind it.
+- **Sources in time.** Undated, future-dated and after-cutoff stories are
+  dropped (`pointInTime()`). A line that reports a result (`statesOutcome()`)
+  stops a model agent before it is asked, and a floor vote already on the
+  record stops policy-signal. Live readings are covered by the open check,
+  which runs after the reading is taken.
+
+Checks fail closed (a market that cannot be read is not known to be open). The
+log fails open. Until schema_v119 is applied, aborts are in the run log only,
+reversals are stopped but not filed, and a story is remembered for one run.
+
+Opening orders by factories are not subject to the 3-point rule: they set a new
+market's first price at the factory's own estimate, so there is no gap to
+measure.
+
+**Known gap, not changed here:** `news-factory.js` settles a mention-count
+market with a count over the hours before the settling run, not before the
+market's own closing time. When the run is late the two windows differ.
+
+`scripts/test-safeguards.js` pins all of it.

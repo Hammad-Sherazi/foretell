@@ -40,6 +40,7 @@
 
 const llm = require('./llm');
 const { forSlug } = require('./persona');
+const { cite } = require('./provenance');
 
 // Numbers a caller can hand over without thinking about it: anything it is
 // about to print. Kept as strings because the grounding check compares
@@ -84,7 +85,8 @@ async function leadSentence({
   });
 }
 
-async function thesisBody({ baselineBody, ...ask }) {
+// `sources` is for an opening case. A later call has them in its choice note.
+async function thesisBody({ baselineBody, sources = null, ...ask }) {
   if (!baselineBody) {
     // A caller with no deterministic body has nothing for the model to sit
     // in front of, which would make the prose the whole artifact. That is
@@ -92,7 +94,8 @@ async function thesisBody({ baselineBody, ...ask }) {
     throw new Error('voice.thesisBody needs a baselineBody -- the model never writes the whole thesis');
   }
   const flavour = await leadSentence(ask);
-  return flavour ? `${flavour}\n\n${baselineBody}` : baselineBody;
+  const body = sources ? `${baselineBody}\n\n${cite(sources)}` : baselineBody;
+  return flavour ? `${flavour}\n\n${body}` : body;
 }
 
 // The same treatment for a comment. Shorter, and it matters less, but an

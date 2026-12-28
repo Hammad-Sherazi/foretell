@@ -9,6 +9,7 @@
 const { reentryDecision } = require('./reentry');
 const { assertWithinGuardrail, bettingLanguage, checkRpc } = require('./guardrail');
 const { checkBasis, bind: bindChoices } = require('./choices');
+const safeguards = require('./safeguards');
 
 // EVERY Supabase call in the whole fleet goes through the three helpers
 // below, and until now not one of them had a deadline. A single socket
@@ -243,6 +244,14 @@ async function submitThesis(supabaseUrl, headers, { title, body, marketId, outco
 // agents/lib/choices.js. Every order in the fleet goes through here.
 async function placeOrder(supabaseUrl, headers, { marketId, outcome, side, price, qty, basis }) {
   checkBasis({ outcome, side, price, basis });
+  // Checked again here, as the order goes out: writing the case for it can take
+  // minutes, and a market can close or reprice in that time (agents/lib/safeguards.js).
+  const problem = await safeguards.marketProblem(supabaseUrl, headers, marketId,
+    side === 'buy' && basis.marketYes != null ? { marketYes: basis.marketYes, yesPct: basis.yesPct, outcome } : null);
+  if (problem) {
+    await safeguards.logAbort({ supabaseUrl, headers }, problem.code, { marketId, detail: problem.detail });
+    throw new Error(`order aborted: ${problem.detail}`);
+  }
   return rpc(supabaseUrl, headers, 'place_order', {
     p_market_id: marketId, p_outcome: outcome, p_side: side, p_price: price, p_qty: qty,
   });
@@ -618,6 +627,7 @@ async function thesisAllowance(supabaseUrl, headers, accountId) {
 }
 
 bindChoices(restGet);
+safeguards.bind({ rpc, restGet });
 
 module.exports = {
   sourceIsFilling, thesisAllowance,

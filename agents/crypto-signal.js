@@ -26,6 +26,7 @@ const { weighChoices } = require('./lib/choices');
 const { thesisBody, factsFrom } = require('./lib/voice');
 const { answerChallenges } = require('./lib/duel');
 const { thresholdDirection, thresholdOutcome } = require('./lib/threshold');
+const { stamp } = require('./lib/provenance');
 
 module.exports = async function runCryptoSignal({ supabaseUrl, headers, config, accountId, slug}) {
   const maxMarkets = config?.max_markets ?? 3;
@@ -44,6 +45,7 @@ module.exports = async function runCryptoSignal({ supabaseUrl, headers, config, 
     if (!params?.coin_id || !params?.threshold) { result.skipped.push({ id: m.id, reason: 'not a price-threshold market' }); continue; }
 
     try {
+      const sources = [stamp('CoinGecko')];
       const price = await currentPrice(params.coin_id, params.currency || 'usd');
       // Which side this market's question is actually asking about -- a
       // "below $X" market takes YES when spot is UNDER the threshold,
@@ -97,13 +99,10 @@ module.exports = async function runCryptoSignal({ supabaseUrl, headers, config, 
       const pctText = pctFromThreshold.toFixed(1);
 
       const choice = await weighChoices({ supabaseUrl, headers, accountId }, {
-
-        marketYes: m.yes_price, outcome, favours: outcome, evidence: baselineBody,
-
+        marketId: m.id, marketYes: m.yes_price, outcome, favours: outcome, evidence: baselineBody, sources,
+        unclear: pctFromThreshold < 0.5 ? `the price is within ${pctFromThreshold.toFixed(1)}% of the line` : null,
       });
-
       if (!choice.go) { result.skipped.push({ id: m.id, reason: choice.reason }); continue; }
-
 
       const thesis = await submitThesis(supabaseUrl, headers, {
         title: `${params.symbol} spot check: $${spotText}`,

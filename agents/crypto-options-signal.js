@@ -16,6 +16,7 @@ const { impliedVolatility, CURRENCY } = require('./lib/deribit');
 const { probabilityYes } = require('./lib/probability');
 const { thresholdDirection } = require('./lib/threshold');
 const { factsFrom } = require('./lib/voice');
+const { stamp } = require('./lib/provenance');
 
 module.exports = async function runCryptoOptionsSignal(ctx) {
   const { supabaseUrl, headers, config, accountId, slug } = ctx;
@@ -41,7 +42,7 @@ module.exports = async function runCryptoOptionsSignal(ctx) {
     }
     try {
       const out = await tradeOpinion(ctx, m, async () => {
-        const vol = (readings[p.coin_id] ||= await impliedVolatility(p.coin_id));
+        const { sources, vol } = (readings[p.coin_id] ||= { sources: [stamp('Deribit')], vol: await impliedVolatility(p.coin_id) });
         const direction = thresholdDirection(p, m.question);
         const spot = vol.spot.toLocaleString('en-US', { maximumFractionDigits: 0 });
         const level = Number(p.threshold).toLocaleString('en-US');
@@ -54,6 +55,7 @@ module.exports = async function runCryptoOptionsSignal(ctx) {
           evidence: `${coin} is at $${spot} and the question is whether it ends ${direction} $${level}, about ${hours} hours from now. `
             + `Deribit's volatility index is ${yearly}% a year, which is about ${daily}% a day. That is what option buyers are paying, `
             + "not a guess from yesterday's move.",
+          sources,
           situation: `A market asks whether ${coin} will be ${direction} $${level}. It is at $${spot}, `
             + `and option prices imply a daily move of about ${daily}%.`,
           facts: factsFrom(spot, level, daily),

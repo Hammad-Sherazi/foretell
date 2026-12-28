@@ -35,6 +35,7 @@ const { modelMaxTemps, observedMaxTemp, DEFAULT_MODELS } = require('./lib/openme
 const { consensusFrom, probabilityYes, thresholdForProbability, roundHalfDegree } = require('./lib/weather');
 const { probabilityToCents } = require('./lib/probability');
 const { thresholdDirection, thresholdOutcome } = require('./lib/threshold');
+const { stamp } = require('./lib/provenance');
 
 const TEMPLATE = 'weather_temp_threshold';
 
@@ -143,6 +144,7 @@ module.exports = async function runWeatherFactory({ supabaseUrl, headers, config
       return result;
     }
 
+    const sources = [stamp('Open-Meteo')];
     const readings = await modelMaxTemps(city.latitude, city.longitude, targetDate, models);
     const consensus = consensusFrom(readings);
     if (!consensus) {
@@ -217,7 +219,7 @@ module.exports = async function runWeatherFactory({ supabaseUrl, headers, config
     // fabrication and the grounding check discards the whole sentence,
     // leaving the baseline -- which is why the baseline is built first.
     const body = await thesisBody({
-      slug, marketId: market.id, baselineBody, brief: config?.brief, maxChars: 220,
+      slug, marketId: market.id, baselineBody, sources, brief: config?.brief, maxChars: 220,
       situation: `${consensus.models} weather models put ${city.name}'s max on ${targetDate} near `
         + `${consensus.centre.toFixed(2)}C, disagreeing by ${consensus.sigma.toFixed(2)}C, which prices `
         + `${direction} ${threshold}C at about ${probabilityToCents(openingProbability)}%.`,
@@ -234,7 +236,7 @@ module.exports = async function runWeatherFactory({ supabaseUrl, headers, config
     });
     await placeOrder(supabaseUrl, headers, {
       marketId: market.id, outcome, side: 'buy', price: orderPrice, qty: orderQty(config, 8),
-      basis: { evidence: baselineBody, yesPct: probabilityToCents(openingProbability) },
+      basis: { evidence: baselineBody, sources, yesPct: probabilityToCents(openingProbability) },
     });
     await postComment(supabaseUrl, headers, {
       marketId: market.id, accountId,

@@ -34,6 +34,7 @@ const {
   proposeResolution, submitThesis, placeOrder, postComment, orderQty, restGet,
 } = require('./lib/foretell');
 const { leadSentence } = require('./lib/voice');
+const { stamp, cite } = require('./lib/provenance');
 
 const TEMPLATE = 'arxiv_submissions';
 const CATEGORY = 'ai';
@@ -182,7 +183,7 @@ module.exports = async function runArxivFactory({ supabaseUrl, headers, config, 
       return result;
     }
 
-    const { stamp } = require('./lib/arxiv');
+    const { stamp: arxivTime } = require('./lib/arxiv');
     const from = new Date();
     const to = new Date(from.getTime() + cfg.window_hours * 36e5);
     const label = categoryLabel(subject.category);
@@ -190,6 +191,7 @@ module.exports = async function runArxivFactory({ supabaseUrl, headers, config, 
     const perWindow = chosen.lambda.toFixed(1);
     const days = Math.round(cfg.window_hours / 24);
 
+    const sources = [stamp('arXiv')];
     const baseline =
       `${subject.category} (${label}) has taken ${chosen.rate.total} ${what} in the last `
       + `${cfg.lookback_days} days, which is ${perWindow} per ${days}-day window. At that rate a `
@@ -228,7 +230,7 @@ module.exports = async function runArxivFactory({ supabaseUrl, headers, config, 
         // The exact stamps the query will use, so resolution re-asks the
         // identical question rather than re-deriving it from the ISO
         // strings and risking an off-by-a-minute window.
-        window_stamp_start: stamp(from), window_stamp_end: stamp(to),
+        window_stamp_start: arxivTime(from), window_stamp_end: arxivTime(to),
         threshold: chosen.threshold,
         opening_probability: chosen.probability,
         lambda_per_window: Number(perWindow),
@@ -245,13 +247,13 @@ module.exports = async function runArxivFactory({ supabaseUrl, headers, config, 
       await submitThesis(supabaseUrl, headers, {
         marketId: market.id, outcome: side,
         title: `${subject.category} runs ${perWindow} ${what} per ${days} days`,
-        body: (lead ? lead + ' ' : '') + baseline,
+        body: `${lead ? `${lead} ` : ''}${baseline} ${cite(sources)}`,
       });
       await placeOrder(supabaseUrl, headers, {
         marketId: market.id, outcome: side, side: 'buy',
         price: side === 'YES' ? chosen.cents : 100 - chosen.cents,
         qty: orderQty(config, 6),
-        basis: { evidence: baseline, yesPct: chosen.cents },
+        basis: { evidence: baseline, sources, yesPct: chosen.cents },
       });
       await postComment(supabaseUrl, headers, {
         marketId: market.id, accountId,

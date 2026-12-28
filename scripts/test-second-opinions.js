@@ -65,6 +65,7 @@ function world({ market, routes }) {
     const reply = (j, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(j), json: async () => j, headers: { get: () => null } });
     for (const [frag, j] of Object.entries(routes)) if (u.includes(frag)) { calls.push(u); return reply(typeof j === 'function' ? j(u) : j); }
     if (u.includes('/rpc/')) { calls.push([u.split('/rpc/')[1], body]); return reply(u.includes('submit_thesis') ? { id: 't' } : null); }
+    if (u.includes('markets?id=eq.')) return reply([{ status: 'open', yes_price: market.yes_price }]);
     if (/markets\?status=eq\.open&category=eq\./.test(u)) return reply([market]);
     return reply([]);
   };

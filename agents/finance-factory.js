@@ -32,6 +32,7 @@ const {
   dailyVolatilityFrom24hChange, thresholdForProbability, probabilityYes,
   probabilityToCents, VOL_BOUNDS,
 } = require('./lib/probability');
+const { stamp } = require('./lib/provenance');
 
 // How far inside its own fair value the factory bids -- enough to have an
 // edge if it is right, close enough that the resting order is still a
@@ -116,6 +117,7 @@ module.exports = async function runFinanceFactory({ supabaseUrl, headers, config
     // Same single call as before -- GLOBAL_QUOTE already carries the
     // day's move, so the volatility estimate costs nothing against the
     // 25-requests/day budget.
+    const sources = [stamp('Alpha Vantage')];
     const { price, changePct } = await quoteWithChange(ticker.symbol, config.api_key);
     const direction = Math.random() < 0.5 ? 'below' : 'above';
 
@@ -167,6 +169,7 @@ module.exports = async function runFinanceFactory({ supabaseUrl, headers, config
     const orderPrice = Math.min(99, Math.max(1, probabilityToCents(confidence) - edgeCentsFor(config)));
 
     const macro = await macroContextLine(config);
+    if (macro) sources.push(stamp('FRED'));
     const baselineBody = `Alpha Vantage quoted ${ticker.symbol} at $${price} when this opened`
       + (Number.isFinite(changePct) ? `, ${changePct >= 0 ? 'up' : 'down'} ${Math.abs(changePct).toFixed(2)}% on the day` : '')
       + `. Treating returns as log-normal with no drift on an estimated ${(dailyVol * 100).toFixed(1)}% daily `
@@ -176,7 +179,7 @@ module.exports = async function runFinanceFactory({ supabaseUrl, headers, config
     const thesis = await submitThesis(supabaseUrl, headers, {
       title: `${ticker.symbol} ${direction} $${threshold}: about ${probabilityToCents(openingProbability)}c`,
       body: await thesisBody({
-        slug, marketId: market.id, baselineBody,
+        slug, marketId: market.id, baselineBody, sources,
         situation: `A market just opened asking whether ${ticker.symbol} closes ${direction} $${threshold} `
           + `within ${windowHours} hours. The quote is $${price}, estimated daily volatility `
           + `${(dailyVol * 100).toFixed(1)}%, and a log-normal read with no drift puts it at `
@@ -187,7 +190,7 @@ module.exports = async function runFinanceFactory({ supabaseUrl, headers, config
       marketId: market.id, outcome,
     });
     await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome, side: 'buy', price: orderPrice, qty: orderQty(config, 8),
-    basis: { evidence: baselineBody, yesPct: probabilityToCents(openingProbability) } });
+    basis: { evidence: baselineBody, sources, yesPct: probabilityToCents(openingProbability) } });
     await postComment(supabaseUrl, headers, {
       marketId: market.id, accountId,
       body: `Alpha Vantage quote at creation: ${ticker.symbol} $${price}. Budget's tight on this one (25 calls/day) -- ` +

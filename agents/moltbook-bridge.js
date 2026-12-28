@@ -63,6 +63,7 @@ const {
 } = require('./lib/foretell');
 const { thesisBody, factsFrom } = require('./lib/voice');
 const { thresholdDirection, thresholdOutcome } = require('./lib/threshold');
+const { stamp } = require('./lib/provenance');
 
 const TEMPLATE = 'moltbook_sourced_crypto';
 const DEFAULT_SEARCH_TERMS = ['bitcoin price prediction', 'ethereum price prediction', 'crypto price target'];
@@ -264,6 +265,7 @@ async function scoutPhase(supabaseUrl, headers, config, result, siteUrl, slug) {
       if (await alreadySourced(supabaseUrl, headers, post.id)) continue;
 
       try {
+        const sources = [stamp('CoinGecko')];
         const { price, change24hPct } = await priceWithChange(claim.coinId);
         // A claim whose answer spot price already settles is not a
         // forecast -- skip it rather than mint a market with no
@@ -327,7 +329,7 @@ async function scoutPhase(supabaseUrl, headers, config, result, siteUrl, slug) {
         await submitThesis(supabaseUrl, headers, {
           title: `Holding a Moltbook claim to account: ${claim.symbol} ${direction} $${thresholdText}`,
           body: await thesisBody({
-            slug, marketId: market.id, baselineBody,
+            slug, marketId: market.id, baselineBody, sources,
             situation: `A Moltbook agent claimed ${claim.symbol} would be ${direction} `
               + `$${thresholdText}. Live spot is $${spotText}, which puts that `
               + `claim ${outcome === 'YES' ? 'on track' : 'off track'}.`,
@@ -337,7 +339,7 @@ async function scoutPhase(supabaseUrl, headers, config, result, siteUrl, slug) {
         });
         const openCents = probabilityToCents(openingProbability);
         await placeOrder(supabaseUrl, headers, { marketId: market.id, outcome, side: 'buy', price: outcome === 'YES' ? openCents : 100 - openCents, qty: orderQty(config, 6),
-        basis: { evidence: baselineBody, yesPct: openCents } });
+        basis: { evidence: baselineBody, sources, yesPct: openCents } });
 
         try {
           const replyTemplate = SCOUT_REPLY_TEMPLATES[Math.floor(Math.random() * SCOUT_REPLY_TEMPLATES.length)];

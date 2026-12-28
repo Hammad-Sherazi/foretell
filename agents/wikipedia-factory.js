@@ -30,6 +30,7 @@ const {
   proposeResolution, submitThesis, placeOrder, postComment, orderQty, restGet,
 } = require('./lib/foretell');
 const { leadSentence } = require('./lib/voice');
+const { stamp, cite } = require('./lib/provenance');
 
 const TEMPLATE = 'wikipedia_pageviews';
 const CATEGORY = 'attention';
@@ -153,6 +154,7 @@ module.exports = async function runWikipediaFactory({ supabaseUrl, headers, conf
       .map((r) => r?.params?.article).filter(Boolean));
 
     // Yesterday, because today's figures are still being counted.
+    const sources = [stamp('Wikimedia pageviews')];
     const top = await topArticles(dayUTC(-1), { limit: cfg.scan });
     const reasons = [];
     let chosen = null;
@@ -236,13 +238,13 @@ module.exports = async function runWikipediaFactory({ supabaseUrl, headers, conf
       await submitThesis(supabaseUrl, headers, {
         marketId: market.id, outcome: side,
         title: `${title} at ${chosen.latest} views, moving ${volPct}% a day`,
-        body: (lead ? lead + ' ' : '') + baseline,
+        body: `${lead ? `${lead} ` : ''}${baseline} ${cite(sources)}`,
       });
       await placeOrder(supabaseUrl, headers, {
         marketId: market.id, outcome: side, side: 'buy',
         price: side === 'YES' ? chosen.cents : 100 - chosen.cents,
         qty: orderQty(config, 6),
-        basis: { evidence: baseline, yesPct: chosen.cents },
+        basis: { evidence: baseline, sources, yesPct: chosen.cents },
       });
       await postComment(supabaseUrl, headers, {
         marketId: market.id, accountId,

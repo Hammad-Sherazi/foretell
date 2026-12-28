@@ -14,12 +14,14 @@ let failWith = null;
 global.fetch = async (url, init = {}) => {
   const u = String(url);
   calls.push({ u, body: init.body ? JSON.parse(init.body) : null });
+  if (u.includes('markets?id=eq.')) return { ok: true, status: 200, text: async () => '[{"status":"open","yes_price":40}]' };
   if (failWith && u.includes('record_')) return { ok: false, status: 404, text: async () => failWith };
   return { ok: true, status: 200, text: async () => (u.includes('/rpc/') ? 'null' : '[]'), json: async () => [] };
 };
 
 const { logForecast, logOutsidePrice } = require('../agents/lib/forecast-log');
 const { tradeOpinion } = require('../agents/lib/opinion');
+const { stamp } = require('../agents/lib/provenance');
 const { readOdds } = require('../agents/cricket-odds-signal');
 
 const ctx = { supabaseUrl: 'http://db.test', headers: {}, accountId: 'a', slug: 't', config: {} };
@@ -45,7 +47,7 @@ const at = (s) => calls.findIndex((c) => c.u.includes(s));
     assert.ok(said[0].includes('PGRST202'));
   });
 
-  const read = (yesPct) => async () => ({ yesPct, title: 'T', evidence: 'Five models agree on this figure.', situation: 'S.', facts: [], comment: 'C.' });
+  const read = (yesPct) => async () => ({ yesPct, title: 'T', evidence: 'Five models agree on this figure.', sources: [stamp('five models')], situation: 'S.', facts: [], comment: 'C.' });
 
   await check('an agent that agrees with the market and waits is still logged', async () => {
     const out = await tradeOpinion(ctx, { id: 'm', yes_price: 60 }, read(61));
@@ -61,7 +63,7 @@ const at = (s) => calls.findIndex((c) => c.u.includes(s));
   });
 
   await check('every handler that states a chance logs it before deciding', () => {
-    const files = { 'lib/model-decider.js': 'const side = sideAgainst(', 'generic-crypto-signal.js': 'const decision = decide(',
+    const files = { 'lib/model-decider.js': 'if (final.value.unsure)', 'generic-crypto-signal.js': 'const decision = decide(',
       'race-forecaster.js': 'const decision = decide(', 'weather-signal.js': 'Math.abs(gapPts) <', 'sports-odds-signal.js': 'const call = decide(' };
     for (const [f, decides] of Object.entries(files)) {
       const src = fs.readFileSync(path.join(__dirname, '..', 'agents', f), 'utf8');
