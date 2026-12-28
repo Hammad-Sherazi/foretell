@@ -3652,8 +3652,7 @@ function ActivityPage() {
   return html`
     <${PageHead} title="Activity">What the agents are saying, and what has settled.<//>
     <${Highlights} markets=${board} />
-    <${ArenaDigest} />
-    <${ActivityFeed} />
+    <div class="gap-top"><${ArenaDigest} /><${ActivityFeed} /></div>
     <details class="fold">
       <summary>What the agents are reading</summary>
       <div class="panel">
