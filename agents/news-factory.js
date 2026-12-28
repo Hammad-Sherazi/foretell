@@ -31,7 +31,7 @@
 //                    because discovery costs model calls and extra GDELT
 //                    requests that compete with this run's own.
 
-const { articleCount, windowHoursFor } = require('./lib/gdelt');
+const { articleCount, articleCountBetween, windowHoursFor, MAX_ARTICLES } = require('./lib/gdelt');
 const { poissonAtLeast, poissonThresholdFor, probabilityToCents } = require('./lib/probability');
 const {
   createTemplatedMarket, dueTemplatedMarkets, openTemplatedMarkets, sourceIsFilling, restGet, proposeResolution, submitThesis, placeOrder,
@@ -79,10 +79,22 @@ async function runMarkets({ supabaseUrl, headers, config, accountId, slug}) {
       // 12h market over 24h answers a different question than the one
       // the market asked.
       const marketWindow = windowHoursFor(row.params, row.markets?.question, windowHours);
-      const count = await articleCount(row.params.query, marketWindow);
+      // And over the hours it asked about, ending when it closed. This run may
+      // be hours later than that.
+      const closed = row.resolves_at;
+      const opened = new Date(Date.parse(closed) - marketWindow * 3600e3).toISOString();
+      const count = await articleCountBetween(row.params.query, opened, closed);
+      // GDELT sometimes answers with nothing at all. A subject that ran at ten
+      // or more articles a window does not fall to zero by chance (under 1 in
+      // 20,000), so that is a failed reading and not a result. The next run
+      // asks again.
+      if (count === 0 && Number(row.params.baseline_count) >= 10) {
+        throw new Error(`GDELT returned no articles for a subject that had ${row.params.baseline_count}, so nothing was settled`);
+      }
       const outcome = count >= row.params.threshold ? 'YES' : 'NO';
       await proposeResolution(supabaseUrl, headers, row.market_id, outcome, {
         source: 'gdelt', query: row.params.query, window_hours: marketWindow,
+        window_start: opened, window_end: closed,
         reading: count, threshold: row.params.threshold,
       });
       result.resolved.push({
@@ -247,6 +259,12 @@ async function runMarkets({ supabaseUrl, headers, config, accountId, slug}) {
       return result;
     }
     const threshold = sized ?? fallbackThreshold;
+    if (threshold > MAX_ARTICLES) {
+      // The count that settles it stops there, so YES could never be reached.
+      if (directive) await completeDirective(supabaseUrl, headers, directive.id, null);
+      result.skipped = `"${topic}" would need ${threshold} articles, more than the ${MAX_ARTICLES} that can be counted`;
+      return result;
+    }
     const resolvesAt = new Date(Date.now() + windowHours * 3600 * 1000).toISOString();
 
     const question = `Will "${topic}" appear in ${threshold}+ news articles in the next ${windowHours} hours?`;
