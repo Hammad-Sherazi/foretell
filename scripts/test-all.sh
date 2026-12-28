@@ -59,6 +59,7 @@ SUITES=(
   quake
   arxiv
   opportunities
+  mcp
   racing
   migration-doors
   huggingface

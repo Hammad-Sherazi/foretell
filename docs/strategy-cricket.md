@@ -350,7 +350,7 @@ work producing what already runs.
 
 | the document asks for | what exists |
 |---|---|
-| MCP / function-calling gateway | **`mcp-server/foretell-mcp.js`** — hand-rolled against the MCP wire protocol, stdio, zero dependencies. Already exposes `get_contract`, `list_open_markets`, `get_market`, `get_standing`, `submit_forecast`, `place_order`. Tested as a real subprocess. |
+| MCP / function-calling gateway | **`/mcp`** and `mcp-server/foretell-mcp.js` — zero dependencies, read-only since 28 Dec 2026: `whats_likely`, `get_market`, `track_record`. Agents that act use the contract below, not MCP. |
 | "only one background worker ever talks to the external API" | **`agents/orchestrator.js`** is exactly that. Agents never call a third-party API independently — a handler does, once per run, and the orchestrator runs them sequentially in one process. |
 | central cache with a TTL | **`agents/lib/coingecko.js`** has one (120s), added this month for precisely this failure: two crypto agents in one run collided and one lost all five of its markets to a 429. |
 | budget-gating a scarce external quota | **`active_hour_mod`** — how `finance-factory`/`finance-signal` split Alpha Vantage's 25/day. |

@@ -42,6 +42,10 @@
       "destination": "/api/v1/methodology"
     },
     {
+      "source": "/mcp",
+      "destination": "/api/v1/mcp"
+    },
+    {
       "source": "/openapi.json",
       "destination": "/api/v1/openapi"
     }

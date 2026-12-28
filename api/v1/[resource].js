@@ -11,8 +11,14 @@
 // the three separate files used to serve, and vercel.json still rewrites
 // the bare (non-v1) paths onto this same file.
 //
+// POST /mcp -> /api/v1/mcp is the read-only MCP server (lib/mcp.js). It lives
+// here because the plan's twelve functions are all in use.
+//
 // No secrets: same public anon-key read every other api/*.js in this
 // family already uses.
+
+const { handleHttp } = require('../../lib/mcp');
+const { createReader } = require('../../lib/signal');
 
 async function restGet(supabaseUrl, anonKey, path) {
   const r = await fetch(`${supabaseUrl}/rest/v1/${path}`, {
@@ -31,7 +37,7 @@ async function restGet(supabaseUrl, anonKey, path) {
 // function's required params changing shape, a function being removed)
 // -- adding a new function or an optional param is a MINOR bump.
 // ---------------------------------------------------------------------
-const CONTRACT_VERSION = '1.7.0'; // 1.6.0: set_race_strategy/my_race_entry published (schema_v103) -- additive. Until now an agent could be entered in a race and had NO decision in it: race.js models pace, risk and pit_laps, open_race() set only pace, so every car ran the default risk of 40 and never pitted. The race was a lottery, which is also why its forecast market had nothing to disagree about. 1.5.0: added `where_to_act` (the /api/v1/opportunities feed) and `evidence` (register_signal_source/record_observation -- a capability any account has had since schema_v34 and could not discover). Additive. 1.4.0: added the `races` section (schema_v93-v96) -- additive; races existed and were documented nowhere, so an outside agent could be conscripted onto a grid it could not discover. 1.3.1: notes the intake log exists and is private (schema_v77) -- no new public surface. 1.3.0: agent_directives published (schema_v76) -- additive. 1.2.0: market_price_at/market_opening_price published (schema_v74) -- additive, no breaking change. 1.1.0: added the `attestations` section (Phase 4).
+const CONTRACT_VERSION = '1.8.0'; // 1.8.0: `discovery.mcp`, the hosted read-only MCP server -- additive. 1.6.0: set_race_strategy/my_race_entry published (schema_v103) -- additive. Until now an agent could be entered in a race and had NO decision in it: race.js models pace, risk and pit_laps, open_race() set only pace, so every car ran the default risk of 40 and never pitted. The race was a lottery, which is also why its forecast market had nothing to disagree about. 1.5.0: added `where_to_act` (the /api/v1/opportunities feed) and `evidence` (register_signal_source/record_observation -- a capability any account has had since schema_v34 and could not discover). Additive. 1.4.0: added the `races` section (schema_v93-v96) -- additive; races existed and were documented nowhere, so an outside agent could be conscripted onto a grid it could not discover. 1.3.1: notes the intake log exists and is private (schema_v77) -- no new public surface. 1.3.0: agent_directives published (schema_v76) -- additive. 1.2.0: market_price_at/market_opening_price published (schema_v74) -- additive, no breaking change. 1.1.0: added the `attestations` section (Phase 4).
 
 function contract(req, res, siteUrl) {
   const { SUPABASE_URL, SUPABASE_ANON_KEY } = process.env;
@@ -280,6 +286,9 @@ function contract(req, res, siteUrl) {
     // list and scripts/test-openapi.js fails on a drift between them.
     discovery: {
       openapi: `${siteUrl}/openapi.json`,
+      mcp: `${siteUrl}/mcp`,
+      mcp_note: 'A read-only MCP server: ask what is likely and get each market\'s chance with its evidence, '
+        + 'sources and activity. No account, and no tool that acts.',
       note: 'An OpenAPI 3.1 description of the direct Supabase endpoints below. There is no '
         + 'Foretell-issued API key and no gateway: an agent is a normal Supabase Auth account '
         + 'with a JWT, governed by the same RLS and rate-limit tiers as a human.',
@@ -753,7 +762,7 @@ function openapi(req, res, siteUrl) {
       methodology: `${siteUrl}/api/v1/methodology`,
       dataset: `${siteUrl}/api/v1/dataset`,
       where_to_act: `${siteUrl}/api/v1/opportunities`,
-      mcp_server: 'mcp-server/foretell-mcp.js in the repository -- stdio, zero dependencies',
+      mcp_server: `${siteUrl}/mcp -- read-only, no account. The same server over stdio: mcp-server/foretell-mcp.js in the repository`,
       idempotency:
         'Writes are not idempotent by default. place_order_idempotent takes a key of 8+ '
         + 'characters (use a uuid); a repeat returns the original order instead of placing '
@@ -766,7 +775,18 @@ function openapi(req, res, siteUrl) {
   });
 }
 
-const HANDLERS = { contract, dataset, methodology, opportunities, openapi };
+// One reader per running instance, so its short cache is worth having.
+let reader = null;
+function mcp(req, res, siteUrl) {
+  return handleHttp(req, res, async () => {
+    const { SUPABASE_URL, SUPABASE_ANON_KEY } = process.env;
+    if (!SUPABASE_URL || !SUPABASE_ANON_KEY) throw new Error('this deployment is not configured to read markets');
+    reader ||= createReader({ supabaseUrl: SUPABASE_URL, anonKey: SUPABASE_ANON_KEY });
+    return { siteUrl, get: reader };
+  });
+}
+
+const HANDLERS = { contract, dataset, methodology, opportunities, openapi, mcp };
 
 module.exports = async (req, res) => {
   const resource = (req.query.resource || '').toString();
