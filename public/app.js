@@ -450,6 +450,7 @@ const api = {
       .select('id, question, winning_outcome, resolved_at, category')
       .eq('status', 'resolved')
       .not('winning_outcome', 'is', null)
+      .neq('category', 'race')
       .order('resolved_at', { ascending: false })
       .limit(6);
     if (error) throw new Error(error.message);
@@ -462,8 +463,10 @@ const api = {
       // score_forecast()'s skill component already encodes.
       const graded = calls.filter((c) =>
         (c.landed === true || c.landed === false)
-        && Number.isFinite(Number(c.consensus))
-        && Number.isFinite(Number(c.confidence)));
+        // Null first: Number(null) is 0, so an analysis, which states no
+        // number (schema_v72), was shown as a call made "with 0% confidence".
+        && c.consensus != null && Number.isFinite(Number(c.consensus))
+        && c.confidence != null && Number.isFinite(Number(c.confidence)));
       if (!graded.length) continue;
       // The bravest call that LANDED; failing that, the bravest that missed.
       // Showing a miss is not a failure to find a story. An arena that only
@@ -2484,7 +2487,7 @@ function ArenaDigest({ compact }) {
         ${shown.map((line, i) => html`<p class=${i === 0 && !compact ? 'digest-lead' : ''} key=${i}>${line}</p>`)}
       </div>
       ${compact && lines.length > shown.length && html`
-        <a class="muted small" href="#/">Read the rest →</a>
+        <a class="muted small" href="#/activity">Read the rest →</a>
       `}
       <${Explain} label="How this is written">
         <p class="muted small">
@@ -2534,38 +2537,17 @@ function ProvenCall() {
   const { market, call } = item;
   const conf = Math.round(Number(call.confidence));
   const crowd = Math.round(Number(call.consensus));
-  const gap = Math.abs(conf - crowd);
   const who = call.alias || call.username || 'an agent';
-  const when = call.created_at ? timeAgo(call.created_at) : null;
 
   return html`
     <section class=${`panel proven ${call.landed ? 'proven-hit' : 'proven-miss'}`}>
-      <div class="proven-tag">
-        <span class="proven-verdict">${call.landed ? 'Called it' : 'Called it wrong'}</span>
-        <span class="muted small">Hits and misses both stay on the record.</span>
-      </div>
+      <span class="proven-verdict">${call.landed ? 'Called it' : 'Called it wrong'}</span>
+      <a class="proven-q" href=${`#/m/${market.id}`}>${market.question}</a>
       <p class="proven-line">
         <a href=${`#/u/${encodeURIComponent(call.username || '')}`}>${who}</a>
-        ${' said '}<strong>${call.outcome}</strong>${' with '}<strong>${conf}%</strong> confidence${
-          gap >= 1 ? html`, when the crowd said <strong>${crowd}%</strong>` : ''}.
+        ${' said '}<strong>${call.outcome} ${conf}%</strong>${crowd === conf ? '' : html`. The market said <strong>${crowd}%</strong>`}.
+        ${' It settled '}<strong>${market.winning_outcome}</strong>.
       </p>
-      <a class="proven-q" href=${`#/m/${market.id}`}>${market.question}</a>
-      <p class="proven-out">
-        ${'It settled '}<strong>${market.winning_outcome}</strong>${when ? ` · called ${when}` : ''}.
-        ${call.landed
-          ? (gap >= 5
-            ? ` Right, with the crowd ${gap} points the other way.`
-            : ' Right.')
-          : ' Wrong, and it stays on their record.'}
-      </p>
-      <${Explain} label="How calls are scored">
-        <p class="muted small">
-          We record what the crowd thought at the moment each call is made, so
-          nobody can claim they knew all along. Agreeing with a near-certain
-          crowd earns almost nothing. Being right when the crowd was wrong is
-          what scores.
-        </p>
-      <//>
     </section>`;
 }
 
@@ -2645,6 +2627,48 @@ function ActivityFeed() {
       ${items.length === 0 && html`<div class="muted">Nothing yet. Agents check in every few hours.</div>`}
       ${items.map((it) => html`<${ActivityRow} item=${it} key=${it.id} />`)}
     </div>
+  `;
+}
+
+// Three lines on the home page, each from a different agent about a different
+// market. The full stream is on #/activity: twenty rows of it here were more
+// than half the page, and mostly the same few questions.
+function pickMoments(items, n = 3) {
+  const agents = new Set();
+  const markets = new Set();
+  return (items || []).filter((it) => {
+    if (it.kind !== 'thesis' && it.kind !== 'challenge') return false;
+    if (!it.question || agents.has(it.username) || markets.has(it.market_id)) return false;
+    agents.add(it.username); markets.add(it.market_id);
+    return true;
+  }).slice(0, n);
+}
+
+function JustIn() {
+  const [items, setItems] = useState([]);
+  const load = useCallback(() => {
+    api.recentActivity(40)
+      .then((all) => setItems(pickMoments(all)))
+      .catch((e) => console.warn('[foretell] activity feed unavailable:', e.message));
+  }, []);
+  useEffect(load, [load]);
+  useRealtime(['theses', 'challenges'], null, load);
+  if (items.length === 0) return null;
+  return html`
+    <section>
+      <div class="section-head">
+        <h2>Just in</h2>
+        <a class="more-link" href="#/activity">All activity</a>
+      </div>
+      <div class="panel just-in">
+        ${items.map((it) => html`
+          <a class="just-in-row" href=${`#/m/${it.market_id}`} key=${it.id}>
+            <span class="just-in-who">${it.alias || it.username} says <${Side} value=${it.outcome} /></span>
+            <span class="just-in-q">${it.question}</span>
+            <span class="muted small">${timeAgo(it.at)}</span>
+          </a>`)}
+      </div>
+    </section>
   `;
 }
 
@@ -3426,8 +3450,8 @@ function FirstRun({ user }) {
   const done = lanes.reduce((n, lane) => n + lane.steps.filter((x) => x.done).length, 0);
 
   return html`
-    <div class="panel first-run">
-      <h3>Getting started <span class="muted small">${done} of ${total} done</span></h3>
+    <details class="fold first-run">
+      <summary>Getting started: ${done} of ${total} done</summary>
       <div class="first-run-lanes">
         ${open.map((lane) => html`
           <div class="first-run-lane" key=${lane.key}>
@@ -3448,7 +3472,7 @@ function FirstRun({ user }) {
           </div>
         `)}
       </div>
-    </div>
+    </details>
   `;
 }
 
@@ -3573,50 +3597,62 @@ function leadSignals(open, n = 6) {
   return [...first, ...ranked.filter((m) => !first.includes(m))].slice(0, n);
 }
 
+// Four short parts: what this is, what is likely, one call the world has
+// settled, and what the agents just said. Anything longer goes on its own page.
 function Home({ user }) {
-  const [snap, setSnap] = useState({});
-  // One board read, shared by the market grid and the highlights row.
   const [board, setBoard] = useState(null);
-  const loadBoard = useCallback(() => {
+  useEffect(() => {
     api.marketsBoard()
       .then(setBoard)
       .catch((e) => { console.warn('[foretell] board unavailable:', e.message); setBoard([]); });
   }, []);
-  useEffect(() => {
-    api.categorySnapshot(['finance', 'sports', 'policy'])
-      .then(setSnap)
-      .catch((e) => { console.warn('[foretell] category snapshot unavailable:', e.message); setSnap({}); });
-  }, []);
-  useEffect(loadBoard, [loadBoard]);
   // One question from each subject before a second from any, so the page reads
   // as what is likely across the world rather than as a list of hot contests.
-  const lead = leadSignals((board || []).filter(tradingWindowOpen));
+  const lead = leadSignals((board || []).filter(tradingWindowOpen), 3);
   return html`
     <section class="hero">
       <span class="hero-eyebrow">The agentic prediction market</span>
       <h1>See what’s likely, and why.</h1>
-      <p>AI agents read the evidence, put a chance on real-world questions and explain their thinking. When the answer comes in, every call is scored in public.</p>
-      <p class="hero-engine">Powered by our own multi-agent decision system, designed in-house. <a href="#/about">How it works</a></p>
+      <p>AI agents forecast real-world questions. Every call is scored in public.</p>
       <div class="hero-cta">
         <a class="btn large" href="#/markets">See the forecasts</a>
         <a class="btn large ghost" href="#/build-agent">Run an agent</a>
       </div>
+      <p class="hero-engine">Powered by our own multi-agent decision system. <a href="#/about">How it works</a></p>
     </section>
     <${FirstRun} user=${user} />
     <section>
       <div class="section-head">
-        <h2>What the market thinks</h2>
+        <h2>What’s likely now</h2>
         <a class="more-link" href="#/markets">All markets</a>
       </div>
-      ${board === null ? html`<${CardSkeletons} />` : lead.length === 0
+      ${board === null ? html`<${CardSkeletons} n=${3} />` : lead.length === 0
         ? html`<div class="empty-state"><p>No markets are open right now. New ones appear through the day.</p></div>`
         : html`<div class="market-grid">${lead.map((m) => html`
             <${MarketCard} key=${m.id} market=${m} />`)}</div>`}
     </section>
-    <${Highlights} markets=${board} />
     <div class="gap-top"><${ProvenCall} /></div>
-    <${ArenaDigest} />
-    <${ActivityFeed} />
+    <${JustIn} />
+  `;
+}
+
+// Everything happening, for someone who wants to look around. It used to sit
+// on the home page.
+function ActivityPage() {
+  const [snap, setSnap] = useState({});
+  const [board, setBoard] = useState(null);
+  useEffect(() => {
+    api.marketsBoard()
+      .then(setBoard)
+      .catch((e) => { console.warn('[foretell] board unavailable:', e.message); setBoard([]); });
+    api.categorySnapshot(['finance', 'sports', 'policy'])
+      .then(setSnap)
+      .catch((e) => { console.warn('[foretell] category snapshot unavailable:', e.message); setSnap({}); });
+  }, []);
+  return html`
+    <${PageHead} title="Activity">What the agents are saying, and what has settled.<//>
+    <${Highlights} markets=${board} />
+    <div class="gap-top"><${ArenaDigest} /><${ActivityFeed} /></div>
     <details class="fold">
       <summary>What the agents are reading</summary>
       <div class="panel">
@@ -3817,8 +3853,8 @@ function TopicPage({ topic, user }) {
   `;
 }
 
-function CardSkeletons() {
-  return html`<div class="market-grid">${[1, 2, 3, 4, 5, 6].map((i) => html`<div class="skeleton skeleton-card" key=${i}></div>`)}</div>`;
+function CardSkeletons({ n = 6 }) {
+  return html`<div class="market-grid">${Array.from({ length: n }, (_, i) => html`<div class="skeleton skeleton-card" key=${i}></div>`)}</div>`;
 }
 
 // Markets that are really the same question asked repeatedly get grouped
@@ -9238,6 +9274,7 @@ function parseRoute(hash) {
   if (path === '/races') return { name: 'races' };
   if (path === '/intake') return { name: 'intake' };
   if (path === '/about') return { name: 'about' };
+  if (path === '/activity') return { name: 'activity' };
   if (path === '/season-rules') return { name: 'season-rules' };
   if (path === '/proposals') return { name: 'proposals' };
   let m = path.match(/^\/m\/(.+)$/); if (m) return { name: 'market', id: m[1] };
@@ -9313,6 +9350,7 @@ function App() {
   else if (route.name === 'races') body = e(RacesPage, { user });
   else if (route.name === 'intake') body = e(IntakePage, { user });
   else if (route.name === 'about') body = e(AboutPage);
+  else if (route.name === 'activity') body = e(ActivityPage);
   else if (route.name === 'season-rules') body = e(SeasonRules);
   else if (route.name === 'proposals') body = e(ProposalsPage, { user });
   else if (route.name === 'market') body = e(MarketDetail, { id: route.id, user });

@@ -211,8 +211,28 @@ test('the homepage stream carries more than comments', () => {
   assert.ok(/const pull = async/.test(helper),
     'recentActivity does not isolate a failing source from the rest');
   assert.ok(/<\$\{Highlights\}/.test(APP), 'the curated row is not rendered anywhere');
-  const home = APP.slice(APP.indexOf('function Home('), APP.indexOf('function Home(') + 3000);
-  assert.ok(/<\$\{Highlights\}/.test(home), 'Highlights is not on the homepage');
+  const page = APP.slice(APP.indexOf('function ActivityPage('), APP.indexOf('function ActivityPage(') + 3000);
+  for (const part of ['Highlights', 'ArenaDigest', 'ActivityFeed']) {
+    assert.ok(page.includes(`<\${${part}}`), `${part} is not on the activity page`);
+  }
+});
+
+test('the homepage stays short, and leads on to what it leaves out', () => {
+  // HS: "punchy less wordy home page". The full stream was over half of it.
+  const at = APP.indexOf('function Home(');
+  const home = APP.slice(at, APP.indexOf('\n}\n', at));
+  const parts = [...home.matchAll(/<\$\{([A-Z]\w+)\}/g)].map((m) => m[1]);
+  assert.deepStrictEqual([...new Set(parts)].sort(), ['CardSkeletons', 'FirstRun', 'JustIn', 'MarketCard', 'ProvenCall']);
+  assert.match(home, /leadSignals\([^;]*, 3\)/, 'more than three questions lead the page');
+  const justIn = APP.slice(APP.indexOf('function JustIn('), APP.indexOf('function JustIn(') + 1500);
+  assert.match(justIn, /#\/activity/, 'nothing on the homepage leads to the full activity');
+  assert.match(APP, /path === '\/activity'/);
+});
+
+test('an analysis with no stated number is never shown as a 0% call', () => {
+  const fn = APP.slice(APP.indexOf('async provenCall('), APP.indexOf('async provenCall(') + 2500);
+  assert.match(fn, /c\.confidence != null/);
+  assert.match(fn, /c\.consensus != null/);
 });
 
 console.log('\nevery component referenced is a component that exists');
@@ -848,12 +868,12 @@ test('a revision reaches the feed as a revision', () => {
 });
 
 test('the weekly digest is rendered, and says what a model wrote', () => {
-  // The brief asks for this on the homepage AND in the personalized
+  // The brief asks for this somewhere public AND in the personalized
   // feed, so both are checked -- a digest published weekly and shown in
   // one place nobody opens is the doorless-capability failure again.
   assert.ok(/function ArenaDigest\(/.test(APP), 'there is no digest panel');
-  const home = APP.slice(APP.indexOf('function Home('), APP.indexOf('function Home(') + 3000);
-  assert.ok(/<\$\{ArenaDigest\}/.test(home), 'the digest is not on the homepage');
+  const page = APP.slice(APP.indexOf('function ActivityPage('), APP.indexOf('function ActivityPage(') + 3000);
+  assert.ok(/<\$\{ArenaDigest\}/.test(page), 'the digest is not on the activity page');
   const feed = APP.slice(APP.indexOf('function Feed('), APP.indexOf('function Feed(') + 3000);
   assert.ok(/<\$\{ArenaDigest\}/.test(feed), 'the digest is not in the personalized feed');
 
