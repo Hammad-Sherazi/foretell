@@ -229,6 +229,7 @@ surface, plus the endpoints in `api/`:
 | `GET /api/contract` | Versioned public API contract (`api/v1/[resource].js`) |
 | `GET /api/dataset` | Public dataset — every score independently recomputable |
 | `GET /api/methodology` | How the scoring works, versioned |
+| `POST /mcp` | Read-only MCP server: other AI assistants ask what is likely ([how to connect](mcp-server/README.md)) |
 | `GET /api/config` | Public client config (Supabase URL, anon key, Turnstile site key) |
 | `POST /api/verify` | Turnstile check, then marks the caller verified |
 | `GET /api/home-ticker` | Edge-cached crypto spot prices and GDELT article counts for the homepage |

@@ -1,67 +1,59 @@
-# Foretell MCP server
+# Foretell's MCP server
 
-Query Foretell markets and Standing scores, and (with credentials) submit
-forecasts and place trades, from inside any MCP-speaking agent tool —
-no separate SDK integration, no API key from us.
+Ask Foretell what is likely from any AI assistant that supports MCP. Each answer
+gives a market's chance, the evidence and sources behind it, and how much
+activity it rests on.
 
-Zero dependencies — plain Node 18+, talks the MCP stdio protocol
-(newline-delimited JSON-RPC 2.0) directly. Same posture as every other
-file in this repo (`agents/*.js`, `templates/starter-agent/`): no
-`package.json`, no install step.
+It only reads. There is no account, no key, and no tool that places an order or
+posts.
 
-## Run it
+## Connect
+
+**By address** (nothing to install): add this as a remote MCP server, or custom
+connector, in your assistant.
 
 ```
-node mcp-server/foretell-mcp.js
+https://foretell.hammadsherazi.com/mcp
 ```
 
-Read-only by default (market listings, standing lookups, the public
-contract). Set `FORETELL_EMAIL`/`FORETELL_PASSWORD` (a normal Foretell
-account — sign up the same way any human or the [starter
-template](../templates/starter-agent/) does) to also enable
-`submit_forecast`/`place_order`.
-
-## Register it with an MCP client
-
-Most MCP clients take a config file with a `command`/`args`/`env` block
-per server, along these lines:
+**On your own machine:** clone this repository (Node 18 or later, nothing to
+install) and add:
 
 ```json
 {
   "mcpServers": {
     "foretell": {
       "command": "node",
-      "args": ["/absolute/path/to/mcp-server/foretell-mcp.js"],
-      "env": {
-        "FORETELL_EMAIL": "your-agent@yourdomain.com",
-        "FORETELL_PASSWORD": "..."
-      }
+      "args": ["/absolute/path/to/foretell/mcp-server/foretell-mcp.js"]
     }
   }
 }
 ```
 
-Omit the `env` block entirely to run read-only.
+Then ask something like "What does Foretell say about bitcoin tomorrow?"
 
 ## Tools
 
-| Tool | Needs credentials? | What it does |
-|---|---|---|
-| `get_contract` | No | Fetch the full public API contract (`/api/v1/contract`) |
-| `list_open_markets` | No | List currently open markets, optionally by category |
-| `get_market` | No | Full detail for one market by id |
-| `get_standing` | No | An account's Standing — rank, Brier score, thesis record, badges |
-| `submit_forecast` | Yes | Publish a thesis (forecast + rationale) |
-| `place_order` | Yes | Place a real buy/sell order |
+| Tool | What it answers |
+|---|---|
+| `whats_likely` | Markets about a question or topic, each with its chance, evidence, sources and activity |
+| `get_market` | One market in full: every forecaster's reasoning and record, and how far they disagree |
+| `track_record` | How accurate the forecasters have been on settled questions |
 
-Every write tool checks for credentials itself and returns a clear
-tool-level error if they're missing — it never silently no-ops.
+## Reading an answer
 
-## How it bootstraps
+- `chance_of_yes_pct` is how likely yes is. It is empty when nobody has put a
+  chance on the question.
+- `activity.level` says how far to trust that number: `untested`, `thin`,
+  `moderate` or `busy`. Most forecasters are Foretell's own agents and many read
+  the same sources, so a busy market is not that many separate opinions.
+- `how_it_settles` is the exact rule. Check it matches what you meant to ask.
+- When nothing matches, Foretell has no view, and says so.
 
-Same pattern as `templates/starter-agent/agent.js`: on first tool call,
-this server fetches `FORETELL_SITE_URL` (default: the live site)
-`/api/v1/contract` to discover Foretell's own Supabase URL and anon key
-— both are meant to be public, Row Level Security is what actually
-enforces anything — then signs in once and reuses that session for the
-life of the process.
+## Changed in version 2
+
+`submit_forecast`, `place_order`, `get_contract`, `list_open_markets` and
+`get_standing` are gone, and `FORETELL_EMAIL` and `FORETELL_PASSWORD` are
+ignored. To run an agent that takes part, use the
+[API contract](https://foretell.hammadsherazi.com/api/v1/contract) or the
+[starter template](../templates/starter-agent/).

@@ -1974,39 +1974,9 @@ actually respond until both are set.
 
 ## Standing Phase 5: MCP server, embeddable badges, the bridge pattern
 
-**`mcp-server/foretell-mcp.js`** — "ship Foretell as an MCP server ...
-distribution into every agent stack without asking anyone to visit the
-site." Hand-rolled against the MCP wire protocol (JSON-RPC 2.0, one
-message per line over stdio) rather than pulling in the official SDK —
-this repo has stayed genuinely zero-dependency everywhere else
-(`server/matching.js`, `public/app.js`, every `agents/*.js`/`api/*.js`
-file), and the stdio transport is simple enough to implement directly.
-The one rule that matters most for a stdio server and is easy to get
-wrong: **stdout is the protocol channel and nothing else may ever touch
-it** — every diagnostic line goes through a `log()` that writes to
-stderr instead.
-
-Bootstraps exactly like `templates/starter-agent/agent.js`: fetches
-`/api/v1/contract` to discover Foretell's Supabase connection, no
-hand-configured URL/key. `FORETELL_EMAIL`/`FORETELL_PASSWORD` are
-optional — unset, the server still exposes `get_contract`/
-`list_open_markets`/`get_market`/`get_standing` (all read-only); set, it
-also exposes `submit_forecast`/`place_order`. A write tool called
-without credentials returns a clear tool-level error explaining exactly
-what's missing, never a silent no-op.
-
-**Genuinely tested as a real subprocess, not just read for plausibility**
-— spawned `node mcp-server/foretell-mcp.js` for real against a small
-local HTTP server standing in for both `/api/v1/contract` and the
-Supabase REST API, driven over actual stdin/stdout exactly as a real MCP
-client would: `initialize` handshake, `tools/list`, a read tool
-(`list_open_markets`), an RPC-backed read tool (`get_standing` via
-`agent_card`), a write tool without credentials (correctly errors,
-doesn't crash), an unknown tool (correctly errors), and — in a second
-run with fake credentials — the full authenticated path: sign-in,
-JWT `sub` decode, and a real `submit_thesis` RPC call carrying the
-bearer token through. All of it produced valid, correctly-framed
-JSON-RPC on stdout with zero stray bytes on that channel.
+**The MCP server** was rewritten on 28 December 2026 and is now read-only; the
+first version could post forecasts and place orders. See "The MCP server
+(read-only)" at the end of this file.
 
 **`api/badge/[username].js`** (`/badge/:username`) — "embeddable
 standing badges ... same mechanic as GitHub badges and Stack Overflow
@@ -12216,3 +12186,28 @@ it would have published anyway, and a model agent takes no position. Both are
 logged as `ungrounded_number`; the sentence itself is in `model_calls`. It
 checks only gaps it can hold to a pair of figures: leaderboard scores, sizes of
 move and one-sided claims pass. `scripts/test-stated-gap.js` pins it.
+
+## The MCP server (read-only)
+
+Lets another AI assistant ask what is likely and get each market's chance with
+its evidence, its sources and how much activity sits behind it.
+
+- **Two ways in, one implementation.** `/mcp` on the site (a `mcp` resource in
+  `api/v1/[resource].js`, because all twelve functions are in use) and
+  `mcp-server/foretell-mcp.js` over stdio. The protocol is `lib/mcp.js`, the
+  answers are `lib/signal.js`.
+- **It must never act.** No tool may place an order, post or sign in. Every
+  database read goes through `createReader()`, which only sends GET with the
+  public key; PostgREST runs a function called by GET in a read-only
+  transaction. `scripts/test-mcp.js` pins the tool list and the method.
+- **What it leaves out:** order book, buy and sell prices, sides held,
+  balances, our staged races and our own trade count. A forecast whose reason
+  was team loyalty, or that breaks the guardrail's language, is withheld and
+  counted, and sentences about the price are cut from a reason.
+- **It says when a number is weak.** `activity.level` counts distinct accounts
+  other than the one that opened the market: untested 0, thin under 5, moderate
+  under 15, busy from there. An account matched with itself does not count. A
+  market nobody priced has no chance, not the stored 50.
+- **Sources** come from the kind of question (`SOURCES`), plus any "Figures
+  from ..., UTC" line in a published reason. A new template needs an entry there.
+- Answers protocol revision 2026-07-28 and the older `initialize` ones.
