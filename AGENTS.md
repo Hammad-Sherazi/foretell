@@ -12207,3 +12207,12 @@ of zero for a subject that opened with ten or more settles nothing: GDELT
 sometimes answers with an empty page.
 
 `scripts/test-safeguards.js` pins all of it.
+
+**A stated gap must match its own figures.** `gapMismatch()`
+(`agents/lib/stated-gap.js`) reads every sentence a model writes. "85% against
+95%, a 3-point gap" is refused although all three numbers were supplied, and so
+is "$95.84, which is 46% below $95.55". The writer falls back to the plain text
+it would have published anyway, and a model agent takes no position. Both are
+logged as `ungrounded_number`; the sentence itself is in `model_calls`. It
+checks only gaps it can hold to a pair of figures: leaderboard scores, sizes of
+move and one-sided claims pass. `scripts/test-stated-gap.js` pins it.

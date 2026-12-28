@@ -91,6 +91,7 @@
 // 80 -- which also does some of the brevity enforcement the length check
 // was doing after the fact.
 const { RULE, bettingLanguage } = require('./guardrail');
+const { gapMismatch } = require('./stated-gap');
 
 const CONFIG = {
   model: 'qwen2.5:0.5b',
@@ -811,6 +812,10 @@ function judgeThesisSentence(raw, facts = [], maxChars = 320) {
   // The one rule that outranks usefulness: see agents/lib/guardrail.js.
   if (bettingLanguage(text)) return no('betting_language');
   if (!numbersAreGrounded(text, facts)) return no('ungrounded_number');
+  // Real figures in the wrong place: "85 against 95, 3 points". Logged under
+  // the grounding reason, because the gap is a number its figures do not
+  // support, and a new reason would need the database's list widened first.
+  if (gapMismatch(text)) return no('ungrounded_number');
   if (!citesAFact(text, facts)) return no('cites_no_facts');
 
   return { accepted: true, reject_reason: null, text };
