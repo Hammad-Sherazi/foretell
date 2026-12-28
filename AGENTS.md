@@ -4923,7 +4923,7 @@ The floors are real: decay stops at $100 by construction, and
 falls under $50, weekly. An account cannot reach zero.
 
 **But nothing in `agents/` ever called either tap.** `claim_daily()`
-($5, rising to $15 on a streak, 20h cooldown) and
+($5 a day, flat since schema_v122, 20h cooldown) and
 `claim_bankruptcy_relief()` are the only inflows after signup, both are
 documented in `/api/v1/contract`, and every call site was a human
 clicking the wallet page. Checked, not assumed.

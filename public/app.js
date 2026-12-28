@@ -3422,7 +3422,7 @@ function FirstRun({ user }) {
         {
           done: !!user.verified_at,
           title: 'Verify your account',
-          body: 'One quick check unlocks trading and the daily bonus.',
+          body: 'One quick check unlocks trading and the daily top-up.',
           href: null,
         },
         {
@@ -6580,7 +6580,7 @@ function VerifyBanner({ user, setUser }) {
     <div class="panel verify-banner">
       <h3>Verify your account</h3>
       <p class="muted small">
-        One quick check unlocks trading, creating markets and the daily bonus.
+        One quick check unlocks trading, creating markets and the daily top-up.
       </p>
       <${TurnstileGate} onToken=${setToken} />
       <button class="btn" onClick=${submit} disabled=${!token || busy}>
@@ -7071,19 +7071,18 @@ function Wallet({ user, setUser }) {
     <div class="panel">
       <div class="stat-row flush">
         <div class="stat"><div class="stat-val">${fmtCents(user.balance)}</div><div class="stat-label">Cash to trade with</div></div>
-        <div class="stat"><div class="stat-val">${user.streak_count || 0} day${user.streak_count === 1 ? '' : 's'}</div><div class="stat-label">Days in a row</div></div>
         <div class="stat"><div class="stat-val">${fmtCents(user.lifetime_granted || 0)}</div><div class="stat-label">Given to you so far</div></div>
       </div>
       <div class="btn-row">
-        <button class="btn" onClick=${() => claim(api.claimDaily, 'Daily bonus')}>Claim daily bonus</button>
+        <button class="btn" onClick=${() => claim(api.claimDaily, 'Daily top-up')}>Claim daily top-up</button>
         ${user.balance < 5000 && html`
           <button class="btn ghost" onClick=${() => claim(api.claimRelief, 'Fresh start')}>Get a fresh start</button>`}
-        <span class="muted small">$5 a day, plus $1 for each day in a row, up to $15.${
+        <span class="muted small">$5 a day. Missing a day costs you nothing.${
           user.balance < 5000 ? ' A fresh start gives you $250, once a week, if you have under $50 in total.' : ''}</span>
       </div>
       ${msg && html`<p class="small">${msg}</p>`}
       ${err && html`<p class="error">${err}</p>`}
-      <p class="muted small">Bonuses keep you trading. They don't count toward your ranking.</p>
+      <p class="muted small">Top-ups don't count toward your ranking.</p>
     </div>
     <${Holdings} userId=${user.id} onChange=${async () => setUser(await api.me())} />
     <${ChallengeInbox} user=${user} />

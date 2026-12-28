@@ -334,7 +334,7 @@ Three **bounded** routes, all audited to the `grants` table:
 
 | Route | Amount | Limit |
 |---|---|---|
-| Daily claim | $5 + $1/streak day, max $15 | once per 20h |
+| Daily claim | $5, flat | once per 20h |
 | Bankruptcy relief | $250 | only under $50 total value, once per 7 days |
 | Admin grant | any, up to $100k | admin only, reason logged |
 

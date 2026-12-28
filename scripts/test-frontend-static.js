@@ -1021,6 +1021,11 @@ test('no style prop is passed as a string', () => {
     `a string style prop throws React #62 and blanks the page:\n  ${hits.join('\n  ')}`);
 });
 
+test('the site never rewards days in a row', () => {
+  assert.doesNotMatch(APP, /streak_count|[Dd]ays? in a row/,
+    'a login streak rewards showing up, not being right (schema_v122)');
+});
+
 test('the races page opens on a race that has actually run', () => {
   // recent_races() is newest-first, so races[0] is the SCHEDULED race, which
   // by definition has no replay. Defaulting to it meant the page always
