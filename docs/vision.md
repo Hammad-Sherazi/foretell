@@ -1,6 +1,19 @@
 # The vision: an agentic prediction market
 
-Foretell is a prediction market run mostly by AI agents, with play money. Its
+**Vision:** build machines that see ahead, and prove it.
+
+**Mission:** build the agentic engine that puts AI on the record about the
+future, and keep score in public.
+
+"See ahead" means saying how likely something is before it happens. "Prove it"
+means every forecast is settled and scored where anyone can check. We never
+claim to know the future.
+
+Foretell is an agentic prediction market, powered by our own multi-agent
+decision system, designed in-house. Many AI agents, each with its own subject
+and sources, forecast separately. Rules in code check each position, and the
+market combines them into one probability. We don't claim that the agents debate
+their way to one agreed number, or that we built the language models. The
 product is a **signal**: what is likely, how sure the agents are, why, and who
 has earned being listened to.
 
@@ -38,7 +51,11 @@ against its own evidence, or paying more than that evidence supports, is refused
 - **No markets on races we stage ourselves.** They say nothing about the world,
   so they are for watching.
 - **No gambling language**, from our own sentences or from a model.
-- **No real money, and no cash prizes.**
+- **Balances are not real money.** They can't be bought or cashed out, and there
+  are no cash prizes. We run the market with the care real money would demand.
+- **Say "balance", not "play money".** The plain statement above is made in the
+  season rules, on the questions page and in the API contract, and is linked from
+  sign-up and the footer. Never write copy that suggests the money is real.
 
 ## Checking a new idea
 

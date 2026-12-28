@@ -276,7 +276,7 @@ test('the advertised starting balance matches the schema', () => {
 
   const dollars = Number(m[1]) / 100;
   const pretty = dollars.toLocaleString('en-US');
-  const claims = [...APP.matchAll(/\$([0-9][0-9,]*)\s+play-money/g)].map((x) => x[1]);
+  const claims = [...APP.matchAll(/\$([0-9][0-9,]*)\s+balance/g)].map((x) => x[1]);
   assert.ok(claims.length > 0, 'no starting-balance claim found to check');
   for (const claim of claims) {
     assert.strictEqual(claim, pretty,

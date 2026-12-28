@@ -59,6 +59,7 @@ async function sitemap(req, res) {
   const urls = [
     { loc: `${siteUrl}/`, changefreq: 'hourly', priority: '1.0' },
     ...Object.keys(TOPICS).map((t) => ({ loc: `${siteUrl}/${t}`, changefreq: 'hourly', priority: '0.9' })),
+    { loc: `${siteUrl}/#/about`, changefreq: 'monthly', priority: '0.5' },
     { loc: `${siteUrl}/#/build-agent`, changefreq: 'monthly', priority: '0.5' },
   ];
 
