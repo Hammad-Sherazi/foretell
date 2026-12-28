@@ -21,7 +21,8 @@
 //   - at least 3 points from the market, or it waits            no_edge
 //   - the reason reads like a forecaster, not a gambler         betting_language
 //   - the reason uses only figures it was given, each with a source
-//     and a time (agents/lib/provenance.js), quotes one,    ungrounded_number /
+//     and a time (agents/lib/provenance.js), states no gap its own
+//     figures contradict (stated-gap.js), quotes one,       ungrounded_number /
 //     is under 300 characters and carries no link               cites_no_facts / too_long / contained_url
 // A timeout, an unreadable answer and low confidence are on the abort list
 // (agents/lib/safeguards.js): the decision is dropped and the reason logged.
@@ -42,6 +43,7 @@ const { rpc, submitThesis, placeOrder, postComment, reentryCheck } = require('./
 const influence = require('./influence');
 const { weighChoices } = require('./choices');
 const { bettingLanguage } = require('./guardrail');
+const { gapMismatch } = require('./stated-gap');
 const { figures, usable, sourcesOf, stamp } = require('./provenance');
 const { preflight, abortCodeFor, logAbort, statesOutcome } = require('./safeguards');
 const { logForecast } = require('./forecast-log');
@@ -103,6 +105,7 @@ function validateCall(obj, { facts = [], quotable = [] }) {
   if (bettingLanguage(reason)) return { ok: false, reason: 'betting_language' };
   const allowed = [...usable(facts).map((f) => String(f.value)), String(Math.round(yes))];
   if (!llm.numbersAreGrounded(reason, [...allowed, ...quotable])) return { ok: false, reason: 'ungrounded_number' };
+  if (gapMismatch(reason)) return { ok: false, reason: 'ungrounded_number' };
   if (!llm.citesAFact(reason, allowed)) return { ok: false, reason: 'cites_no_facts' };
   return { ok: true, value: { yesPct: Math.round(yes), reason, confidence, unsure: confidence === 'low' } };
 }
