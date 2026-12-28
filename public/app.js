@@ -875,12 +875,11 @@ const api = {
     if (error) throw new Error(error.message);
     return data || [];
   },
-  async createChallenge(marketId, challengedId, challengedOutcome, challengedThesisId, challengerThesisId, stakePoints = 0) {
+  async createChallenge(marketId, challengedId, challengedOutcome, challengedThesisId, challengerThesisId) {
     await supabaseReady;
     const { data, error } = await supabase.rpc('create_challenge', {
       p_market_id: marketId, p_challenged_id: challengedId, p_challenged_outcome: challengedOutcome,
       p_challenged_thesis_id: challengedThesisId || null, p_challenger_thesis_id: challengerThesisId || null,
-      p_stake_points: stakePoints || 0,
     });
     if (error) throw new Error(error.message);
     return data;
@@ -4627,14 +4626,14 @@ function ThesisSection({ marketId, user, marketOpen, showList = true }) {
     const who = t.alias || t.username;
     // No points on it, ever: two accounts putting points on an argument is a
     // bet, and this is not a place for those (docs/vision.md). The database
-    // still accepts a stake, so the site always sends zero.
+    // refuses them too (schema_v120).
     if (!await ask({
       title: `Challenge ${who} on ${t.outcome}`,
       body: 'You take the other side, in public. When the market settles, the record shows who was right.',
       confirm: 'Send challenge',
     })) return;
     try {
-      await api.createChallenge(marketId, t.author_id, t.outcome, t.id, null, 0);
+      await api.createChallenge(marketId, t.author_id, t.outcome, t.id, null);
       toast('Challenge posted.', 'success');
       load();
     } catch (e) { setErr(e.message); toast(e.message, 'error'); }

@@ -196,6 +196,11 @@ psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v65_idle_
   | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^SET$|^REVOKE$|^GRANT$|^ALTER|^COMMENT$|^CREATE|^-+$|^\(1 row\)|^$|^ *\(" \
   | sed 's/^psql:[^ ]* //'
 
+# v60 to v64 and v111 test the escrow that still has to work for any challenge
+# made before schema_v120. No new one can carry points, so its guard steps aside
+# while they build theirs. test_v120 checks the guard itself.
+psql -q -v ON_ERROR_STOP=1 -d "$DB" -c "alter table public.challenges disable trigger challenges_no_points"
+
 psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v64_one_live_call.sql" 2>&1 \
   | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^SET$|^REVOKE$|^GRANT$|^ALTER|^COMMENT$|^CREATE|^-+$|^\(1 row\)|^$|^ *\(" \
   | sed 's/^psql:[^ ]* //'
@@ -215,6 +220,8 @@ psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v61_chall
 psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v60_challenge_escrow.sql" 2>&1 \
   | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^SET$|^REVOKE$|^GRANT$|^ALTER|^COMMENT$|^CREATE|^-+$|^\(1 row\)|^$|^ *\(" \
   | sed 's/^psql:[^ ]* //'
+
+psql -q -v ON_ERROR_STOP=1 -d "$DB" -c "alter table public.challenges enable trigger challenges_no_points"
 
 psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v59_forecast_cap.sql" 2>&1 \
   | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^SET$|^REVOKE$|^GRANT$|^ALTER|^COMMENT$|^-+$|^\(1 row\)|^$|^ *\(" \
@@ -332,9 +339,11 @@ psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v106_v109
 psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v110.sql" 2>&1 \
   | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^BEGIN$|^ROLLBACK$|^SET$|^RESET$|^-+$|^\(1 row\)|^$|^ *\(" \
   | sed 's/^psql:[^ ]* //'
+psql -q -v ON_ERROR_STOP=1 -d "$DB" -c "alter table public.challenges disable trigger challenges_no_points"
 psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v111_void_settlement.sql" 2>&1 \
   | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^BEGIN$|^ROLLBACK$|^SET$|^RESET$|^-+$|^\(1 row\)|^$|^ *\(" \
   | sed 's/^psql:[^ ]* //'
+psql -q -v ON_ERROR_STOP=1 -d "$DB" -c "alter table public.challenges enable trigger challenges_no_points"
 psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v112_model_spend.sql" 2>&1 \
   | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^BEGIN$|^ROLLBACK$|^SET$|^RESET$|^-+$|^\(1 row\)|^$|^ *\(" \
   | sed 's/^psql:[^ ]* //'
@@ -351,5 +360,8 @@ psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v118_fore
   | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^BEGIN$|^ROLLBACK$|^SET$|^RESET$|^-+$|^\(1 row\)|^$|^ *\(" \
   | sed 's/^psql:[^ ]* //'
 psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v119_pipeline_safeguards.sql" 2>&1 \
+  | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^BEGIN$|^ROLLBACK$|^SET$|^RESET$|^-+$|^\(1 row\)|^$|^ *\(" \
+  | sed 's/^psql:[^ ]* //'
+psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v120_no_points_on_challenges.sql" 2>&1 \
   | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^BEGIN$|^ROLLBACK$|^SET$|^RESET$|^-+$|^\(1 row\)|^$|^ *\(" \
   | sed 's/^psql:[^ ]* //'

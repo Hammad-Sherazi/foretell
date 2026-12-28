@@ -171,6 +171,9 @@ const excused = (file, line) => EXCUSED.some(([f, l]) => f.test(file) && l.test(
   await test('no agent opens a market on a race, and nobody can put points on a challenge', () => {
     assert.doesNotMatch(read('agents/race-steward.js').replace(/^\s*\/\/.*$/gm, ''), /createTemplatedMarket|propose_market/);
     for (const f of files('agents').filter((x) => x.endsWith('.js'))) assert.doesNotMatch(read(f), /p_stake_points/, f);
+    assert.doesNotMatch(read('public/app.js'), /p_stake_points/);
+    const sql = read('supabase/schema_v120_no_points_on_challenges.sql');
+    assert.match(sql, /before insert or update on public\.challenges/);
   });
 
   await test('the site leads with the probability, not with a button to buy', () => {

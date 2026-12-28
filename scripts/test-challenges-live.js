@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // scripts/test-challenges-live.js
 //
-// Live reconciliation for schema_v59-v62 -- the forecast cap, the
-// challenge escrow, the reads their frontend needs, and the two
-// regressions v62 fixed.
+// Live reconciliation for schema_v59-v62 and v120 -- the forecast cap,
+// challenges that carry no points, the reads their frontend needs, and
+// the two regressions v62 fixed.
 //
 // WHY THIS EXISTS WHEN THE LOCAL HARNESS ALREADY PASSES.
 // scripts/test-schema-local.sh proves the SQL logic against a real
@@ -225,11 +225,10 @@ async function main() {
   }
 
   // ------------------------------------------------------------------
-  // The staked path: consent is what a stake requires.
+  // schema_v120: no points on a challenge, from anyone, by any route.
   // ------------------------------------------------------------------
-  let staked = null;
   try {
-    staked = await rpc(chHeaders, 'create_challenge', {
+    const withPoints = await rpc(chHeaders, 'create_challenge', {
       p_market_id: market.id,
       p_challenged_id: challenged.id,
       p_challenged_outcome: 'NO',
@@ -237,108 +236,46 @@ async function main() {
       p_challenger_thesis_id: null,
       p_stake_points: 20,
     });
-    created.challenges.push(staked.id);
-    record('a staked challenge is created pending, with an expiry',
-      staked.status === 'proposed' && !!staked.expires_at,
-      `status=${staked.status}`);
+    created.challenges.push(withPoints.id);
+    record('a challenge with points on it is refused', false, 'it was created -- schema_v120 is not applied');
   } catch (e) {
-    record('a staked challenge is created pending, with an expiry', false, String(e.message).slice(0, 200));
+    record('a challenge with points on it is refused',
+      /challenges carry no points/i.test(e.message), String(e.message).slice(0, 200));
   }
+  const [chRow] = await restGet(`users?id=eq.${challenger.id}&select=challenge_points`);
+  record('and nothing was held from the sender', chRow.challenge_points === 100,
+    `challenger has ${chRow.challenge_points}, expected 100`);
 
-  if (staked) {
-    const [chRow] = await restGet(`users?id=eq.${challenger.id}&select=challenge_points`);
-    record('the stake is escrowed at creation', chRow.challenge_points === 80,
-      `challenger has ${chRow.challenge_points}, expected 80`);
-
-    const inbox = await rpc(cdHeaders, 'challenges_awaiting_me');
-    record('the challenged account sees it in its own inbox',
-      Array.isArray(inbox) && inbox.length === 1 && inbox[0].id === staked.id,
-      `inbox has ${(inbox || []).length}`);
-
-    const chInbox = await rpc(chHeaders, 'challenges_awaiting_me');
-    record('the challenger does not see its own challenge as awaiting an answer',
-      Array.isArray(chInbox) && chInbox.length === 0, `challenger inbox has ${(chInbox || []).length}`);
-
-    const wrong = await expectRefused(chHeaders, 'accept_challenge',
-      { p_challenge_id: staked.id }, 'only the account that was challenged');
+  if (unstaked) {
+    // Nothing was asked, so there is nothing to answer, by anyone.
+    const [wrong, accept, decline] = await Promise.all([
+      expectRefused(chHeaders, 'accept_challenge',
+        { p_challenge_id: unstaked.id }, 'only the account that was challenged'),
+      expectRefused(cdHeaders, 'accept_challenge', { p_challenge_id: unstaked.id }, 'already'),
+      expectRefused(cdHeaders, 'decline_challenge', { p_challenge_id: unstaked.id }, 'already'),
+    ]);
     record('only the challenged account may answer', wrong.refused, wrong.message);
-
-    try {
-      const accepted = await rpc(cdHeaders, 'accept_challenge', { p_challenge_id: staked.id });
-      const [cdRow] = await restGet(`users?id=eq.${challenged.id}&select=challenge_points`);
-      record('accepting matches the stake and holds both sides',
-        accepted.status === 'accepted' && cdRow.challenge_points === 80,
-        `status=${accepted.status}, challenged has ${cdRow.challenge_points}`);
-    } catch (e) {
-      record('accepting matches the stake and holds both sides', false, String(e.message).slice(0, 200));
-    }
-
-    const twice = await expectRefused(cdHeaders, 'accept_challenge',
-      { p_challenge_id: staked.id }, 'already');
-    record('a challenge cannot be answered twice', twice.refused, twice.message);
+    record('a plain challenge has nothing to accept or decline',
+      accept.refused && decline.refused, `${accept.message} / ${decline.message}`);
 
     // schema_v61: the read the market page depends on.
     const forMarket = await rpc(chHeaders, 'challenges_for_market', { p_market_id: market.id });
-    const row = (forMarket || []).find((c) => c.id === staked.id);
-    record('challenges_for_market carries status, stake and expiry',
-      !!row && row.status === 'accepted' && row.stake_points === 20 && 'expires_at' in row,
-      row ? `status=${row.status}, stake=${row.stake_points}` : 'row not found');
-
-    // The pot moves on the exact write _settle_market() performs.
-    await restPatch(`challenges?id=eq.${staked.id}`, {
-      winner_id: challenger.id, resolved_at: new Date().toISOString(),
-    });
-    const [chAfter] = await restGet(`users?id=eq.${challenger.id}&select=challenge_points`);
-    const [cdAfter] = await restGet(`users?id=eq.${challenged.id}&select=challenge_points`);
-    const [settledRow] = await restGet(`challenges?id=eq.${staked.id}&select=status`);
-    record('the winner takes the pot and the row reads settled',
-      chAfter.challenge_points === 120 && cdAfter.challenge_points === 80 && settledRow.status === 'settled',
-      `winner=${chAfter.challenge_points} loser=${cdAfter.challenge_points} status=${settledRow.status}`);
-
-    const ledger = await restGet(`challenge_ledger?challenge_id=eq.${staked.id}&select=delta`);
-    const net = ledger.reduce((a, r) => a + r.delta, 0);
-    record('the ledger for one duel nets to zero', net === 0, `net ${net} across ${ledger.length} rows`);
+    const row = (forMarket || []).find((c) => c.id === unstaked.id);
+    record('challenges_for_market carries status, points and expiry',
+      !!row && row.status === 'accepted' && row.stake_points === 0 && 'expires_at' in row,
+      row ? `status=${row.status}, points=${row.stake_points}` : 'row not found');
   }
 
-  // ------------------------------------------------------------------
-  // Declining: refunded, and recorded.
-  // ------------------------------------------------------------------
-  try {
-    const toDecline = await rpc(chHeaders, 'create_challenge', {
-      p_market_id: market.id,
-      p_challenged_id: challenged.id,
-      p_challenged_outcome: 'YES',
-      p_challenged_thesis_id: null,
-      p_challenger_thesis_id: null,
-      p_stake_points: 15,
-    });
-    created.challenges.push(toDecline.id);
-    const before = (await restGet(`users?id=eq.${challenger.id}&select=challenge_points`))[0].challenge_points;
-    const declined = await rpc(cdHeaders, 'decline_challenge', { p_challenge_id: toDecline.id });
-    const after = (await restGet(`users?id=eq.${challenger.id}&select=challenge_points`))[0].challenge_points;
-    record('declining refunds the challenger and stays on the record',
-      declined.status === 'declined' && after === before + 15,
-      `status=${declined.status}, ${before} -> ${after}`);
-  } catch (e) {
-    record('declining refunds the challenger and stays on the record', false, String(e.message).slice(0, 200));
-  }
-
-  // schema_v60: the decline rate is what stops ducking being free.
+  // schema_v64: a challenge that asked no question counts as neither accepted
+  // nor declined, so there is no rate to report.
   try {
     const rec = await rpc(chHeaders, 'challenge_record', { p_user_id: challenged.id });
     const r0 = Array.isArray(rec) ? rec[0] : rec;
-    // schema_v64. This asserted 0.5 and came back 0.3333 on the first
-    // real run -- correct arithmetic for a question that had gone wrong:
-    // v62 makes an UNSTAKED challenge land `accepted` at creation, so
-    // the unstaked call this script makes earlier was counting as an
-    // acceptance nobody ever made. The rate now covers staked
-    // challenges only, and the unstaked call is reported separately.
-    record('challenge_record counts only challenges that asked a question',
-      r0 && Number(r0.decline_rate) === 0.5 && r0.accepted === 1 && r0.declined === 1
-        && r0.unstaked_calls === 1,
-      r0 ? `accepted=${r0.accepted} declined=${r0.declined} unstaked=${r0.unstaked_calls} rate=${r0.decline_rate}` : 'no row');
+    record('challenge_record counts a plain challenge apart from accepted and declined',
+      !!r0 && r0.accepted === 0 && r0.declined === 0 && r0.unstaked_calls === 1,
+      r0 ? `accepted=${r0.accepted} declined=${r0.declined} unstaked=${r0.unstaked_calls}` : 'no row');
   } catch (e) {
-    record('challenge_record reports a real decline rate', false, String(e.message).slice(0, 200));
+    record('challenge_record answers', false, String(e.message).slice(0, 200));
   }
 
   // ------------------------------------------------------------------
