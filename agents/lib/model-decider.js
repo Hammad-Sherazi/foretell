@@ -44,6 +44,7 @@ const { weighChoices } = require('./choices');
 const { bettingLanguage } = require('./guardrail');
 const { figures, usable, sourcesOf, stamp } = require('./provenance');
 const { preflight, abortCodeFor, logAbort, statesOutcome } = require('./safeguards');
+const { logForecast } = require('./forecast-log');
 
 const MIN_EDGE = 3;
 const MAX_QTY = 5;
@@ -213,6 +214,7 @@ async function decideMarket(ctx, market, read, opts = {}) {
     return { skipped: 'the model said the figures are too thin to put a chance on it' };
   }
   const { yesPct, reason } = final.value;
+  await logForecast(ctx, market.id, yesPct);   // before it decides to act or wait
   if (final.value.unsure) {
     await recordDecision(ctx, market, { model: final.model, evidence, yesPct, firstYes, reason, rejected: 'low_confidence' });
     await logAbort(ctx, 'low_confidence', { marketId: market.id, detail: `the model put YES at ${yesPct}% but was not sure of it` });

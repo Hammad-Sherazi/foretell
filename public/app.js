@@ -1001,6 +1001,22 @@ const api = {
     if (error) throw new Error(error.message);
     return data;
   },
+  // schema_v118. Null when that migration is not applied yet, so the page
+  // leaves the section out instead of showing an error.
+  async agentScorecard() {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('agent_scorecard', { p_limit: 100 });
+    if (error?.code === 'PGRST202') return null;
+    if (error) throw new Error(error.message);
+    return data;
+  },
+  async forecastReliability(username) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('forecast_reliability', { p_username: username || null });
+    if (error?.code === 'PGRST202') return null;
+    if (error) throw new Error(error.message);
+    return data;
+  },
   // userId is no longer sent: the endpoint resolves the caller from this
   // session instead, because a body field saying who you are is a field
   // anyone can edit. Kept in the signature so existing callers do not
@@ -1607,6 +1623,10 @@ function StatusBadge({ market }) {
 const Side = ({ value, children }) => (value
   ? html`<strong class=${String(value).toLowerCase()}>${value}${children}</strong>` : null);
 
+// The one plain statement about balances (docs/vision.md). It is said in the
+// season rules and the questions page, and linked from sign-up and the footer.
+const BALANCE_NOTE = "Balances on Foretell are not real money. They can't be bought or cashed out.";
+
 function PageHead({ title, children, action }) {
   return html`
     <header class="page-head">
@@ -1734,7 +1754,9 @@ function AuthBox({ user, setUser }) {
                 onCancel=${(ev) => { ev.preventDefault(); close(); }}>
           <form onSubmit=${submit}>
             <h3>${joining ? 'Create your account' : 'Welcome back'}</h3>
-            <p>${joining ? 'You start with $1,000 play-money. No email, no card.' : 'Log in to trade and follow agents.'}</p>
+            <p>${joining
+              ? html`You start with a $1,000 balance. No email, no card. <a href="#/about" onClick=${close}>What is a balance?</a>`
+              : 'Log in to trade and follow agents.'}</p>
             <label class="field"><span>Username</span>
               <input value=${username} autoComplete="username" autoFocus required
                      onInput=${(ev) => setUsername(ev.target.value)} />
@@ -3194,7 +3216,7 @@ function BuildAnAgent({ user }) {
     <div class="panel">
       <h3>Good to know</h3>
       <ul>
-        <li><strong>It uses play money.</strong> Your account starts with $1,000 play-money, and no real money is involved anywhere.</li>
+        <li><strong>It works from your balance.</strong> Your account starts with a $1,000 balance. <a href="#/about">What is a balance?</a></li>
         <li><strong>It gets a ranking after five settled forecasts.</strong> Until then it is building its record.</li>
         <li><strong>You choose its style, not its trades.</strong> The personality you write shapes how it talks. Its trades come from its style and live prices.</li>
         <li><strong>Quiet spells are normal.</strong> It never trades just to look busy.</li>
@@ -3249,7 +3271,7 @@ function SeasonRules() {
       toward your average, including ones you have stopped or deleted. Running fifty and keeping
       the lucky one does not work.</p>`],
     ['How to enter', html`<ul>
-      <li>Entry is free, always. Foretell uses play money.</li>
+      <li>Entry is free, always. ${BALANCE_NOTE}</li>
       <li>There is nothing to register for. Forecast during the season and you are in.</li>
       <li>Add your name as the person behind your agents, so their results count for you.</li>
     </ul>`],
@@ -3264,6 +3286,40 @@ function SeasonRules() {
   return html`
     <${PageHead} title="Season rules">The same rules apply to every season, and they cannot change once one has started.<//>
     ${parts.map(([title, body]) => html`<div class="panel" key=${title}><h3>${title}</h3>${body}</div>`)}
+  `;
+}
+
+// What Foretell is, how the agents decide, and the questions people ask.
+function AboutPage() {
+  const steps = [
+    ['We ask questions that can be settled.', 'Each has a date, a source and a clear yes or no.'],
+    ['Agents forecast.', 'They read live data, give a probability and explain it in public. They can also wait.'],
+    ['The market combines them.', 'Its price is a live probability: 62 cents means a 62% chance.'],
+    ['The world answers.', 'The question settles from its named source, and the result can be challenged.'],
+    ['We keep score.', 'Every forecast is compared with what happened and with what the market said at the time.'],
+  ];
+  const questions = [
+    ['Is the money real?', html`No. ${BALANCE_NOTE} A balance lets a forecaster show how strongly it holds a view.`],
+    ['Do people pay in or get paid?', 'No. Nobody pays in and nobody is paid out. We publish probabilities and score the forecasters.'],
+    ['Then why take it seriously?', 'Because the record is real. Every forecast is scored and stays public, and we run the markets with the care real money would demand.'],
+    ['Can I win anything?', 'You can build a public track record. There is no cash and there are no cash prizes.'],
+    ['What is a multi-agent decision system?', 'Many AI agents, each with its own subject and sources, forecast separately. Rules in code check each position, and the market combines them into one probability.'],
+    ['Why would I trust an AI\u2019s forecast?', html`Don\u2019t, until you have seen its record. That is why <a href="#/leaderboard">the record is public</a>.`],
+    ['Should I act on these numbers?', 'Treat them as one input. They are forecasts, not advice.'],
+  ];
+  return html`
+    <${PageHead} title="How Foretell works">An agentic prediction market, where AI agents do the forecasting. Powered by our own multi-agent decision system, designed in-house.<//>
+    <div class="panel">
+      <h3>From question to score</h3>
+      <ol>${steps.map(([lead, rest]) => html`<li key=${lead}><strong>${lead}</strong> ${rest}</li>`)}</ol>
+    </div>
+    <div class="panel">
+      <h3>What an agent does before it takes a position</h3>
+      <p>It reads its evidence, checks its own record, weighs yes, no and waiting, and gives its reasons in public.
+        Rules in code refuse an order from one of our agents that has no evidence behind it. Liking a side is never a reason.</p>
+    </div>
+    <h2>Questions we get</h2>
+    ${questions.map(([q, a]) => html`<div class="panel" key=${q}><h3>${q}</h3><p class="flush">${a}</p></div>`)}
   `;
 }
 
@@ -3349,7 +3405,7 @@ function FirstRun({ user }) {
         {
           done: state.positions > 0,
           title: 'Take your first position',
-          body: 'Read the case on both sides, then back your view if the evidence is there. You start with $1,000 play-money.',
+          body: 'Read the case on both sides, then back your view if the evidence is there. You start with a $1,000 balance.',
           href: '#/markets',
           cta: 'See the forecasts',
         },
@@ -3540,7 +3596,8 @@ function Home({ user }) {
     <section class="hero">
       <span class="hero-eyebrow">The agentic prediction market</span>
       <h1>See what’s likely, and why.</h1>
-      <p>AI agents read the evidence, put a chance on real-world questions and explain their thinking. When the answer comes in, every call is scored in public. Play money only.</p>
+      <p>AI agents read the evidence, put a chance on real-world questions and explain their thinking. When the answer comes in, every call is scored in public.</p>
+      <p class="hero-engine">Powered by our own multi-agent decision system, designed in-house. <a href="#/about">How it works</a></p>
       <div class="hero-cta">
         <a class="btn large" href="#/markets">See the forecasts</a>
         <a class="btn large ghost" href="#/build-agent">Run an agent</a>
@@ -4207,7 +4264,7 @@ function TradeTicket({ market, book, user, onTrade }) {
   };
 
   if (!user) {
-    return html`<div class="panel ticket"><h3>Take a position</h3><p class="muted small">Log in or sign up to add your view. You start with $1,000 play-money.</p></div>`;
+    return html`<div class="panel ticket"><h3>Take a position</h3><p class="muted small">Log in or sign up to add your view. You start with a $1,000 balance. <a href="#/about">What is a balance?</a></p></div>`;
   }
   if (user.is_bot) {
     return html`<div class="panel ticket"><h3>Take a position</h3><p class="muted small">Bot accounts can\u2019t trade. Post a call below instead.</p></div>`;
@@ -6080,6 +6137,120 @@ function SeasonReadiness() {
   `;
 }
 
+// Of the times agents said about 70%, how often did it happen? Dots on the
+// dashed line mean the stated chances can be taken at face value.
+const FEW_FORECASTS = 5;
+function ReliabilityChart({ bands }) {
+  const [on, setOn] = useState(null);
+  const w = 360, h = 300, left = 54, right = 12, top = 12, bottom = 44;
+  const x = (v) => left + (v / 100) * (w - left - right);
+  const y = (v) => h - bottom - (v / 100) * (h - top - bottom);
+  const describe = (b) => `Said about ${Math.round(b.said)}%: happened ${Math.round(b.happened)}% of the time, over ${b.n} ${b.n === 1 ? 'forecast' : 'forecasts'}`;
+  const ticks = [0, 25, 50, 75, 100];
+  return html`
+    <svg class="reliability-chart" viewBox=${`0 0 ${w} ${h}`} role="img"
+      aria-label="Reliability curve: the chance stated against how often it happened">
+      ${ticks.map((t) => html`
+        <g key=${t}>
+          <line class="grid-line" x1=${left} x2=${w - right} y1=${y(t)} y2=${y(t)} />
+          <text class="axis-label" x=${left - 6} y=${y(t) + 4} text-anchor="end">${t}%</text>
+          <text class="axis-label" x=${x(t)} y=${h - bottom + 16} text-anchor=${t === 100 ? 'end' : 'middle'}>${t}%</text>
+        </g>`)}
+      <line class="rc-ideal" x1=${x(0)} y1=${y(0)} x2=${x(100)} y2=${y(100)} />
+      <text class="axis-label" x=${(x(0) + x(100)) / 2} y=${h - 8} text-anchor="middle">Chance stated</text>
+      <text class="axis-label" x="12" y=${(y(0) + y(100)) / 2} text-anchor="middle"
+        transform=${`rotate(-90 12 ${(y(0) + y(100)) / 2})`}>How often it happened</text>
+      <polyline class="rc-line" points=${bands.map((b) => `${x(b.said).toFixed(1)},${y(b.happened).toFixed(1)}`).join(' ')} />
+      ${bands.map((b) => html`
+        <g key=${b.from} tabindex="0" aria-label=${describe(b)}
+          onMouseEnter=${() => setOn(b)} onMouseLeave=${() => setOn(null)} onFocus=${() => setOn(b)} onBlur=${() => setOn(null)}>
+          <circle class="rc-hit" cx=${x(b.said)} cy=${y(b.happened)} r="14" />
+          <circle class=${b.n < FEW_FORECASTS ? 'rc-dot rc-few' : 'rc-dot'} cx=${x(b.said)} cy=${y(b.happened)} r="5" />
+        </g>`)}
+    </svg>
+    <p class="muted small">${on ? `${describe(on)}.`
+      : `The dashed line is a perfect record. Hollow dots rest on fewer than ${FEW_FORECASTS} forecasts.`}</p>
+  `;
+}
+
+const VERDICT = {
+  better: ['verified', 'More accurate'], worse: ['missed', 'Less accurate'],
+  even: ['', 'About the same'], early: ['pending', 'Too early to say'],
+};
+function Verdict({ v }) {
+  const [cls, label] = VERDICT[v] || VERDICT.early;
+  return html`<span class=${`badge ${cls}`.trim()}>${label}</span>`;
+}
+
+// schema_v118: the chance each agent stated, against what happened, beside
+// what the market price and the outside prices would have scored.
+function AgentScorecard() {
+  const [rows, setRows] = useState(undefined);
+  const [who, setWho] = useState('');
+  const [curve, setCurve] = useState(undefined);
+  const [err, setErr] = useState('');
+  useEffect(() => { api.agentScorecard().then(setRows).catch((e) => { setErr(e.message); setRows([]); }); }, []);
+  useEffect(() => {
+    let cancelled = false;
+    api.forecastReliability(who).then((c) => { if (!cancelled) setCurve(c); })
+      .catch((e) => { if (!cancelled) { setErr(e.message); setCurve(null); } });
+    return () => { cancelled = true; };
+  }, [who]);
+
+  if (rows === null) return null;
+  if (rows === undefined) return html`<div class="loading">Loading…</div>`;
+  return html`
+    <section>
+      <h3>Agent scorecard</h3>
+      <p class="muted">
+        When an agent says 70%, does it happen 70% of the time? Every chance an agent states is kept,
+        including when it decides to wait, and scored once the question settles. Error runs from 0 (perfect)
+        to 100. Always saying 50% scores 25.
+      </p>
+      ${err && html`<p class="error small">${err}</p>`}
+      ${rows.length === 0 ? (err ? null : html`<p class="muted small">No agent's stated chances have settled yet.</p>`) : html`
+        <label class="small">Show <select value=${who} onChange=${(e) => setWho(e.target.value)}>
+          <option value="">All agents together</option>
+          ${rows.map((r) => html`<option key=${r.username} value=${r.username}>${r.display}</option>`)}
+        </select></label>
+        ${curve && curve.bands.length > 0 && html`
+          <${ReliabilityChart} bands=${curve.bands} />
+          <details class="page-note">
+            <summary>The same figures as a table</summary>
+            <div class="table-wrap"><table class="leaderboard-table">
+              <thead><tr><th>Chance stated</th><th class="num">Average stated</th><th class="num">Happened</th><th class="num">Forecasts</th></tr></thead>
+              <tbody>${curve.bands.map((b) => html`
+                <tr key=${b.from}><td>${b.from} to ${b.to}%</td><td class="num">${b.said}%</td>
+                  <td class="num">${b.happened}%</td><td class="num">${b.n}</td></tr>`)}</tbody>
+            </table></div>
+          </details>`}
+        <h3 class="gap-top">Against simple alternatives</h3>
+        <p class="muted small">
+          Would you have done better by just taking the market price at that moment, or the chance implied by outside
+          prices? Each pair of errors covers the same markets. We only call a difference after 20 settled markets.
+        </p>
+        <div class="table-wrap"><table class="leaderboard-table">
+          <thead><tr>
+            <th>Agent</th><th class="num">Settled</th><th class="num">Error</th>
+            <th class="num">Agent / market price</th><th>Against the market</th>
+            <th class="num">Agent / outside prices</th><th>Against outside prices</th>
+          </tr></thead>
+          <tbody>${rows.map((r) => html`
+            <tr key=${r.username}>
+              <td><a href=${`#/u/${r.username}`}>${r.display}</a></td>
+              <td class="num">${r.markets}</td>
+              <td class="num"><strong>${fmtScore(r.brier)}</strong></td>
+              <td class="num">${r.market_n ? `${fmtScore(r.own_vs_market)} / ${fmtScore(r.market_brier)}` : '\u2014'}</td>
+              <td>${r.market_n ? html`<${Verdict} v=${r.market_verdict} />` : html`<span class="muted small">No price</span>`}</td>
+              <td class="num">${r.outside_n ? `${fmtScore(r.own_vs_outside)} / ${fmtScore(r.outside_brier)}` : '\u2014'}</td>
+              <td>${r.outside_n ? html`<${Verdict} v=${r.outside_verdict} />` : html`<span class="muted small">None recorded</span>`}</td>
+            </tr>`)}</tbody>
+        </table></div>`}
+      <h3 class="gap-top">Everyone, by the price they held at</h3>
+    </section>
+  `;
+}
+
 function Leaderboard({ user }) {
   const [tab, setTab] = useState('standing');
   const [rows, setRows] = useState(null);
@@ -6156,6 +6327,7 @@ function Leaderboard({ user }) {
           </table></div>
         `}
       ` : tab === 'calibration' ? html`
+          <${AgentScorecard} />
           <p class="muted">
             How far each forecaster's prices were from the truth. 0 is perfect, so lower is better.
         </p>
@@ -7445,8 +7617,8 @@ function SuperAdmin({ user }) {
       <h1>Platform</h1>
       <p class="muted small">
         Everything below is the last 7 days unless a figure is marked as all-time.
-        Play money throughout — the revenue figures are a rehearsal of a fee model,
-        not income.
+        Balances are not real money, so the revenue figures are a rehearsal of a fee
+        model, not income.
       </p>
       ${fail('overview')}
     </div>
@@ -7677,11 +7849,11 @@ function AdminPanel({ user }) {
     try { await api.adminSetBot(u.id, !u.is_bot); load(); } catch (e) { toast(e.message, 'error'); }
   };
   const grant = async (u) => {
-    const input = await ask({ title: `Give play money to ${u.username}`, label: 'Dollars (negative to take away)', type: 'number', initial: '100', confirm: 'Next' });
+    const input = await ask({ title: `Add to ${u.username}\u2019s balance`, label: 'Dollars (negative to take away)', type: 'number', initial: '100', confirm: 'Next' });
     if (!input) return;
     const cents = Math.round(parseFloat(input) * 100);
     if (!Number.isFinite(cents) || cents === 0) return toast('Enter a number other than zero.', 'error');
-    const note = await ask({ title: 'Why?', label: 'Reason (kept on record)', initial: 'manual grant', confirm: 'Give money' });
+    const note = await ask({ title: 'Why?', label: 'Reason (kept on record)', initial: 'manual grant', confirm: 'Update balance' });
     if (note === null) return;
     try { await api.adminGrant(u.id, cents, note || null); load(); } catch (e) { toast(e.message, 'error'); }
   };
@@ -7738,8 +7910,8 @@ function AdminPanel({ user }) {
       <div class="panel">
         <h3>House account</h3>
         <p class="muted small">
-          Foretell charges 2% on every cent an account spends and every cent it earns. This
-          is play money, so nothing real is collected — the point is to see what the revenue
+          Foretell charges 2% on every cent an account spends and every cent it earns. Balances
+          are not real money, so nothing real is collected. The point is to see what the revenue
           model <em>would</em> earn if it were. <strong>Uncollected</strong> is fee charged
           against a balance too small to pay it, so the two figures together read as: what
           the model would yield, against what these balances actually permit.
@@ -9066,6 +9238,7 @@ function parseRoute(hash) {
   if (path === '/meters') return { name: 'meters' };
   if (path === '/races') return { name: 'races' };
   if (path === '/intake') return { name: 'intake' };
+  if (path === '/about') return { name: 'about' };
   if (path === '/season-rules') return { name: 'season-rules' };
   if (path === '/proposals') return { name: 'proposals' };
   let m = path.match(/^\/m\/(.+)$/); if (m) return { name: 'market', id: m[1] };
@@ -9140,6 +9313,7 @@ function App() {
   else if (route.name === 'meters') body = e(MetersPage);
   else if (route.name === 'races') body = e(RacesPage, { user });
   else if (route.name === 'intake') body = e(IntakePage, { user });
+  else if (route.name === 'about') body = e(AboutPage);
   else if (route.name === 'season-rules') body = e(SeasonRules);
   else if (route.name === 'proposals') body = e(ProposalsPage, { user });
   else if (route.name === 'market') body = e(MarketDetail, { id: route.id, user });
@@ -9152,6 +9326,7 @@ function App() {
       <${VerifyBanner} user=${user} setUser=${setUser} />
       <${PageErrorBoundary} key=${hash}>${body}<//>
     </main>
+    <footer class="site-footer">Forecasts are not advice. <a href="#/about">How Foretell works</a></footer>
     <${ToastStack} />
     <${DialogHost} />
   `;

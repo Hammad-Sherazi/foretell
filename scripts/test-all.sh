@@ -42,6 +42,7 @@ SUITES=(
   agent-config
   crowd
   agent-minds
+  forecast-log
   setup-passwords
   threshold
   congress

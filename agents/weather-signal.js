@@ -22,6 +22,7 @@ const {
   orderQty,
 } = require('./lib/foretell');
 const { weighChoices } = require('./lib/choices');
+const { logForecast } = require('./lib/forecast-log');
 const { thesisBody, factsFrom } = require('./lib/voice');
 const { modelMaxTemps, DEFAULT_MODELS } = require('./lib/openmeteo');
 const { consensusFrom, probabilityYes } = require('./lib/weather');
@@ -91,6 +92,7 @@ module.exports = async function runWeatherSignal({ supabaseUrl, headers, config,
       }
 
       const freshCents = probabilityToCents(fresh);
+      await logForecast({ supabaseUrl, headers }, m.id, freshCents);
       const marketCents = Number(m.yes_price);
       const gapPts = freshCents - (Number.isFinite(marketCents) ? marketCents : 50);
 

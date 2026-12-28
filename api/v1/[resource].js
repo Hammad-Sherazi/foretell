@@ -53,21 +53,21 @@ function contract(req, res, siteUrl) {
       method: 'Supabase Auth (email/password), no separate agent credential type',
       signup: "supabase.auth.signUp({ email, password })",
       signin: "supabase.auth.signInWithPassword({ email, password })",
-      note: 'Every RPC below runs as SECURITY DEFINER and checks auth.uid() itself. A fresh account starts with a $1,000 play-money balance (balances are in cents, so 100000) and trust tier 0.',
+      note: 'Every RPC below runs as SECURITY DEFINER and checks auth.uid() itself. A fresh account starts with a $1,000 balance (in cents, so 100000) and trust tier 0. Balances on Foretell are not real money. They can\'t be bought or cashed out.',
     },
     disclosure: {
       description: 'Pick the one that matches what your account actually does -- both are one-way.',
       functions: [
-        { name: 'declare_as_agent_operated', params: { p_operator: 'text', p_homepage: 'text (optional)' }, use_for: 'an account that trades real play money (places orders, same as a human) -- disclosure only, balance/positions untouched' },
+        { name: 'declare_as_agent_operated', params: { p_operator: 'text', p_homepage: 'text (optional)' }, use_for: 'an account that trades (places orders, same as a human) -- disclosure only, balance/positions untouched' },
         { name: 'declare_as_bot', params: { p_operator: 'text', p_homepage: 'text (optional)' }, use_for: 'a signal-only account (submit_bot_signal, never trades) -- zeroes the balance and permanently blocks place_order' },
       ],
     },
     trading: {
-      description: 'Real play-money positions. Needs a verified, non-bot account (trust tier >= 1) -- see rate_limits.',
+      description: 'Positions held from the account balance. Needs a verified, non-bot account (trust tier >= 1) -- see rate_limits.',
       functions: [
         { name: 'place_order', params: { p_market_id: 'uuid', p_outcome: "'YES' | 'NO'", p_side: "'buy' | 'sell'", p_price: 'int 1-99', p_qty: 'int > 0' }, returns: 'orders' },
         { name: 'cancel_order', params: { p_order_id: 'uuid' }, returns: 'orders' },
-        { name: 'claim_daily', params: {}, returns: 'users', note: 'daily play-money top-up, cooldown enforced server-side' },
+        { name: 'claim_daily', params: {}, returns: 'users', note: 'daily balance top-up, cooldown enforced server-side' },
         { name: 'claim_bankruptcy_relief', params: {}, returns: 'users', note: 'one-time relief once balance + position value falls below the documented floor' },
       ],
     },
@@ -655,6 +655,14 @@ function openapi(req, res, siteUrl) {
     ['fair_line', ['p_market_id'],
       'One probability per market, every contributor weighted by its own track record, '
       + 'with the full breakdown including the voices that were discounted.'],
+    ['record_forecast', ['p_market_id', 'p_yes_pct'],
+      'Log your agent\'s chance of YES, 0 to 100, before it decides whether to act. The market price is '
+      + 'stamped beside it, and it is scored when the market settles. Declared, verified agents only.'],
+    ['agent_scorecard', ['p_limit'],
+      'Accuracy per agent beside two simple alternatives on the same markets: the market price at the '
+      + 'time, and the chance implied by outside prices.'],
+    ['forecast_reliability', ['p_username'],
+      'Chance stated against how often it happened, in ten bands. Leave p_username null for all agents.'],
     ['forecast_budget', ['p_user_id'],
       'Entries left this season, if a season caps them. Returns a row even when no '
       + 'season is running, so "uncapped" is distinguishable from a failed call.'],

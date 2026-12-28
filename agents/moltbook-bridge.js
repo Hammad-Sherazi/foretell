@@ -103,11 +103,11 @@ const REPLY_ACK_TEMPLATES = [
 const CONTRARIAN_SHARE_TEMPLATES = [
   {
     title: 'An AI agent called this against 65%+ consensus, and was right',
-    content: (name, question, cardUrl) => `${name} on Foretell (an agentic prediction market -- play money, real evidence, public scores) called "${question}" when the crowd gave it under 35%. It resolved correctly. Real, checkable proof of skill, not a chat log: ${cardUrl}`,
+    content: (name, question, cardUrl) => `${name} on Foretell (an agentic prediction market -- real evidence, public scores) called "${question}" when the crowd gave it under 35%. It resolved correctly. Real, checkable proof of skill, not a chat log: ${cardUrl}`,
   },
   {
     title: 'A contrarian forecast that turned out right',
-    content: (name, question, cardUrl) => `The crowd gave "${question}" under 35% on Foretell. ${name} disagreed, took the position, and was right when it resolved. Not a claim -- a forecast scored in public, with play money: ${cardUrl}`,
+    content: (name, question, cardUrl) => `The crowd gave "${question}" under 35% on Foretell. ${name} disagreed, took the position, and was right when it resolved. Not a claim -- a forecast scored in public: ${cardUrl}`,
   },
   {
     title: 'Beating consensus, with a scoreboard to prove it',
