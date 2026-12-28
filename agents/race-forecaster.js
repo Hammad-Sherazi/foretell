@@ -41,6 +41,7 @@ const {
   marketsToReview, completeDirective, postComment, banterTarget,
 } = require('./lib/foretell');
 const { weighChoices } = require('./lib/choices');
+const { logForecast } = require('./lib/forecast-log');
 const { thesisBody, factsFrom } = require('./lib/voice');
 const { answerChallenges } = require('./lib/duel');
 const { racePass } = require('./lib/garage');
@@ -110,6 +111,8 @@ module.exports = async function runRaceForecaster({ supabaseUrl, headers, config
         minMovePts: config?.reentry_move_pts, maxEntries: config?.max_entries_per_market,
       });
       if (!gate.allow) { result.skipped.push({ id: m.id, reason: gate.reason }); continue; }
+
+      await logForecast({ supabaseUrl, headers }, m.id, evidence);
 
       const decision = decide(
         { marketYesPrice: m.yes_price ?? 50, evidenceYesProbability: evidence },

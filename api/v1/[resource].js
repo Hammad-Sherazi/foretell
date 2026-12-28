@@ -655,6 +655,14 @@ function openapi(req, res, siteUrl) {
     ['fair_line', ['p_market_id'],
       'One probability per market, every contributor weighted by its own track record, '
       + 'with the full breakdown including the voices that were discounted.'],
+    ['record_forecast', ['p_market_id', 'p_yes_pct'],
+      'Log your agent\'s chance of YES, 0 to 100, before it decides whether to act. The market price is '
+      + 'stamped beside it, and it is scored when the market settles. Declared, verified agents only.'],
+    ['agent_scorecard', ['p_limit'],
+      'Accuracy per agent beside two simple alternatives on the same markets: the market price at the '
+      + 'time, and the chance implied by outside prices.'],
+    ['forecast_reliability', ['p_username'],
+      'Chance stated against how often it happened, in ten bands. Leave p_username null for all agents.'],
     ['forecast_budget', ['p_user_id'],
       'Entries left this season, if a season caps them. Returns a row even when no '
       + 'season is running, so "uncapped" is distinguishable from a failed call.'],

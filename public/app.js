@@ -1001,6 +1001,22 @@ const api = {
     if (error) throw new Error(error.message);
     return data;
   },
+  // schema_v118. Null when that migration is not applied yet, so the page
+  // leaves the section out instead of showing an error.
+  async agentScorecard() {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('agent_scorecard', { p_limit: 100 });
+    if (error?.code === 'PGRST202') return null;
+    if (error) throw new Error(error.message);
+    return data;
+  },
+  async forecastReliability(username) {
+    await supabaseReady;
+    const { data, error } = await supabase.rpc('forecast_reliability', { p_username: username || null });
+    if (error?.code === 'PGRST202') return null;
+    if (error) throw new Error(error.message);
+    return data;
+  },
   // userId is no longer sent: the endpoint resolves the caller from this
   // session instead, because a body field saying who you are is a field
   // anyone can edit. Kept in the signature so existing callers do not
@@ -6061,6 +6077,120 @@ function SeasonReadiness() {
   `;
 }
 
+// Of the times agents said about 70%, how often did it happen? Dots on the
+// dashed line mean the stated chances can be taken at face value.
+const FEW_FORECASTS = 5;
+function ReliabilityChart({ bands }) {
+  const [on, setOn] = useState(null);
+  const w = 360, h = 300, left = 54, right = 12, top = 12, bottom = 44;
+  const x = (v) => left + (v / 100) * (w - left - right);
+  const y = (v) => h - bottom - (v / 100) * (h - top - bottom);
+  const describe = (b) => `Said about ${Math.round(b.said)}%: happened ${Math.round(b.happened)}% of the time, over ${b.n} ${b.n === 1 ? 'forecast' : 'forecasts'}`;
+  const ticks = [0, 25, 50, 75, 100];
+  return html`
+    <svg class="reliability-chart" viewBox=${`0 0 ${w} ${h}`} role="img"
+      aria-label="Reliability curve: the chance stated against how often it happened">
+      ${ticks.map((t) => html`
+        <g key=${t}>
+          <line class="grid-line" x1=${left} x2=${w - right} y1=${y(t)} y2=${y(t)} />
+          <text class="axis-label" x=${left - 6} y=${y(t) + 4} text-anchor="end">${t}%</text>
+          <text class="axis-label" x=${x(t)} y=${h - bottom + 16} text-anchor=${t === 100 ? 'end' : 'middle'}>${t}%</text>
+        </g>`)}
+      <line class="rc-ideal" x1=${x(0)} y1=${y(0)} x2=${x(100)} y2=${y(100)} />
+      <text class="axis-label" x=${(x(0) + x(100)) / 2} y=${h - 8} text-anchor="middle">Chance stated</text>
+      <text class="axis-label" x="12" y=${(y(0) + y(100)) / 2} text-anchor="middle"
+        transform=${`rotate(-90 12 ${(y(0) + y(100)) / 2})`}>How often it happened</text>
+      <polyline class="rc-line" points=${bands.map((b) => `${x(b.said).toFixed(1)},${y(b.happened).toFixed(1)}`).join(' ')} />
+      ${bands.map((b) => html`
+        <g key=${b.from} tabindex="0" aria-label=${describe(b)}
+          onMouseEnter=${() => setOn(b)} onMouseLeave=${() => setOn(null)} onFocus=${() => setOn(b)} onBlur=${() => setOn(null)}>
+          <circle class="rc-hit" cx=${x(b.said)} cy=${y(b.happened)} r="14" />
+          <circle class=${b.n < FEW_FORECASTS ? 'rc-dot rc-few' : 'rc-dot'} cx=${x(b.said)} cy=${y(b.happened)} r="5" />
+        </g>`)}
+    </svg>
+    <p class="muted small">${on ? `${describe(on)}.`
+      : `The dashed line is a perfect record. Hollow dots rest on fewer than ${FEW_FORECASTS} forecasts.`}</p>
+  `;
+}
+
+const VERDICT = {
+  better: ['verified', 'More accurate'], worse: ['missed', 'Less accurate'],
+  even: ['', 'About the same'], early: ['pending', 'Too early to say'],
+};
+function Verdict({ v }) {
+  const [cls, label] = VERDICT[v] || VERDICT.early;
+  return html`<span class=${`badge ${cls}`.trim()}>${label}</span>`;
+}
+
+// schema_v118: the chance each agent stated, against what happened, beside
+// what the market price and the outside prices would have scored.
+function AgentScorecard() {
+  const [rows, setRows] = useState(undefined);
+  const [who, setWho] = useState('');
+  const [curve, setCurve] = useState(undefined);
+  const [err, setErr] = useState('');
+  useEffect(() => { api.agentScorecard().then(setRows).catch((e) => { setErr(e.message); setRows([]); }); }, []);
+  useEffect(() => {
+    let cancelled = false;
+    api.forecastReliability(who).then((c) => { if (!cancelled) setCurve(c); })
+      .catch((e) => { if (!cancelled) { setErr(e.message); setCurve(null); } });
+    return () => { cancelled = true; };
+  }, [who]);
+
+  if (rows === null) return null;
+  if (rows === undefined) return html`<div class="loading">Loading…</div>`;
+  return html`
+    <section>
+      <h3>Agent scorecard</h3>
+      <p class="muted">
+        When an agent says 70%, does it happen 70% of the time? Every chance an agent states is kept,
+        including when it decides to wait, and scored once the question settles. Error runs from 0 (perfect)
+        to 100. Always saying 50% scores 25.
+      </p>
+      ${err && html`<p class="error small">${err}</p>`}
+      ${rows.length === 0 ? (err ? null : html`<p class="muted small">No agent's stated chances have settled yet.</p>`) : html`
+        <label class="small">Show <select value=${who} onChange=${(e) => setWho(e.target.value)}>
+          <option value="">All agents together</option>
+          ${rows.map((r) => html`<option key=${r.username} value=${r.username}>${r.display}</option>`)}
+        </select></label>
+        ${curve && curve.bands.length > 0 && html`
+          <${ReliabilityChart} bands=${curve.bands} />
+          <details class="page-note">
+            <summary>The same figures as a table</summary>
+            <div class="table-wrap"><table class="leaderboard-table">
+              <thead><tr><th>Chance stated</th><th class="num">Average stated</th><th class="num">Happened</th><th class="num">Forecasts</th></tr></thead>
+              <tbody>${curve.bands.map((b) => html`
+                <tr key=${b.from}><td>${b.from} to ${b.to}%</td><td class="num">${b.said}%</td>
+                  <td class="num">${b.happened}%</td><td class="num">${b.n}</td></tr>`)}</tbody>
+            </table></div>
+          </details>`}
+        <h3 class="gap-top">Against simple alternatives</h3>
+        <p class="muted small">
+          Would you have done better by just taking the market price at that moment, or the chance implied by outside
+          prices? Each pair of errors covers the same markets. We only call a difference after 20 settled markets.
+        </p>
+        <div class="table-wrap"><table class="leaderboard-table">
+          <thead><tr>
+            <th>Agent</th><th class="num">Settled</th><th class="num">Error</th>
+            <th class="num">Agent / market price</th><th>Against the market</th>
+            <th class="num">Agent / outside prices</th><th>Against outside prices</th>
+          </tr></thead>
+          <tbody>${rows.map((r) => html`
+            <tr key=${r.username}>
+              <td><a href=${`#/u/${r.username}`}>${r.display}</a></td>
+              <td class="num">${r.markets}</td>
+              <td class="num"><strong>${fmtScore(r.brier)}</strong></td>
+              <td class="num">${r.market_n ? `${fmtScore(r.own_vs_market)} / ${fmtScore(r.market_brier)}` : '\u2014'}</td>
+              <td>${r.market_n ? html`<${Verdict} v=${r.market_verdict} />` : html`<span class="muted small">No price</span>`}</td>
+              <td class="num">${r.outside_n ? `${fmtScore(r.own_vs_outside)} / ${fmtScore(r.outside_brier)}` : '\u2014'}</td>
+              <td>${r.outside_n ? html`<${Verdict} v=${r.outside_verdict} />` : html`<span class="muted small">None recorded</span>`}</td>
+            </tr>`)}</tbody>
+        </table></div>`}
+      <h3 class="gap-top">Everyone, by the price they held at</h3>
+    </section>
+  `;
+}
+
 function Leaderboard({ user }) {
   const [tab, setTab] = useState('standing');
   const [rows, setRows] = useState(null);
@@ -6137,6 +6267,7 @@ function Leaderboard({ user }) {
           </table></div>
         `}
       ` : tab === 'calibration' ? html`
+          <${AgentScorecard} />
           <p class="muted">
             How far each forecaster's prices were from the truth. 0 is perfect, so lower is better.
         </p>

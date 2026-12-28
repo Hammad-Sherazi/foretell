@@ -17,6 +17,7 @@ const { thesisBody, factsFrom } = require('./voice');
 const { followedIn, disclosure } = require('./allegiance');
 const influence = require('./influence');
 const { weighChoices } = require('./choices');
+const { logForecast } = require('./forecast-log');
 
 // read(): { skip } or { yesPct, title, evidence, situation, facts, comment,
 // followContext? } where yesPct is the chance of YES out of 100. followContext is
@@ -51,6 +52,7 @@ async function tradeOpinion(ctx, market, read) {
     : null;
   const swayNote = influence.swayNote(sway);
   if (sway) opinion.yesPct = sway.after;
+  await logForecast(ctx, market.id, opinion.yesPct);   // before it decides to act or wait
 
   // A team or company it follows is disclosed in the thesis and never touches
   // the number. Looked up here, once, so no handler can leave it out.
