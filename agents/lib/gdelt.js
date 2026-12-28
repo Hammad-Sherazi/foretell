@@ -176,6 +176,39 @@ function parseSeenDate(raw) {
   const parsed = Date.parse(iso);
   return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
 }
+
+// How many articles GDELT recorded inside a fixed window, [start, end).
+//
+// This is what SETTLES a news market. articleCount() counts back from now, so
+// a market settled two hours late was measured over the wrong hours: two it
+// never asked about, and its first two missing.
+//
+// The dates are checked again here, on what came back. If GDELT ever ignored
+// the window the count would still look like a count.
+const MAX_ARTICLES = 250;   // the most GDELT returns for one request
+
+async function articleCountBetween(query, start, end) {
+  const from = Date.parse(start); const to = Date.parse(end);
+  if (!(from < to)) throw new Error(`GDELT: no such window, ${start} to ${end}`);
+  if (to > Date.now()) throw new Error(`GDELT: the window to ${end} has not closed`);
+  const at = (ms) => new Date(ms).toISOString().replace(/\D/g, '').slice(0, 14);
+  const text = await gdeltRequest(
+    `https://api.gdeltproject.org/api/v2/doc/doc?query=${encodeURIComponent(query)}`
+    + `&mode=artlist&maxrecords=${MAX_ARTICLES}&format=json&sort=datedesc`
+    + `&startdatetime=${at(from)}&enddatetime=${at(to)}`);
+  if (!text.trim()) return 0;
+  const data = JSON.parse(text);
+  const articles = Array.isArray(data.articles) ? data.articles : [];
+  const inside = articles.filter((a) => {
+    const seen = Date.parse(parseSeenDate(a.seendate) || '');
+    return seen >= from && seen < to;
+  });
+  // Articles came back and none belong: the window was not honoured, and zero
+  // would settle a market on nothing.
+  if (articles.length && !inside.length) throw new Error('GDELT returned articles from outside the window asked for');
+  return inside.length;
+}
+
 // How long a window this specific market was written against.
 //
 // A news market's question promises a window -- "in the next 12 hours"
@@ -205,4 +238,4 @@ function windowHoursFor(params, question, fallbackHours) {
   return fallbackHours;
 }
 
-module.exports = { articleCount, articleList, parseSeenDate, windowHoursFor, TIMING, RETRYABLE_STATUS };
+module.exports = { articleCount, articleCountBetween, articleList, MAX_ARTICLES, parseSeenDate, windowHoursFor, TIMING, RETRYABLE_STATUS };

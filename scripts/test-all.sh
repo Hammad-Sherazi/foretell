@@ -81,6 +81,7 @@ SUITES=(
   ecosystem
   ecosystem-scout
   gdelt-retry
+  news-window
   home-ticker
   planner
   frontend-static

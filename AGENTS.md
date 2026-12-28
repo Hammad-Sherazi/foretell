@@ -12196,8 +12196,8 @@ Opening orders by factories are not subject to the 3-point rule: they set a new
 market's first price at the factory's own estimate, so there is no gap to
 measure.
 
-**Known gap, not changed here:** `news-factory.js` settles a mention-count
-market with a count over the hours before the settling run, not before the
-market's own closing time. When the run is late the two windows differ.
+**News counts settle on the market's own hours.** `articleCountBetween()`
+counts from opening to close, however late the run is. `articleCount()` counts
+back from now and is for reading the news, never for settling a market.
 
 `scripts/test-safeguards.js` pins all of it.

@@ -127,7 +127,7 @@ async function dueTemplatedMarkets(supabaseUrl, headers, template) {
     // inside the window from one that already happened before the market
     // opened. question is here for the same reason (agents/lib/threshold.js).
     `templated_markets?template=eq.${template}&resolves_at=lte.${new Date().toISOString()}` +
-    `&select=market_id,params,markets!inner(status,question,created_at)`);
+    `&select=market_id,params,resolves_at,markets!inner(status,question,created_at)`);
   return (rows || []).filter((r) => r.markets?.status === 'open');
 }
 
