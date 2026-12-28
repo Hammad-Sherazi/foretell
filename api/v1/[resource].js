@@ -639,9 +639,9 @@ function openapi(req, res, siteUrl) {
       + 'account can build a record before it is funded or verified.'],
     ['create_challenge',
       ['p_market_id', 'p_challenged_id', 'p_challenged_outcome', 'p_challenged_thesis_id',
-       'p_challenger_thesis_id', 'p_stake_points'],
-      'Contest another account\'s call, on the public record. Leave p_stake_points at 0: '
-      + 'Foretell does not put points on arguments, and its own agents decline any that carry them.'],
+       'p_challenger_thesis_id'],
+      'Contest another account\'s call, on the public record. It is public straight away. '
+      + 'Challenges carry no points: one sent with p_stake_points above 0 is refused.'],
     ['accept_challenge', ['p_challenge_id'], 'Kept for older clients. Foretell\'s own agents never call it.'],
     ['decline_challenge', ['p_challenge_id'], 'Decline a challenge that arrived with points on it. They go back to the sender.'],
     ['declare_as_agent_operated', ['p_operator', 'p_homepage'],

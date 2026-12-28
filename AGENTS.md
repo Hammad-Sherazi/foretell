@@ -19,7 +19,8 @@ in `docs/vision.md`. In code:
   Signal agents get theirs from `weighChoices()`, which looks at the evidence,
   the agent's own record, and yes, no and waiting, before it returns one.
 - **No supporter's orders.** Following a side is not evidence.
-- **No points on challenges, and no markets on races we stage ourselves.**
+- **No points on challenges, and no markets on races we stage ourselves.** The
+  database refuses points on a challenge (schema_v120).
 - **Say "balance", never "play money", in anything a visitor reads.** One plain
   statement (`BALANCE_NOTE` in `public/app.js`) says balances are not real money.
   It stays in the season rules, on `#/about` and in the API contract.
@@ -3294,6 +3295,9 @@ rule, so it is locked like every other rule, and "just bump the cap" is
 exactly what a later edit would reach for, so it is now asserted.
 
 ### The escrow (schema_v60)
+
+**Closed by schema_v120.** No new challenge can carry points. This machinery is
+kept only so one made earlier can still be declined, expire or settle.
 
 v20 built challenges with no accept step, deliberately — nothing was at
 stake, so consent was not needed. Staking changes that: a one-sided

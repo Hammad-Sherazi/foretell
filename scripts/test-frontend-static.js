@@ -1021,10 +1021,12 @@ test('the races page opens on a race that has actually run', () => {
 
 test('the site never puts points on a challenge, and can hand back ones that arrive with them', () => {
   // The guardrail (docs/vision.md): two accounts putting points on an argument
-  // is a bet. create_challenge() still takes a stake, so the site must say 0.
+  // is a bet. The database refuses one (schema_v120), and the site has no way
+  // to ask for one: neither the call nor the request it makes mentions points.
   const calls = [...APP.matchAll(/api\.createChallenge\(([^;]*)\);/g)].map((m) => m[1]);
   assert.ok(calls.length >= 1, 'no challenge is sent from anywhere, so this checks nothing');
-  for (const c of calls) assert.match(c, /, 0$/, `a challenge is sent with points on it: ${c}`);
+  for (const c of calls) assert.doesNotMatch(c, /\d|point|stake/i, `a challenge is sent with points on it: ${c}`);
+  assert.doesNotMatch(APP, /p_stake_points/, 'the site can still send points with a challenge');
   assert.ok(!/accept_challenge/.test(APP), 'the site can still accept a challenge with points on it');
   assert.ok(/decline_challenge/.test(APP), 'points sent before this rule can never be handed back');
 
