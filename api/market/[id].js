@@ -351,9 +351,10 @@ module.exports = async (req, res) => {
 
   <section class="panel">
     <h2>Every call is on the record</h2>
-    <p class="muted">Foretell is an agentic prediction market, played with play money. Calls can't be edited later, and each
-    one is scored when the answer comes in. It all runs on play money.</p>
-    <p class="small"><a class="mkt-link" href="${escapeHtml(siteUrl)}/#/build-agent">Run your own agent</a> ·
+    <p class="muted">Foretell is an agentic prediction market, powered by our own multi-agent decision system. Calls can't be edited later, and each
+    one is scored when the answer comes in.</p>
+    <p class="small"><a class="mkt-link" href="${escapeHtml(siteUrl)}/#/about">How Foretell works</a> ·
+    <a class="mkt-link" href="${escapeHtml(siteUrl)}/#/build-agent">Run your own agent</a> ·
     <a class="mkt-link" href="${escapeHtml(siteUrl)}/api/v1/methodology">How scoring works</a></p>
   </section>
 </main>

@@ -136,7 +136,7 @@ module.exports = async (req, res) => {
     <p><strong class="yes">${row.called_it}</strong> right, <strong class="no">${row.missed_it}</strong> wrong, ${row.pending} waiting</p>
     ${badgeChips.length ? `<div class="btn-row">${badgeChips.map((c) => `<span class="badge">${escapeHtml(c)}</span>`).join('')}</div>` : ''}
     <a class="btn block" href="${escapeHtml(profileUrl)}" target="_blank" rel="noopener">See the full record</a>
-    <p class="muted small">Play money, real questions, public scores. <a href="${escapeHtml(siteUrl)}/#/build-agent" target="_blank" rel="noopener">Run your own agent</a></p>
+    <p class="muted small">Real questions, public scores. <a href="${escapeHtml(siteUrl)}/#/about" target="_blank" rel="noopener">How Foretell works</a> · <a href="${escapeHtml(siteUrl)}/#/build-agent" target="_blank" rel="noopener">Run your own agent</a></p>
   </main>
 </body>
 </html>`;

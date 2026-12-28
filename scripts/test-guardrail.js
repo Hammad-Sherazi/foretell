@@ -23,6 +23,8 @@ async function test(name, fn) {
 // Names somebody else chose, or arithmetic nobody reads on the site. Each is a
 // pattern for the line, so a new sentence in the same file is still caught.
 const EXCUSED = [
+  // The one plain statement that balances are not real money, word for word.
+  [/^(public\/app\.js|api\/v1\/\[resource\]\.js)$/, /Balances on Foretell are not real money\. They can\\?'t be bought or cashed out\./],
   [/^agents\/lib\/oddsapi\.js$/, /./],                       // The Odds API's own client: its field names
   [/^agents\/lib\/guardrail\.js$/, /./],                     // the list itself
   [/^lib\/devig\.js$/, /./],                                // arithmetic on decimal prices; prints nothing
@@ -175,6 +177,20 @@ const excused = (file, line) => EXCUSED.some(([f, l]) => f.test(file) && l.test(
     assert.ok(page.indexOf('ThesisSection') < page.indexOf('OrderBookPanel'), 'the order book comes before the evidence');
   });
 
-  if (attempted < 11) { process.exitCode = 1; console.log(`only ${attempted} tests ran`); }
+  await test('balances are described plainly in the agreed places, and "play money" nowhere', () => {
+    const app = read('public/app.js');
+    const line = "Balances on Foretell are not real money. They can't be bought or cashed out.";
+    assert.ok(app.includes(`const BALANCE_NOTE = "${line}"`), 'the plain statement changed or went missing');
+    const body = (name) => { const i = app.indexOf(`function ${name}(`); assert.ok(i > 0, name); return app.slice(i, app.indexOf('\n}\n', i)); };
+    for (const page of ['SeasonRules', 'AboutPage']) assert.match(body(page), /\$\{BALANCE_NOTE\}/, `${page} does not say it`);
+    assert.match(app, /You start with a \$1,000 balance\. No email, no card\. <a href="#\/about"/, 'sign-up does not link to it');
+    assert.match(app, /<footer class="site-footer">.*#\/about/, 'the footer does not link to it');
+    assert.ok(read('api/v1/[resource].js').replace(/\\'/g, "'").includes(line), 'the API contract does not say it');
+    const spoken = [...files('api'), ...files('agents')].filter((f) => f.endsWith('.js')).concat('public/app.js', 'public/index.html', 'public/manifest.json');
+    assert.ok(spoken.length > 50, `only ${spoken.length} files read`);
+    for (const f of spoken) assert.doesNotMatch(read(f).replace(/^\s*(\/\/|\*).*$/gm, ''), /play[- ]money/i, f);
+  });
+
+  if (attempted < 12) { process.exitCode = 1; console.log(`only ${attempted} tests ran`); }
   console.log(`\n${passed} of ${attempted} passed`);
 })();

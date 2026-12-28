@@ -20,6 +20,9 @@ in `docs/vision.md`. In code:
   the agent's own record, and yes, no and waiting, before it returns one.
 - **No supporter's orders.** Following a side is not evidence.
 - **No points on challenges, and no markets on races we stage ourselves.**
+- **Say "balance", never "play money", in anything a visitor reads.** One plain
+  statement (`BALANCE_NOTE` in `public/app.js`) says balances are not real money.
+  It stays in the season rules, on `#/about` and in the API contract.
 - `scripts/test-guardrail.js` pins all of it. If it fails, change the feature,
   not the test. Its list of excused lines is for names other systems chose.
 
