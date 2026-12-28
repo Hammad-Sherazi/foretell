@@ -52,6 +52,7 @@ const {
   orderQty,
 } = require('./lib/foretell');
 const { weighChoices } = require('./lib/choices');
+const { logForecast, logOutsidePrice } = require('./lib/forecast-log');
 const { thesisBody, factsFrom } = require('./lib/voice');
 
 // The median de-vigged home probability across every bookmaker that priced
@@ -114,11 +115,6 @@ module.exports = async function runSportsOddsSignal({ supabaseUrl, headers, conf
     if (!params?.home || !params?.away) { result.skipped.push({ id: m.id, reason: 'not a match-winner market' }); continue; }
 
     try {
-      const gate = await reentryCheck(supabaseUrl, headers, m.id, accountId, m.yes_price, {
-        minMovePts: config?.reentry_move_pts, maxEntries: config?.max_entries_per_market,
-      });
-      if (!gate.allow) { result.skipped.push({ id: m.id, reason: gate.reason }); continue; }
-
       // Find the provider's own event for this fixture. The matcher is used
       // here too rather than a name compare, for the same reason it exists.
       const candidates = events.filter((ev) => ev.home && ev.away && ev.books.length);
@@ -148,6 +144,16 @@ module.exports = async function runSportsOddsSignal({ supabaseUrl, headers, conf
       }
 
       const evidenceYesProbability = medianOf(homeProbs);
+      // Every fixture on the board, held or not: other agents are measured
+      // against this price too. It costs no extra request.
+      await logOutsidePrice({ supabaseUrl, headers }, m.id, evidenceYesProbability, homeProbs.length);
+
+      const gate = await reentryCheck(supabaseUrl, headers, m.id, accountId, m.yes_price, {
+        minMovePts: config?.reentry_move_pts, maxEntries: config?.max_entries_per_market,
+      });
+      if (!gate.allow) { result.skipped.push({ id: m.id, reason: gate.reason }); continue; }
+
+      await logForecast({ supabaseUrl, headers }, m.id, evidenceYesProbability);
       const marketYesPrice = Number(m.yes_price);
       if (!Number.isFinite(marketYesPrice)) {
         result.skipped.push({ id: m.id, reason: 'no readable market price to compare against' });

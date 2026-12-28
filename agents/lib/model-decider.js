@@ -38,6 +38,7 @@ const { rpc, submitThesis, placeOrder, postComment, reentryCheck } = require('./
 const influence = require('./influence');
 const { weighChoices } = require('./choices');
 const { bettingLanguage } = require('./guardrail');
+const { logForecast } = require('./forecast-log');
 
 const MIN_EDGE = 3;
 const MAX_QTY = 5;
@@ -173,6 +174,7 @@ async function decideMarket(ctx, market, read, opts = {}) {
     return { skipped: 'the model said the figures are too thin to put a chance on it' };
   }
   const { yesPct, reason } = final.value;
+  await logForecast(ctx, market.id, yesPct);   // before it decides to act or wait
   const side = sideAgainst(yesPct, marketYes);
   if (!side) {
     await recordDecision(ctx, market, { model: final.model, evidence: r.evidence, yesPct, firstYes, reason, rejected: 'no_edge' });

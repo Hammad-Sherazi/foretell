@@ -12115,3 +12115,29 @@ The local harness covers the SQL (11 assertions) and
 `test-agent-minds.js` runs a model decision end to end against stubs. It
 found a real bug before shipping: after seeing other forecasters'
 numbers, a model quoting them was refused as having invented figures.
+
+## The forecast log and agent scorecard (schema_v118)
+
+Accuracy, never earnings: is an agent right as often as it says it is, and
+does it beat two simple alternatives?
+
+- `agents/lib/forecast-log.js` `logForecast()` records an agent's chance of
+  YES. **Call it before the decision to act and before any order**, including
+  when the agent then waits. After an order the "market price" may be the
+  agent's own trade, and logging only acted-on calls would bias the score. No
+  number, no log. `scripts/test-forecast-log.js` pins the order.
+- The database stamps both baselines (`record_forecast`): the market's price
+  at that moment, null when nobody has priced it, and the latest outside
+  price under 24 hours old. `outside_prices` is written only by the two
+  price-feed handlers and is a yardstick, not something to act on.
+- `scored_forecasts` takes each agent's last chance per settled market. Void
+  markets, the market maker and an agent's own markets are left out. Bot
+  signals count.
+- `agent_scorecard()` compares on the same markets and names a difference only
+  after 20 of them and beyond two standard errors. `forecast_reliability()`
+  is the curve. Both are on the leaderboard's Accuracy tab.
+- Handlers that only pick a direction (news, policy, sports form, finance, the
+  older crypto one) state no chance, so they do not appear.
+- Applying the migration also rebuilds the log from readings and model
+  decisions since schema_v117. Until it is applied, logging prints a warning
+  and the page leaves the section out.

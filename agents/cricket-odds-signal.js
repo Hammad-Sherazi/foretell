@@ -23,6 +23,7 @@ const { matchOutcomes } = require('./lib/teammatch');
 const { devig } = require('../lib/devig');
 const { marketsToReview, completeDirective } = require('./lib/foretell');
 const { tradeOpinion } = require('./lib/opinion');
+const { logOutsidePrice } = require('./lib/forecast-log');
 
 // Our league names on the left, matched as words. The odds service splits
 // cricket by competition and has no "all cricket" key.
@@ -69,7 +70,10 @@ function readOdds(events, params) {
   // washout is worth 50c to a YES holder, not nothing.
   const p = median(fair);
   const value = params.no_result === 'void' ? p * (1 - washed) + 0.5 * washed : p * (1 - washed);
-  return { yesPct: value * 100, books: fair.length, washed };
+  // The plain chance of YES among answers that count. A washout under the void
+  // rule is never scored, so it is left out here rather than counted as half.
+  const chancePct = (params.no_result === 'void' ? p : p * (1 - washed)) * 100;
+  return { yesPct: value * 100, chancePct, books: fair.length, washed };
 }
 
 module.exports = async function runCricketOddsSignal(ctx) {
@@ -98,9 +102,13 @@ module.exports = async function runCricketOddsSignal(ctx) {
     const key = sportKeyFor(p.league_name, config.sports);
     if (!key) { result.skipped.push({ id: m.id, reason: `no price feed known for "${p.league_name}"` }); continue; }
     try {
+      // Read before the re-entry gate, so every match on the board has an outside
+      // price to measure forecasts against. One request per competition per run,
+      // which is what the budget above already allows for.
+      if (!boards.has(key)) boards.set(key, h2hOdds(key, config.api_key, { regions: config.regions ?? 'uk' }));
+      const read = readOdds(await boards.get(key), p);
+      if (!read.skip) await logOutsidePrice(ctx, m.id, read.chancePct, read.books);
       const out = await tradeOpinion(ctx, m, async () => {
-        if (!boards.has(key)) boards.set(key, h2hOdds(key, config.api_key, { regions: config.regions ?? 'uk' }));
-        const read = readOdds(await boards.get(key), p);
         if (read.skip) return read;
         const pct = read.yesPct.toFixed(1);
         const washed = Math.round(read.washed * 100);

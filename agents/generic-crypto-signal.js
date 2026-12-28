@@ -32,6 +32,7 @@ const {
   marketsToReview, completeDirective,
 } = require('./lib/foretell');
 const { weighChoices } = require('./lib/choices');
+const { logForecast } = require('./lib/forecast-log');
 const { thesisBody, factsFrom, numbersIn } = require('./lib/voice');
 const { thresholdDirection, evidenceYesProbability, directionalChangePct } = require('./lib/threshold');
 const { answerChallenges } = require('./lib/duel');
@@ -92,6 +93,8 @@ module.exports = async function runGenericCryptoSignal({ supabaseUrl, headers, c
         result.skipped.push({ id: m.id, reason: gate.reason });
         continue;
       }
+
+      await logForecast({ supabaseUrl, headers }, m.id, evidence);
 
       const decision = decide(
         {

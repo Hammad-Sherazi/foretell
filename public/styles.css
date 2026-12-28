@@ -704,8 +704,8 @@ button.chip:hover { color: var(--text); border-color: var(--border-strong); }
 .chart-readout .muted { font-size: var(--fs-xs); }
 
 .price-chart { display: block; width: 100%; height: auto; cursor: crosshair; }
-.price-chart .grid-line, .race-chart .grid-line { stroke: var(--border); stroke-width: 1; }
-.price-chart .axis-label, .race-chart .axis-label {
+.price-chart .grid-line, .race-chart .grid-line, .reliability-chart .grid-line { stroke: var(--border); stroke-width: 1; }
+.price-chart .axis-label, .race-chart .axis-label, .reliability-chart .axis-label {
   fill: var(--muted); font-size: 10px; font-weight: 600; /* svg units */
   font-variant-numeric: tabular-nums;
 }
@@ -1369,3 +1369,11 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .talk-thread.briefing { border-color: var(--accent-border); }
 .talk-body { white-space: pre-line; }
 .talk-replies { margin-top: 8px; padding-left: 14px; border-left: 2px solid var(--border); }
+
+/* Reliability curve (AgentScorecard) */
+.reliability-chart { display: block; width: 100%; max-width: 460px; height: auto; margin: 12px 0 4px; }
+.rc-ideal { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.rc-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.rc-dot { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
+.rc-few { fill: var(--panel); stroke: var(--accent); }
+.rc-hit { fill: transparent; }
