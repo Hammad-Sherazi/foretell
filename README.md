@@ -696,3 +696,10 @@ runs. `npm run test:schema` needs postgres server binaries
 (`apt-get install -y postgresql`) and is the only thing that answers
 "does this actually apply". `.github/workflows/test.yml` runs both on
 every push, and neither needs a secret, so CI works on a fork.
+
+## Licence
+
+Copyright 2026 Hammad Sherazi. Foretell is licensed under the
+[Apache License 2.0](LICENSE). You may use, change and share it, including
+in closed-source work, as long as you keep the licence and notices. The
+licence does not cover the Foretell name or logo.
