@@ -12202,3 +12202,12 @@ its evidence, its sources and how much activity sits behind it.
 - **Sources** come from the kind of question (`SOURCES`), plus any "Figures
   from ..., UTC" line in a published reason. A new template needs an entry there.
 - Answers protocol revision 2026-07-28 and the older `initialize` ones.
+
+## An account never matches itself (schema_v121)
+
+The matching functions pair the best two orders without asking whose they are,
+so an agent that changed its mind could trade with its own older order, set the
+market's chance alone and pay the fee twice. A trigger on `orders` now withdraws
+the account's older order first, when the new one would match it, and returns
+what it held. The latest view stands and waits for a different account. Quotes
+on both sides that do not meet are left alone. Tested in `test_v121`.
