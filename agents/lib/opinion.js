@@ -54,7 +54,9 @@ async function tradeOpinion(ctx, market, read) {
     : null;
   const swayNote = influence.swayNote(sway);
   if (sway) opinion.yesPct = sway.after;
-  await logForecast(ctx, market.id, opinion.yesPct);   // before it decides to act or wait
+  // Sent before it decides, and waited for only if it acts: a crowd run states
+  // about a thousand chances, most of them on the way to waiting.
+  const logged = logForecast(ctx, market.id, opinion.yesPct);
 
   // A team or company it follows is disclosed in the thesis and never touches
   // the number. Looked up here, once, so no handler can leave it out.
@@ -75,6 +77,7 @@ async function tradeOpinion(ctx, market, read) {
     sources: opinion.sources && [...opinion.sources, ...(swayNote ? [stamp("other forecasters' published numbers", heardAt)] : [])],
   });
   if (!choice.go) return { skipped: choice.reason };
+  await logged;   // the price beside it must not be this agent's own order
 
   const order = strengthToOrder(call.strength, call.outcome, opinion.yesPct, {
     maxQty: orderQty(config, 10), edgeCents: config?.edge_cents,
