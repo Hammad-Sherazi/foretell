@@ -218,9 +218,15 @@ async function modelMaxTemps(latitude, longitude, isoDate, models = DEFAULT_MODE
 // value is not yet filled in: an observation that has not landed is a
 // "come back later", not a failure, and the caller should leave the
 // market open rather than resolve it on a guess.
+//
+// It asks as far back as the day it wants, up to the 92 days the endpoint
+// keeps. A fixed week left two London markets open for good when the agents
+// were stopped from 14 to 22 December.
 async function observedMaxTemp(latitude, longitude, isoDate) {
+  const age = Math.ceil((Date.now() - Date.parse(`${isoDate}T00:00:00Z`)) / 864e5) || 0;
+  const back = Math.min(92, Math.max(7, age));
   const url = `${FORECAST_URL}?latitude=${latitude}&longitude=${longitude}`
-    + `&daily=temperature_2m_max&timezone=UTC&past_days=7&forecast_days=1`;
+    + `&daily=temperature_2m_max&timezone=UTC&past_days=${back}&forecast_days=1`;
 
   const data = await request(url);
   const idx = indexOfDate(data?.daily, isoDate);

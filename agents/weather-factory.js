@@ -86,7 +86,11 @@ module.exports = async function runWeatherFactory({ supabaseUrl, headers, config
       // that has not landed yet is "come back next hour" -- settling on
       // its absence would be inventing an outcome.
       if (observed === null) {
-        result.skipped = { market_id: row.market_id, reason: `no observation yet for ${p.target_date}` };
+        // Said as an error once it is three days late: `skipped` is written
+        // over by the create step below, which is how two went unnoticed.
+        const reason = `no observation yet for ${p.target_date}`;
+        if (Date.now() - Date.parse(row.resolves_at) > 3 * 864e5) result.errors.push(`resolve ${row.market_id}: ${reason}`);
+        else result.skipped = { market_id: row.market_id, reason };
         continue;
       }
 

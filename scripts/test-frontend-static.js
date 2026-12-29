@@ -1143,12 +1143,30 @@ test('the race grid distinguishes a sealed strategy from a missing one', () => {
 test('a market with no result can be posted, reads as no result, and stops taking calls', () => {
   const src = fs.readFileSync(`${__dirname}/../public/app.js`, 'utf8');
   assert.ok(/propose\('VOID'\)/.test(src), 'the creator has no way to post a no-result outcome');
-  const staff = src.match(/adminResolve\('VOID'\)/g) || [];
-  assert.strictEqual(staff.length, 2, `staff need the 50/50 on both the posted and the disputed panel, found ${staff.length}`);
+  const staff = src.match(/<\$\{StaffSettle\} /g) || [];
+  assert.strictEqual(staff.length, 3, `staff settle from the posted panel, the disputed panel and the admin page, found ${staff.length}`);
   assert.ok(/void: 'No result'/.test(src), 'a void market has no label of its own');
   assert.ok(/marketOpen=\$\{!isSettled\(market\)\}/.test(src), 'theses are still offered on a void market');
   assert.ok(/market\.status === 'void'/.test(src.slice(src.indexOf('function TradeTicket('), src.indexOf('function TradeTicket(') + 4000)),
     'the closed ticket does not say a void paid 50c');
+});
+
+// All 124 markets settled by hand in 2026 went to YES, 81 against a posted NO:
+// "Settle YES" sat beside a posted NO and read as "yes, settle it".
+test('staff confirm the posted result, and changing it says so', () => {
+  const src = fs.readFileSync(`${__dirname}/../public/app.js`, 'utf8');
+  const from = src.indexOf('const settlePick =');
+  const parts = src.slice(from, src.indexOf('function ResolutionPanel('));
+  const { settleQuestion, StaffSettle } = new Function('html', `${parts}; return { settleQuestion, StaffSettle };`)(
+    (s, ...v) => s.reduce((a, x, i) => a + x + (i < v.length ? (Array.isArray(v[i]) ? v[i].join('') : typeof v[i] === 'function' ? '' : v[i] ?? '') : ''), ''));
+  const no = { question: 'Q?', proposed_outcome: 'NO' };
+  const buttons = StaffSettle({ market: no, onPick() {} }).match(/>[^<>]+</g).map((x) => x.slice(1, -1).trim()).filter(Boolean);
+  assert.deepStrictEqual(buttons, ['Confirm NO', 'Change to YES', 'Change to 50/50']);
+  assert.match(settleQuestion(no, 'YES').title, /Change the result from NO to YES/);
+  assert.match(settleQuestion(no, 'YES').body, /The posted result is NO/);
+  assert.match(settleQuestion(no, 'NO').title, /Confirm the posted result, NO/);
+  assert.match(settleQuestion({ question: 'Q?' }, 'YES').title, /Settle this market YES/);
+  assert.ok(!/>Settle YES</.test(src), 'a bare "Settle YES" button is back');
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ', SOME FAILED' : ', all green'}\n`);

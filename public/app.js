@@ -4520,6 +4520,32 @@ function SpectatorPredictions({ marketId, user, marketOpen }) {
   `;
 }
 
+// Staff settling by hand. A posted result is confirmed, or changed on purpose.
+// Until 29 December the buttons read "Settle YES" and "Settle NO" beside a
+// posted result, so approving a NO meant pressing NO: all 124 markets
+// known to be settled this way went to YES, 81 of them against a posted NO.
+const settlePick = (o) => (o === 'VOID' ? '50/50' : o);
+function settleQuestion(market, outcome) {
+  const posted = market.proposed_outcome;
+  const pays = outcome === 'VOID' ? 'Every share pays 50\u00a2, YES and NO alike, straight away.' : 'This pays out straight away.';
+  if (posted && posted !== outcome) {
+    return { title: `Change the result from ${settlePick(posted)} to ${settlePick(outcome)}?`,
+      body: `${market.question} The posted result is ${settlePick(posted)}. ${pays} This cannot be undone.`,
+      confirm: `Change to ${settlePick(outcome)}`, danger: true };
+  }
+  return { title: posted ? `Confirm the posted result, ${settlePick(outcome)}?` : `Settle this market ${settlePick(outcome)}?`,
+    body: `${market.question} ${pays} This cannot be undone.`,
+    confirm: `${posted ? 'Confirm' : 'Settle'} ${settlePick(outcome)}`, danger: !posted };
+}
+function StaffSettle({ market, onPick }) {
+  const posted = market.proposed_outcome;
+  const rest = ['YES', 'NO', 'VOID'].filter((o) => o !== posted);
+  return html`
+    ${posted && html`<button class="btn small" onClick=${() => onPick(posted)}>Confirm ${settlePick(posted)}</button>`}
+    ${rest.map((o) => html`<button key=${o} class="btn small danger" onClick=${() => onPick(o)}>${posted ? 'Change to' : 'Settle'} ${settlePick(o)}</button>`)}
+  `;
+}
+
 function ResolutionPanel({ market, user, onChange }) {
   const [reason, setReason] = useState('');
   const [disputes, setDisputes] = useState([]);
@@ -4548,11 +4574,7 @@ function ResolutionPanel({ market, user, onChange }) {
     try { await api.finalizeResolution(market.id); onChange(); } catch (e) { toast(e.message, 'error'); }
   };
   const adminResolve = async (outcome) => {
-    const what = outcome === 'VOID' ? 'as no result' : outcome;
-    const body = outcome === 'VOID'
-      ? 'Every share pays 50\u00a2, YES and NO alike, straight away. This cannot be undone.'
-      : 'This pays out straight away and cannot be undone.';
-    if (!await ask({ title: `Settle this market ${what}?`, body, confirm: outcome === 'VOID' ? 'Settle 50/50' : `Settle ${outcome}`, danger: true })) return;
+    if (!await ask(settleQuestion(market, outcome))) return;
     try { await api.resolveMarket(market.id, outcome); onChange(); } catch (e) { toast(e.message, 'error'); }
   };
 
@@ -4588,9 +4610,7 @@ function ResolutionPanel({ market, user, onChange }) {
         ${isAdmin && html`
           <div class="btn-row">
             <span class="muted small">Staff:</span>
-            <button class="btn small danger" onClick=${() => adminResolve('YES')}>Settle YES</button>
-            <button class="btn small danger" onClick=${() => adminResolve('NO')}>Settle NO</button>
-            <button class="btn small danger" onClick=${() => adminResolve('VOID')}>Settle 50/50</button>
+            <${StaffSettle} market=${market} onPick=${adminResolve} />
           </div>
         `}
       </div>
@@ -4605,9 +4625,7 @@ function ResolutionPanel({ market, user, onChange }) {
         ${disputes.map((d) => html`<div class="comment" key=${d.id}><span class="comment-user">${d.username}</span><p>${d.reason}</p></div>`)}
         ${isAdmin && html`
           <div class="btn-row">
-            <button class="btn small danger" onClick=${() => adminResolve('YES')}>Settle YES</button>
-            <button class="btn small danger" onClick=${() => adminResolve('NO')}>Settle NO</button>
-            <button class="btn small danger" onClick=${() => adminResolve('VOID')}>Settle 50/50</button>
+            <${StaffSettle} market=${market} onPick=${adminResolve} />
           </div>`}
       </div>
     `;
@@ -7893,7 +7911,7 @@ function AdminPanel({ user }) {
     try { await api.adminGrant(u.id, cents, note || null); load(); } catch (e) { toast(e.message, 'error'); }
   };
   const resolve = async (m, outcome) => {
-    if (!await ask({ title: `Settle this market ${outcome}?`, body: `${m.question} This pays out straight away and cannot be undone.`, confirm: `Settle ${outcome}`, danger: true })) return;
+    if (!await ask(settleQuestion(m, outcome))) return;
     try { await api.resolveMarket(m.id, outcome); load(); } catch (e) { toast(e.message, 'error'); }
   };
   const restrict = async (a, hours) => {
@@ -8188,8 +8206,7 @@ function AdminPanel({ user }) {
               </div>
             </div>
             <div>
-              <button class="btn small danger" onClick=${() => resolve(m, 'YES')}>Settle YES</button>
-              <button class="btn small danger" onClick=${() => resolve(m, 'NO')}>Settle NO</button>
+              <${StaffSettle} market=${m} onPick=${(o) => resolve(m, o)} />
             </div>
           </div>
         `)}

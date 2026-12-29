@@ -12178,6 +12178,14 @@ sometimes answers with an empty page.
 
 `scripts/test-safeguards.js` pins all of it.
 
+**Settling by hand confirms the posted result.** Staff see "Confirm NO" beside a
+posted NO, and going against it is a separate "Change to YES" with its own
+question. The old pair, "Settle YES" and "Settle NO", was read as "yes, settle
+it": all 124 markets known to be settled by hand from September to November 2026 went to YES, 81 of
+them against a posted NO. Those results have not been corrected, so treat
+`winning_outcome` before 15 November with care where it differs from
+`proposed_outcome`.
+
 **A stated gap must match its own figures.** `gapMismatch()`
 (`agents/lib/stated-gap.js`) reads every sentence a model writes. "85% against
 95%, a 3-point gap" is refused although all three numbers were supplied, and so
