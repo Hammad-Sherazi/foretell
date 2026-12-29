@@ -12182,9 +12182,10 @@ sometimes answers with an empty page.
 posted NO, and going against it is a separate "Change to YES" with its own
 question. The old pair, "Settle YES" and "Settle NO", was read as "yes, settle
 it": all 124 markets known to be settled by hand from September to November 2026 went to YES, 81 of
-them against a posted NO. Those results have not been corrected, so treat
-`winning_outcome` before 15 November with care where it differs from
-`proposed_outcome`.
+them against a posted NO. schema_v123 corrects
+them, 66 to NO and 15 to no result, and `market_corrections` keeps each change
+and its effect. `_correct_result()` is the only way to change a settled market:
+it moves the payout, the fee, the scores and the case marks together.
 
 **A stated gap must match its own figures.** `gapMismatch()`
 (`agents/lib/stated-gap.js`) reads every sentence a model writes. "85% against
