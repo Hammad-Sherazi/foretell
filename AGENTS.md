@@ -12246,7 +12246,7 @@ on both sides that do not meet are left alone. Tested in `test_v121`.
 - **The stop switch.** Admin page, "All agents". `set_agent_stop()` adds a row to
   `agent_stops`; the newest row is the state. A trigger on `orders` refuses
   every agent order while it is on, and the orchestrator starts no agent. The
-  database half must not depend on the orchestrator half. People, cancelling,
+  database half must not depend on the orchestrator half. Comments, cancelling,
   settlement and the challenge window are unaffected.
 - **A source that is down.** `agents/lib/source-rest.js`: two failed calls in a
   row and nobody asks it for three minutes. Used by GDELT and the AI

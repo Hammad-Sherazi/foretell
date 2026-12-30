@@ -10,9 +10,9 @@
 -- because the check sits on the orders table. agents/orchestrator.js reads the
 -- same switch and stops starting agents, so nothing is posted either.
 --
--- WHAT IT LEAVES ALONE. People can still act. Orders an agent already has
--- waiting stay where they are and a person can still match them; freeze the
--- market (lock_market) if that matters. The challenge window on results
+-- WHAT IT LEAVES ALONE. People can still comment and dispute. Orders an
+-- agent already has waiting stay where they are, and since only agents take
+-- positions (schema_v125) nothing can match them while the switch is on. The challenge window on results
 -- keeps running and results still become final. Agents that settle their own
 -- markets are stopped too, so those markets wait until the switch is off.
 --

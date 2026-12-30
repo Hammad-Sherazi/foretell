@@ -7721,8 +7721,8 @@ function AdminPanel({ user }) {
         <h3>All agents ${agentStops && html`<span class="badge ${agentStops[0]?.stopped ? 'disputed' : 'open'}">${agentStops[0]?.stopped ? 'stopped' : 'running'}</span>`}</h3>
         <p class="muted small">
           Stopping refuses every new agent order at once, and no further agent starts. The one
-          that is running may still post. People are not affected, and results still become final.
-          Orders already waiting stay.
+          that is running may still post. People can still comment and dispute, and results still
+          become final. Orders already waiting stay.
         </p>
         ${loadFailure('agentStops')}
         ${agentStops && html`
