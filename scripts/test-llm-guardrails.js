@@ -953,6 +953,16 @@ function stubDown(status = 503) {
     assert.deepStrictEqual(bad, [], `\n        ${bad.join('\n        ')}`);
   });
 
+  await test('headlines go to the model as quoted data, never inside the instruction', () => {
+    const fs2 = require('fs');
+    for (const f of ['planner.js', 'lib/discover.js']) {
+      const src = fs2.readFileSync(`${__dirname}/../agents/${f}`, 'utf8').replace(/^\s*\/\/.*$/gm, '');
+      const prompts = [...src.matchAll(/prompt: ([\s\S]*?),\n\s*(?:source|items|untrusted|options)/g)].map((m) => m[1]);
+      assert.ok(prompts.length, `${f}: no prompt found -- the scan is reading nothing`);
+      for (const x of prompts) assert.ok(!/\$\{headline|\+ headlines/.test(x), `${f} puts a headline in the prompt body`);
+    }
+  });
+
   await test('manifold-scout hands its market title over as quoted data', () => {
     const fs2 = require('fs');
     const src = fs2.readFileSync(`${__dirname}/../agents/manifold-scout.js`, 'utf8');

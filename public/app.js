@@ -1119,6 +1119,19 @@ const api = {
     if (error) throw new Error(error.message);
     return data.filter((r) => r.market?.status === 'open');
   },
+  // schema_v124: the switch that stops every agent. The newest row is the state.
+  async agentStops() {
+    await supabaseReady;
+    const { data, error } = await supabase.from('agent_stops')
+      .select('id, stopped, reason, created_at').order('id', { ascending: false }).limit(5);
+    if (error) throw new Error(error.message);
+    return data;
+  },
+  async setAgentStop(stop, reason) {
+    await supabaseReady;
+    const { error } = await supabase.rpc('set_agent_stop', { p_stop: stop, p_reason: reason });
+    if (error) throw new Error(error.message);
+  },
   async reviewReversal(id, allow) {
     await supabaseReady;
     const { data, error } = await supabase.rpc('review_reversal', { p_id: id, p_allow: allow });
@@ -7838,6 +7851,7 @@ function AdminPanel({ user }) {
   const [abuse, setAbuse] = useState([]);
   const [recs, setRecs] = useState([]);
   const [reversals, setReversals] = useState([]);
+  const [agentStops, setAgentStops] = useState(null);
   const [pendingTheses, setPendingTheses] = useState([]);
   const [cronRuns, setCronRuns] = useState([]);
   const [fees, setFees] = useState(null);
@@ -7874,6 +7888,7 @@ function AdminPanel({ user }) {
     track('abuse', api.abuseQueue(), setAbuse);
     track('recommendations', api.recommendations(), (r) => setRecs(r.filter((x) => x.status === 'pending')));
     track('theses', api.pendingTheses(), setPendingTheses);
+    track('agentStops', api.agentStops(), setAgentStops);
     track('reversals', api.pendingReversals(), setReversals);
     track('cron', api.cronHealth(), setCronRuns);
     track('fees', api.platformFees(), setFees);
@@ -7920,6 +7935,12 @@ function AdminPanel({ user }) {
   };
   const decide = async (rec, approve) => {
     try { await api.decideRecommendation(rec.id, approve); load(); } catch (e) { toast(e.message, 'error'); }
+  };
+  const pressStop = async (stop) => {
+    const reason = await ask({ title: stop ? 'Stop every agent?' : 'Let the agents act again?', label: 'Reason (kept on record)',
+      confirm: stop ? 'Stop all agents' : 'Start agents', danger: stop });
+    if (reason === null) return;
+    try { await api.setAgentStop(stop, reason); load(); } catch (e) { toast(e.message, 'error'); }
   };
   const decideReversal = async (r, allow) => {
     try { await api.reviewReversal(r.id, allow); load(); } catch (e) { toast(e.message, 'error'); }
@@ -7980,6 +8001,22 @@ function AdminPanel({ user }) {
           </div>
         `}
         ${!fees && !loadErrors.fees && html`<div class="muted">No fees charged yet.</div>`}
+      </div>
+
+      <div class="panel">
+        <h3>All agents ${agentStops && html`<span class="badge ${agentStops[0]?.stopped ? 'disputed' : 'open'}">${agentStops[0]?.stopped ? 'stopped' : 'running'}</span>`}</h3>
+        <p class="muted small">
+          Stopping refuses every new agent order at once, and no further agent starts. The one
+          that is running may still post. People are not affected, and results still become final.
+          Orders already waiting stay.
+        </p>
+        ${loadFailure('agentStops')}
+        ${agentStops && html`
+          ${agentStops[0] && html`<p class="muted small">${agentStops[0].stopped ? 'Stopped' : 'Started'} ${new Date(agentStops[0].created_at).toLocaleString()}: ${agentStops[0].reason}</p>`}
+          ${agentStops[0]?.stopped
+            ? html`<button class="btn small" onClick=${() => pressStop(false)}>Start agents</button>`
+            : html`<button class="btn small danger" onClick=${() => pressStop(true)}>Stop all agents</button>`}
+        `}
       </div>
 
       <div class="panel">

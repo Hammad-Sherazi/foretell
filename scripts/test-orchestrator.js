@@ -168,6 +168,24 @@ const PROBE = 'schema_v999_deferred_probe.sql';
     assert.match(patches[0].body.last_result.error, /CoinGecko 503/);
   });
 
+  await test('the stop switch starts no agent, says why, and is not a failure', async () => {
+    for (const [rows, want] of [[[{ stopped: true, reason: 'bad source' }], 0], [[{ stopped: false, reason: 'fixed' }], 1], [[], 1]]) {
+      let ran = 0;
+      const patches = stub({ agents: [AGENT], handler: async () => { ran++; return {}; } });
+      const inner = global.fetch;
+      let swept = false;
+      global.fetch = async (url, o) => {
+        if (url.includes('/rest/v1/agent_stops')) return jsonRes(200, rows);
+        if (url.includes('status=eq.pending_resolution')) { swept = true; return jsonRes(200, []); }
+        return inner(url, o);
+      };
+      assert.strictEqual(await main(), 0);
+      assert.strictEqual(ran, want);
+      assert.ok(swept, 'results must still become final');
+      if (!want) assert.match(patches[0].body.last_result.skipped, /stopped by an admin: bad source/);
+    }
+  });
+
   await test('a wrong password is recorded, not just logged', async () => {
     // An operator mistyping their password is the likeliest failure of
     // the whole self-serve flow, and the one they can least diagnose.

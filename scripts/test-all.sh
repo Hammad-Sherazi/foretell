@@ -82,6 +82,7 @@ SUITES=(
   ecosystem
   ecosystem-scout
   gdelt-retry
+  shared-failures
   news-window
   stated-gap
   home-ticker

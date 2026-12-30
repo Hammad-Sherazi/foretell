@@ -76,6 +76,28 @@ async function setRaceStrategies(supabaseUrl, headers, agent) {
   return out;
 }
 
+// schema_v124: the switch an admin presses to stop every agent. The database
+// refuses agent orders by itself while it is on; this is what also stops the
+// posting and the model calls. Re-read at most every 30 seconds, so a press
+// during a run is obeyed within it. If it cannot be read the last known state
+// stands: the orders are still refused, which is the part that must not fail.
+const STOP_CHECK_MS = 30000;
+function stopSwitch(supabaseUrl, serviceHeaders) {
+  let reason = null; let readAt = -Infinity; let warned = false;
+  return async () => {
+    if (Date.now() - readAt < STOP_CHECK_MS) return reason;
+    readAt = Date.now();
+    try {
+      const [row] = await restGet(supabaseUrl, serviceHeaders, 'agent_stops?select=stopped,reason&order=id.desc&limit=1');
+      reason = row && row.stopped ? `agents are stopped by an admin: ${row.reason}` : null;
+    } catch (e) {
+      if (!warned) console.error(`  could not read the stop switch (is schema_v124 applied?): ${e.message}`);
+      warned = true;
+    }
+    return reason;
+  };
+}
+
 async function topUpAccount(supabaseUrl, headers, serviceHeaders, accountId) {
   const claimed = [];
   const errors = [];
@@ -266,6 +288,7 @@ async function main() {
     process.exit(1);
   }
 
+  const stoppedBecause = stopSwitch(SUPABASE_URL, serviceHeaders);
   await prepareModels(SUPABASE_URL, serviceHeaders);
   llm.assignModels(agents.filter((a) => !a.config?.model).map((a) => a.slug));
 
@@ -489,6 +512,14 @@ async function main() {
     const agentConfig = applyPersonality(agent.config || {}, agent.slug, agent.handler).config;
     const username = agent.users?.username;
     console.log(`--- running agent "${agent.slug}" (${agent.handler}) as ${username} ---`);
+
+    // Not a failure: the run did what it was told.
+    const stop = await stoppedBecause();
+    if (stop) {
+      console.log(`  skipped: ${stop}`);
+      await recordAgentOutcome(agent.id, { skipped: stop });
+      continue;
+    }
 
     const runElapsed = Date.now() - runStartedAt;
     if (runElapsed > RUN_DEADLINE_MS) {

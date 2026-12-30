@@ -861,7 +861,8 @@ function sanitizeUntrusted(text) {
 function quoteUntrusted(fields) {
   const parts = [];
   for (const [label, value] of Object.entries(fields || {})) {
-    const clean = sanitizeUntrusted(value);
+    // A list (headlines) keeps one line per item, each cleaned on its own.
+    const clean = (Array.isArray(value) ? value : [value]).map(sanitizeUntrusted).filter(Boolean).join('\n');
     if (clean) parts.push('[QUOTED ' + label + ']\n' + clean + '\n[/QUOTED ' + label + ']');
   }
   if (!parts.length) return '';
@@ -948,8 +949,8 @@ async function classify({ prompt, options, fallback = null, context = {} }) {
 // Read one value out of text written by someone else. Returns fallback
 // unless the value is present in the source -- a field the model produced
 // but the source does not contain is a fabrication, not an extraction.
-async function extractField({ prompt, source, field, validate, fallback = null, context = {} }) {
-  const full = `${prompt}\n\nReply with JSON only: {"${field}": <value>} — or {"${field}": null} if the text does not say.`;
+async function extractField({ prompt, source, field, validate, fallback = null, context = {}, untrusted = null }) {
+  const full = `${prompt}${quoteUntrusted(untrusted)}\n\nReply with JSON only: {"${field}": <value>} — or {"${field}": null} if the text does not say.`;
   const { text: raw, reason, ms, promptTokens, completionTokens, costUsd, model: usedModel } = await askDetailed(full, { maxTokens: TASK_TOKENS.extract_field });
 
   const log = (accepted, reject_reason) => record({
@@ -994,12 +995,16 @@ async function extractField({ prompt, source, field, validate, fallback = null, 
 // dropped rather than failing the call, because the bound still holds for
 // every index that did address something -- and half a good shortlist is
 // worth more than none.
-async function selectFrom({ prompt, items, max = 3, fallback = [], context = {} }) {
+//
+// itemsAre: name what the items are when somebody else wrote them, and they are
+// handed over as quoted data instead of as part of the instruction.
+async function selectFrom({ prompt, items, max = 3, fallback = [], context = {}, itemsAre = null }) {
   if (!Array.isArray(items) || items.length === 0) return fallback;
   if (items.length === 1) return items.slice(0, max);
 
-  const numbered = items.map((it, i) => `${i + 1}. ${it}`).join('\n');
-  const full = `${prompt}\n\n${numbered}\n\n`
+  const numbered = items.map((it, i) => `${i + 1}. ${it}`);
+  const list = itemsAre ? quoteUntrusted({ [itemsAre]: numbered }) : `\n\n${numbered.join('\n')}`;
+  const full = `${prompt}${list}\n\n`
     + `Reply with JSON only: {"picks": [<numbers>]} — at most ${max} numbers, `
     + `chosen from 1 to ${items.length}. Use {"picks": []} if none of them qualify.`;
   const { text: raw, reason, ms, promptTokens, completionTokens, costUsd, model: usedModel } = await askDetailed(

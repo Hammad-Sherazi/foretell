@@ -17,6 +17,7 @@
 const assert = require('assert');
 const handler = require('../api/home-ticker');
 const { TIMING } = require('../agents/lib/gdelt');
+const { _forget } = require('../agents/lib/source-rest');
 
 const REAL_DEADLINE = handler.CONFIG.deadlineMs;   // captured before the tests shrink it
 handler.CONFIG.deadlineMs = 50;
@@ -27,6 +28,7 @@ let passed = 0;
 const { _resetCache: resetCoinGeckoCache } = require('../agents/lib/coingecko');
 
 async function test(name, fn) {
+  _forget();   // each case starts with every source awake
   // CoinGecko's client memoises a price for 120s so that one
   // orchestrator run's burst of crypto agents costs one request per coin
   // rather than one per agent per market. That cache is per-PROCESS, and

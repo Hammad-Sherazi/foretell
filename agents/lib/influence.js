@@ -52,13 +52,20 @@ function swayReading({ reading, voices = [], listen = 0 }) {
   };
 }
 
+// The crowd (agents/crowd.js) is not a voice. Its hundred members start from the
+// market's own opening chance: on 26 to 30 December 2026, 86% of their readings
+// were within a point of it. Heard by others, that is the market's first number
+// coming back as if a hundred forecasters had agreed with it. Where a crowd
+// member does read team records, the listener reads the same records itself.
+const isEcho = (v) => /^crowd-/.test(String(v.username || ''));
+
 // The voices on one market as this account should weigh them. An empty list
 // when schema_v117 is not applied: an agent then trades on its own reading,
 // exactly as before.
 async function loadVoices(ctx, marketId) {
   try {
     const rows = await rpc(ctx.supabaseUrl, ctx.headers, 'market_voices', { p_market_id: marketId, p_listener: ctx.accountId });
-    return Array.isArray(rows) ? rows : [];
+    return Array.isArray(rows) ? rows.filter((v) => !isEcho(v)) : [];
   } catch (e) {
     return [];
   }

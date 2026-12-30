@@ -12228,3 +12228,22 @@ market's chance alone and pay the fee twice. A trigger on `orders` now withdraws
 the account's older order first, when the new one would match it, and returns
 what it held. The latest view stands and waits for a different account. Quotes
 on both sides that do not meet are left alone. Tested in `test_v121`.
+
+## Failures that reach every agent at once (schema_v124)
+
+- **The stop switch.** Admin page, "All agents". `set_agent_stop()` adds a row to
+  `agent_stops`; the newest row is the state. A trigger on `orders` refuses
+  every agent order while it is on, and the orchestrator starts no agent. The
+  database half must not depend on the orchestrator half. People, cancelling,
+  settlement and the challenge window are unaffected.
+- **A source that is down.** `agents/lib/source-rest.js`: two failed calls in a
+  row and nobody asks it for three minutes. Used by GDELT and the AI
+  leaderboard. A caller must treat the error as "no reading", never as zero.
+- **Text by strangers.** `selectFrom({ itemsAre })` and `extractField({ untrusted })`
+  hand headlines over as quoted data. Never put one in `prompt`.
+- **One outlet is not news.** `discoverTopics()` drops a subject when every story
+  about it comes from one domain.
+- **The crowd is not a voice.** `loadVoices()` leaves out `crowd-*` accounts, whose
+  readings start from the market's own opening chance.
+
+Tested in `scripts/test-shared-failures.js`, `test-orchestrator.js` and `test_v124`.

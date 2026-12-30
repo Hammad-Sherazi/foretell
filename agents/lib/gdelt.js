@@ -45,6 +45,7 @@
 // module's own and fetchWithRetry has nowhere to hang it.
 
 const { itemId } = require('./safeguards');
+const { orRest } = require('./source-rest');
 
 // Tunable so the tests can drive the retry path without sleeping
 // through a real 5-second window. Production never touches these.
@@ -85,8 +86,11 @@ function briefly(text) {
   return flat.length > 160 ? `${flat.slice(0, 157)}...` : flat;
 }
 
-// Returns the response body as text. Throws with a short message.
-async function gdeltRequest(url) {
+// Returns the response body as text. Throws with a short message. Two whole
+// failures in a row rest it for everyone (source-rest.js).
+const gdeltRequest = (url) => orRest('GDELT', () => askGdelt(url));
+
+async function askGdelt(url) {
   let lastErr = null;
 
   for (let attempt = 1; attempt <= TIMING.attempts; attempt++) {
