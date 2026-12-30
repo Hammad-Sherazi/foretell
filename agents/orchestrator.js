@@ -20,6 +20,7 @@ const { applyPersonality } = require('./lib/personality');
 const llm = require('./lib/llm');
 const { chooseStrategy } = require('./lib/racing');
 const { rpc, restGet } = require('./lib/foretell');
+const { flushForecasts } = require('./lib/forecast-log');
 const {
   compareMigrations, migrationFilesOnDisk, describe, readinessMap, LEDGER_FROM,
 } = require('../scripts/check-migrations');
@@ -702,6 +703,7 @@ async function main() {
     console.error('  could not record the model calls:', e.message);
   }
 
+  await flushForecasts();
   console.log(`--- done: ${agents.length} agent(s), ${failures} failure(s) ---`);
   return failures;
 }

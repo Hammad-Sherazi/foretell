@@ -15,15 +15,20 @@ const { rpc } = require('./foretell');
 const r2 = (n) => Math.round(n * 100) / 100;
 const isPct = (n) => typeof n === 'number' && n >= 0 && n <= 100;
 
-async function record(ctx, fn, args) {
-  try {
-    await rpc(ctx.supabaseUrl, ctx.headers, fn, args);
-    return true;
-  } catch (e) {
+const pending = new Set();
+
+function record(ctx, fn, args) {
+  const sent = rpc(ctx.supabaseUrl, ctx.headers, fn, args).then(() => true, (e) => {
     console.warn(`[forecast-log] ${String(e.message).slice(0, 200)}`);
     return false;
-  }
+  }).finally(() => pending.delete(sent));
+  pending.add(sent);
+  return sent;
 }
+
+// A caller may carry on without waiting for logForecast(), so the orchestrator
+// calls this before the process ends.
+const flushForecasts = () => Promise.all([...pending]);
 
 async function logForecast(ctx, marketId, yesPct) {
   if (!isPct(yesPct)) return false;
@@ -37,4 +42,4 @@ async function logOutsidePrice(ctx, marketId, yesPct, sources) {
   return record(ctx, 'record_outside_price', { p_market_id: marketId, p_yes_pct: r2(yesPct), p_sources: sources });
 }
 
-module.exports = { logForecast, logOutsidePrice };
+module.exports = { logForecast, logOutsidePrice, flushForecasts };
