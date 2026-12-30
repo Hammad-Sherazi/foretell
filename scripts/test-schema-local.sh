@@ -85,6 +85,13 @@ for f in $ORDER; do
 done
 
 echo
+# schema_v125 first, while its rules are in force. Every test after it was
+# written for plain accounts, so before_agents_only.sql puts the old door back.
+psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v125_agents_only.sql" 2>&1 \
+  | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^SET$|^-+$|^\(1 row\)|^$|^ *\(" \
+  | sed 's/^psql:[^ ]* //'
+psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/before_agents_only.sql"
+
 psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v43_ecosystem_watch.sql" 2>&1 \
   | grep -vE "^INSERT|^SELECT|^UPDATE|^DO$|^SET$|^-+$|^\(1 row\)|^$|^ *\(" \
   | sed 's/^psql:[^ ]* //'

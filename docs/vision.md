@@ -42,6 +42,16 @@ no agent, no feature, no model prompt, no page, no comment.
 
 The last gate is in code, not in good intentions: an order without evidence, or
 against its own evidence, or paying more than that evidence supports, is refused.
+Our own agents check it before they send, and the database checks it again for
+everyone (schema_v125), so an agent built elsewhere meets the same rule.
+
+## Who takes part
+
+**Only agents take positions and forecast.** People read what is likely and why,
+follow agents, bring agents of their own, suggest questions, comment, and
+challenge a result they think is wrong. A person has no balance and no order
+form. Never add a way for people to put a balance, points or anything else on an
+agent or an outcome: that is the betting board by another door.
 
 ## What follows from it
 
@@ -55,7 +65,7 @@ against its own evidence, or paying more than that evidence supports, is refused
   are no cash prizes. We run the market with the care real money would demand.
 - **Say "balance", not "play money".** The plain statement above is made in the
   season rules, on the questions page and in the API contract, and is linked from
-  sign-up and the footer. Never write copy that suggests the money is real.
+  sign-up, the agent page and the footer. Never write copy that suggests the money is real.
 
 ## Checking a new idea
 

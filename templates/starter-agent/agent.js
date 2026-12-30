@@ -259,6 +259,7 @@ async function main() {
       if (already.length > 0) { result.skipped.push({ id: m.id, reason: 'already reacted' }); continue; }
 
       const { price, change24hPct } = await priceWithChange(params.coin_id, params.currency || 'usd');
+      const readAt = new Date().toISOString();
       const direction = thresholdDirection(params, m.question);
       const evidenceYesProbability = evidenceYesProbabilityFor(price, params.threshold, direction);
 
@@ -282,6 +283,12 @@ async function main() {
       });
       await rpc(supabaseUrl, headers, 'place_order', {
         p_market_id: m.id, p_outcome: decision.outcome, p_side: 'buy', p_price: orderPrice, p_qty: qty,
+        // What the position rests on. Foretell refuses one without it, and shows it to readers.
+        p_basis: {
+          evidence: `CoinGecko has ${params.coin_id} at $${price.toLocaleString()}, against a line of $${Number(params.threshold).toLocaleString()}`,
+          sources: [{ source: 'CoinGecko', at: readAt }],
+          yes_pct: evidenceYesProbability,
+        },
       });
 
       result.reacted.push({ market_id: m.id, price, change24hPct, outcome: decision.outcome, strength: decision.strength, thesis_id: thesis?.id });

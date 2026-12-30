@@ -252,9 +252,25 @@ async function placeOrder(supabaseUrl, headers, { marketId, outcome, side, price
     await safeguards.logAbort({ supabaseUrl, headers }, problem.code, { marketId, detail: problem.detail });
     throw new Error(`order aborted: ${problem.detail}`);
   }
-  return rpc(supabaseUrl, headers, 'place_order', {
-    p_market_id: marketId, p_outcome: outcome, p_side: side, p_price: price, p_qty: qty,
-  });
+  const args = { p_market_id: marketId, p_outcome: outcome, p_side: side, p_price: price, p_qty: qty };
+  try {
+    return await rpc(supabaseUrl, headers, 'place_order', { ...args, p_basis: publicBasis(basis) });
+  } catch (e) {
+    // schema_v125 not applied yet: that database has no p_basis to take. It
+    // refused the call whole, so nothing was placed and asking again is safe.
+    if (!/PGRST202/.test(e.message)) throw e;
+    return rpc(supabaseUrl, headers, 'place_order', args);
+  }
+}
+
+// What the database keeps beside the order and shows everyone (schema_v125).
+function publicBasis(b) {
+  if (!b) return null;
+  if (b.role === 'liquidity') return { evidence: b.evidence, role: b.role };
+  return {
+    evidence: b.evidence, sources: b.sources,
+    ...(Number.isFinite(b.yesPct) ? { yes_pct: b.yesPct } : { favours: b.favours }),
+  };
 }
 
 // `evidence` is what the market was actually resolved against -- the spot
