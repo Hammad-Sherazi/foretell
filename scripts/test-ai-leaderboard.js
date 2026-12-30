@@ -204,7 +204,8 @@ const swapping = Array.from({ length: 73 }, (_, i) => ed((72 - i) * 5, Math.floo
       const w = world({ routes: board, review: [m()] });
       const out = await require('../agents/ai-leaderboard-signal')(ctx({ edge_cents: 0, allegiances }));
       assert.deepStrictEqual(out.errors, []);
-      return { ...out.reacted[0], order: w.of('place_order')[0], body: w.of('submit_thesis')[0].p_body };
+      const { p_basis: { yes_pct }, ...order } = w.of('place_order')[0];
+      return { ...out.reacted[0], order: { ...order, yes_pct }, body: w.of('submit_thesis')[0].p_body };
     };
     const base = await signal(undefined);
     // lean_pts is what older registry rows still carry.

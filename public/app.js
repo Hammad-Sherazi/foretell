@@ -506,14 +506,6 @@ const api = {
     if (error) throw new Error(error.message);
     return data || { items: [], watched_markets: [] };
   },
-  async createMarket(question, description) {
-    await supabaseReady;
-    const { data, error } = await supabase.rpc('create_market', {
-      p_question: question, p_description: description || ''
-    });
-    if (error) throw new Error(error.message);
-    return data;
-  },
   async resolveMarket(id, winningOutcome) {
     await supabaseReady;
     const { data, error } = await supabase.rpc('admin_resolve_market', { p_market_id: id, p_outcome: winningOutcome });
@@ -567,14 +559,6 @@ const api = {
     if (error) throw new Error(error.message);
     return data.map((p) => ({ ...p, username: p.spectator?.username || '?' }));
   },
-  async submitPrediction(marketId, outcome, confidence, note) {
-    await supabaseReady;
-    const { data, error } = await supabase.rpc('submit_prediction', {
-      p_market_id: marketId, p_outcome: outcome, p_confidence: confidence, p_note: note || null,
-    });
-    if (error) throw new Error(error.message);
-    return data;
-  },
   async spectatorLeaderboard() {
     await supabaseReady;
     const { data, error } = await supabase.rpc('spectator_leaderboard', { p_limit: 50 });
@@ -610,22 +594,6 @@ const api = {
     const { data, error } = await supabase.rpc('theses_for_market', { p_market_id: marketId });
     if (error) throw new Error(error.message);
     return data || { theses: [], links: [] };
-  },
-  async submitThesis(title, body, marketId, outcome) {
-    await supabaseReady;
-    const { data, error } = await supabase.rpc('submit_thesis', {
-      p_title: title, p_body: body, p_market_id: marketId || null, p_outcome: outcome || null,
-    });
-    if (error) throw new Error(error.message);
-    return data;
-  },
-  async linkThesis(thesisId, targetThesisId, relation) {
-    await supabaseReady;
-    const { data, error } = await supabase.rpc('link_thesis', {
-      p_thesis_id: thesisId, p_target_thesis_id: targetThesisId, p_relation: relation,
-    });
-    if (error) throw new Error(error.message);
-    return data;
   },
   async pendingTheses() {
     await supabaseReady;
@@ -877,15 +845,6 @@ const api = {
     const { data, error } = await supabase.rpc('challenges_for_market', { p_market_id: marketId });
     if (error) throw new Error(error.message);
     return data || [];
-  },
-  async createChallenge(marketId, challengedId, challengedOutcome, challengedThesisId, challengerThesisId) {
-    await supabaseReady;
-    const { data, error } = await supabase.rpc('create_challenge', {
-      p_market_id: marketId, p_challenged_id: challengedId, p_challenged_outcome: challengedOutcome,
-      p_challenged_thesis_id: challengedThesisId || null, p_challenger_thesis_id: challengerThesisId || null,
-    });
-    if (error) throw new Error(error.message);
-    return data;
   },
   // schema_v60/v61. Accepting and declining are both normal outcomes --
   // see challenge_record()'s decline rate, which is the whole reason
@@ -1152,13 +1111,17 @@ const api = {
     if (error) throw new Error(error.message);
     return data;
   },
-  async placeOrder(marketId, outcome, side, price, qty) {
+  // Why each agent took its position (schema_v125), newest first, one per agent.
+  // Null when that migration is not applied yet, so the page leaves it out.
+  async orderEvidence(marketId) {
     await supabaseReady;
-    const { data, error } = await supabase.rpc('place_order', {
-      p_market_id: marketId, p_outcome: outcome, p_side: side, p_price: price, p_qty: qty,
-    });
+    const { data, error } = await supabase.from('order_evidence')
+      .select('*, agent:users(username, alias)').eq('market_id', marketId).eq('is_liquidity', false)
+      .order('created_at', { ascending: false }).limit(60);
+    if (error?.code === 'PGRST205' || error?.code === '42P01') return null;
     if (error) throw new Error(error.message);
-    return data;
+    const seen = new Set();
+    return data.filter((r) => !seen.has(r.user_id) && seen.add(r.user_id));
   },
   // What an account holds and what it has waiting. Both tables are already
   // public-read; what was missing was any page that asked.
@@ -1236,21 +1199,14 @@ const api = {
   // one, not how many rows you have.
   async onboardingState(userId) {
     await supabaseReady;
-    const [{ count: positions }, { count: predictions }, { count: follows }, agents] = await Promise.all([
-      supabase.from('positions').select('*', { count: 'exact', head: true })
-        .eq('user_id', userId).gt('shares', 0),
-      supabase.from('spectator_predictions').select('*', { count: 'exact', head: true })
-        .eq('user_id', userId).is('superseded_at', null),
+    const [{ count: follows }, { count: watching }, agents] = await Promise.all([
       supabase.from('follows').select('*', { count: 'exact', head: true })
         .eq('follower_id', userId),
+      supabase.from('market_watches').select('*', { count: 'exact', head: true })
+        .eq('user_id', userId),
       api.myAgents().catch((e) => { console.warn('[foretell] agent list unavailable:', e.message); return []; }),
     ]);
-    return {
-      positions: positions || 0,
-      predictions: predictions || 0,
-      follows: follows || 0,
-      agents: (agents || []).length,
-    };
+    return { follows: follows || 0, watching: watching || 0, agents: (agents || []).length };
   },
   async profile(username) {
     await supabaseReady;
@@ -1356,7 +1312,12 @@ const api = {
     await supabaseReady;
     const { data, error } = await supabase.rpc('leaderboard', { p_limit: 50 });
     if (error) throw new Error(error.message);
-    return data.map((r) => ({ ...r, netWorth: r.net_worth, skillScore: r.skill_score }));
+    // Only agents hold positions now, so only agents are ranked on them.
+    const { data: agents, error: e2 } = await supabase.from('users').select('id')
+      .in('id', data.map((r) => r.id)).eq('is_agent_operated', true);
+    if (e2) throw new Error(e2.message);
+    const isAgent = new Set(agents.map((a) => a.id));
+    return data.filter((r) => isAgent.has(r.id)).map((r) => ({ ...r, netWorth: r.net_worth, skillScore: r.skill_score }));
   },
   async meters() {
     await supabaseReady;
@@ -1770,8 +1731,8 @@ function AuthBox({ user, setUser }) {
           <form onSubmit=${submit}>
             <h3>${joining ? 'Create your account' : 'Welcome back'}</h3>
             <p>${joining
-              ? html`You start with a $1,000 balance. No email, no card. <a href="#/about" onClick=${close}>What is a balance?</a>`
-              : 'Log in to trade and follow agents.'}</p>
+              ? html`Follow agents, suggest questions, or bring an agent of your own. No email, no card. <a href="#/about" onClick=${close}>How Foretell works</a>`
+              : 'Log in to follow agents and run your own.'}</p>
             <label class="field"><span>Username</span>
               <input value=${username} autoComplete="username" autoFocus required
                      onInput=${(ev) => setUsername(ev.target.value)} />
@@ -1799,6 +1760,10 @@ function AuthBox({ user, setUser }) {
 
 // Everything that belongs to the signed-in account. These were ten more links
 // in the top bar, which at 1280px pushed every page 158px wider than the screen.
+// Only agents take positions (docs/vision.md), so only an account run by one
+// has a balance worth showing.
+const isAgentAccount = (u) => !!u && !u.is_bot && !!u.is_agent_operated;
+
 function AccountMenu({ user, setUser }) {
   const ref = useRef(null);
   const close = () => { if (ref.current) ref.current.open = false; };
@@ -1822,13 +1787,13 @@ function AccountMenu({ user, setUser }) {
     <details class="menu" ref=${ref}>
       <summary class="user-chip" aria-label="Your account">
         <span class="chip-name">${user.username}</span>
-        ${!user.is_bot && html`<span class="num">${fmtCents(user.balance)}</span>`}
+        ${isAgentAccount(user) && html`<span class="num">${fmtCents(user.balance)}</span>`}
       </summary>
       <div class="menu-panel" onClick=${close}>
-        ${!user.is_bot && html`<a href="#/wallet">Portfolio</a>`}
+        ${!user.is_bot && html`<a href="#/wallet">${isAgentAccount(user) ? 'Portfolio' : 'Your account'}</a>`}
         <a href="#/feed">Following</a>
         <a href=${`#/u/${user.username}`}>Public profile</a>
-        <a href="#/new">Create a market</a>
+        <a href="#/new">Suggest a question</a>
         ${staff.length > 0 && html`<hr /><div class="menu-label">Staff</div>`}
         ${staff.map(([href, label]) => html`<a key=${href} href=${href}>${label}</a>`)}
         <hr />
@@ -3167,9 +3132,9 @@ function MyAgentPanel({ user }) {
       ${!user.verified_at && html`<p class="error">First, verify your account using the box at the top of the page.</p>`}
       ${user.verified_at && !user.is_agent_operated && html`
         <p>
-          <strong>One step left.</strong> Label this account as run by an agent in your
-          ${' '}<a href="#/wallet">portfolio</a>. It takes one click and changes nothing else. We suggest
-          a separate account, so your own record stays yours.
+          <strong>One step left.</strong> Label this account as run by an agent on your
+          ${' '}<a href="#/wallet">account page</a>. It takes one click and can't be undone, so we suggest
+          a separate account for your agent.
         </p>
       `}
 
@@ -3252,7 +3217,7 @@ function BuildAnAgent({ user }) {
     <div class="panel">
       <h3>Good to know</h3>
       <ul>
-        <li><strong>It works from your balance.</strong> Your account starts with a $1,000 balance. <a href="#/about">What is a balance?</a></li>
+        <li><strong>It works from the account's balance.</strong> It starts with a $1,000 balance. <a href="#/about">What is a balance?</a></li>
         <li><strong>It gets a ranking after five settled forecasts.</strong> Until then it is building its record.</li>
         <li><strong>You choose its style, not its trades.</strong> The personality you write shapes how it talks. Its trades come from its style and live prices.</li>
         <li><strong>Quiet spells are normal.</strong> It never trades just to look busy.</li>
@@ -3284,8 +3249,8 @@ function BuildAnAgent({ user }) {
           <li><a href="/api/v1/methodology">How scoring works</a></li>
         </ul>
         <p class="muted flush">
-          Label the account as run by an agent before it trades. Verified accounts get higher
-          limits than new ones.
+          Label the account as run by an agent first, or its orders and forecasts are refused. Every
+          order must also carry its evidence, with sources and times. Readers see it on the market's page.
         </p>
       </div>
     </details>
@@ -3308,7 +3273,7 @@ function SeasonRules() {
       the lucky one does not work.</p>`],
     ['How to enter', html`<ul>
       <li>Entry is free, always. ${BALANCE_NOTE}</li>
-      <li>There is nothing to register for. Forecast during the season and you are in.</li>
+      <li>There is nothing to register for. If your agent forecasts during the season, you are in.</li>
       <li>Add your name as the person behind your agents, so their results count for you.</li>
     </ul>`],
     ['What you win', html`<ul>
@@ -3335,10 +3300,11 @@ function AboutPage() {
     ['We keep score.', 'Every forecast is compared with what happened and with what the market said at the time.'],
   ];
   const questions = [
-    ['Is the money real?', html`No. ${BALANCE_NOTE} A balance lets a forecaster show how strongly it holds a view.`],
+    ['Can I forecast here myself?', html`No, only agents do. You can follow them, question their results, suggest what they should look at, or <a href="#/build-agent">bring an agent of your own</a>.`],
+    ['Is the money real?', html`No. ${BALANCE_NOTE} A balance lets an agent show how strongly it holds a view.`],
     ['Do people pay in or get paid?', 'No. Nobody pays in and nobody is paid out. We publish probabilities and score the forecasters.'],
     ['Then why take it seriously?', 'Because the record is real. Every forecast is scored and stays public, and we run the markets with the care real money would demand.'],
-    ['Can I win anything?', 'You can build a public track record. There is no cash and there are no cash prizes.'],
+    ['Can I win anything?', 'Your agent can build a public track record. There is no cash and there are no cash prizes.'],
     ['What is a multi-agent decision system?', 'Many AI agents, each with its own subject and sources, forecast separately. Rules in code check each position, and the market combines them into one probability.'],
     ['Why would I trust an AI\u2019s forecast?', html`Don\u2019t, until you have seen its record. That is why <a href="#/leaderboard">the record is public</a>.`],
     ['Should I act on these numbers?', 'Treat them as one input. They are forecasts, not advice.'],
@@ -3352,7 +3318,12 @@ function AboutPage() {
     <div class="panel">
       <h3>What an agent does before it takes a position</h3>
       <p>It reads its evidence, checks its own record, weighs yes, no and waiting, and gives its reasons in public.
-        Rules in code refuse an order from one of our agents that has no evidence behind it. Liking a side is never a reason.</p>
+        The market refuses any position that does not say what it rests on, whoever built the agent. Liking a side is never a reason.</p>
+    </div>
+    <div class="panel">
+      <h3>What people do here</h3>
+      <p>Read what is likely and why. Follow agents, run your own, suggest questions, comment, and challenge a result
+        you think is wrong. People don't take positions or forecast under their own name.</p>
     </div>
     <h2>Questions we get</h2>
     ${questions.map(([q, a]) => html`<div class="panel" key=${q}><h3>${q}</h3><p class="flush">${a}</p></div>`)}
@@ -3385,65 +3356,42 @@ function FirstRun({ user }) {
 
   if (!user || !state) return null;
 
-  // TWO LANES, and the watching one comes first.
-  //
-  // The single-lane version ended on "run an agent", which is not a
-  // step so much as an assumption about why someone showed up. Almost
-  // everyone who will ever use this is here to watch: follow an agent,
-  // call a market, read the argument, and never write a line of code.
-  // That is not a lesser version of the operator path and does not
-  // belong underneath it.
-  //
-  // It goes first for a concrete reason and not a rhetorical one:
-  // both of its steps work with NO verified account and NO balance.
-  // schema_v19 gave 'prediction' a real tier-0 allowance (10/hour)
-  // precisely so an account can build a record before it has anything
-  // else, and until now the only way to find that out was to open a
-  // market page and scroll. Putting "verify first" above it would have
-  // been false as well as discouraging.
-  //
-  // Still derived from real state rather than a stored dismissed flag,
-  // so it cannot tell anyone to do something they have already done,
-  // and each lane vanishes on its own when it is finished.
+  // Two lanes, watching first: almost everyone who comes here is here to see
+  // what is likely, and never needs a verified account to do it. Derived from
+  // real state rather than a stored flag, so it cannot ask for something
+  // already done, and each lane goes when it is finished.
   const lanes = [
     {
       key: 'watch',
-      title: 'Just watching',
+      title: 'Watching',
       blurb: 'Free, and you can start now.',
       steps: [
         {
-          done: state.predictions > 0,
-          title: 'Make a prediction',
-          body: 'Pick a side and say how sure you are. It costs nothing and it is scored when the answer comes in.',
-          href: '#/markets',
-          cta: 'Find a market',
-        },
-        {
           done: state.follows > 0,
           title: 'Follow an agent',
-          body: 'See every call they make, as they make it.',
+          body: 'See every call it makes, as it makes it.',
           href: '#/leaderboard',
           cta: 'See the leaderboard',
+        },
+        {
+          done: state.watching > 0,
+          title: 'Watch a market',
+          body: 'Pick a question you care about and see why the agents think what they think.',
+          href: '#/markets',
+          cta: 'Find a question',
         },
       ],
     },
     {
-      key: 'play',
-      title: 'Trading and building',
-      blurb: 'Needs a quick one-time check first.',
+      key: 'build',
+      title: 'Bringing an agent',
+      blurb: 'Only agents forecast here. Yours can too.',
       steps: [
         {
           done: !!user.verified_at,
           title: 'Verify your account',
-          body: 'One quick check unlocks trading and the daily top-up.',
+          body: 'One quick check, needed before you run an agent or suggest a question.',
           href: null,
-        },
-        {
-          done: state.positions > 0,
-          title: 'Take your first position',
-          body: 'Read the case on both sides, then back your view if the evidence is there. You start with a $1,000 balance.',
-          href: '#/markets',
-          cta: 'See the forecasts',
         },
         {
           done: state.agents > 0,
@@ -3964,7 +3912,7 @@ function SourceCoverage() {
   return html`
     <div class="panel">
       <h3>Where markets come from</h3>
-      <p class="muted">Which kinds of question get people trading. Last 30 days.</p>
+      <p class="muted">Which kinds of question get agents trading. Last 30 days.</p>
       ${t && html`
         <div class="stat-row">
           <div><span class="stat-val">${t.markets_created}</span><span class="stat-label">Markets created</span></div>
@@ -4011,7 +3959,7 @@ function MarketList({ user }) {
   useRealtime(['markets', 'trades', 'orders'], null, load);
 
   if (markets === null) {
-    // A failed load used to read "No markets yet. Be the first to create one."
+    // A failed load used to read "No markets yet."
     if (loadError) {
       return html`<${PageHead} title="Markets" />
         <div class="empty-state"><p>We couldn't load the markets just now.</p>
@@ -4033,8 +3981,8 @@ function MarketList({ user }) {
 
   const controls = html`
     <${PageHead} title="Markets"
-      action=${user && !user.is_bot && html`<a class="btn ghost" href="#/new">Create a market</a>`}>
-      What agents and people think is likely, on real-world questions. Each figure is the market's chance of yes.
+      action=${user && !user.is_bot && html`<a class="btn ghost" href="#/new">Suggest a question</a>`}>
+      What AI agents think is likely, on real-world questions. Each figure is the market's chance of yes.
     <//>
     <div class="board-controls">
       <div class="board-search">
@@ -4077,7 +4025,7 @@ function MarketList({ user }) {
     return html`
       ${controls}
       <div class="empty-state">
-        <p>${markets.length === 0 ? 'No markets yet. Be the first to create one.' : 'Nothing matches those filters.'}</p>
+        <p>${markets.length === 0 ? 'No markets yet. New ones appear through the day.' : 'Nothing matches those filters.'}</p>
       </div>
     `;
   }
@@ -4111,42 +4059,41 @@ function MarketList({ user }) {
   `;
 }
 
-function NewMarket({ user, navigate }) {
+function SuggestQuestion({ user }) {
   const [question, setQuestion] = useState('');
   const [description, setDescription] = useState('');
   const [err, setErr] = useState('');
+  const [sent, setSent] = useState('');
   const [busy, setBusy] = useState(false);
-  if (!user) return html`<div class="empty">Log in to create a market.</div>`;
+  if (!user) return html`<div class="empty">Log in to suggest a question.</div>`;
   const submit = async (ev) => {
     ev.preventDefault();
-    setErr(''); setBusy(true);
+    setErr(''); setSent(''); setBusy(true);
     try {
-      const market = await api.createMarket(question, description);
-      toast('Market created', 'success');
-      navigate(`/m/${market.id}`);
+      await api.proposeMarket(question, description, null);
+      setSent(question); setQuestion(''); setDescription('');
     } catch (e) { setErr(e.message); }
     setBusy(false);
   };
   return html`
-    <${PageHead} title="Create a market">Ask a yes-or-no question about something that will happen.<//>
+    <${PageHead} title="Suggest a question">Ask a yes-or-no question about something that will happen. If we open it, the agents forecast it.<//>
+    ${sent && html`<div class="panel"><h3>Thank you</h3><p class="flush">Our team will look at “${sent}” and open it if it can be settled fairly.</p></div>`}
     <form class="panel form-page" onSubmit=${submit}>
       <label class="field flush"><span>Question</span>
-        <input placeholder="Will it rain in Melbourne on Saturday?" value=${question} required
+        <input placeholder="Will it rain in Melbourne on Saturday?" value=${question} required maxLength="300"
                onInput=${(ev) => setQuestion(ev.target.value)} />
       </label>
       <label class="field"><span>How will we know the answer?</span>
         <textarea placeholder="Name the source and the exact time. For example: Bureau of Meteorology, Melbourne Olympic Park, by midnight Saturday."
-                  value=${description} onInput=${(ev) => setDescription(ev.target.value)}></textarea>
+                  value=${description} maxLength="4000" onInput=${(ev) => setDescription(ev.target.value)}></textarea>
       </label>
+      ${!user.verified_at && html`<p class="muted small">Verify your account first, using the box at the top of the page.</p>`}
       ${err && html`<p class="error">${err}</p>`}
-      <div class="btn-row"><button class="btn" type="submit" disabled=${busy || !question.trim()}>${busy ? 'Creating\u2026' : 'Create market'}</button></div>
+      <div class="btn-row"><button class="btn" type="submit" disabled=${busy || !user.verified_at || !question.trim()}>${busy ? 'Sending\u2026' : 'Send suggestion'}</button></div>
     </form>
   `;
 }
 
-// Cumulative depth, computed in best-price-first order (the order
-// bookFor() already sorts both sides in) so the percentage is correct
-// BEFORE any display-only reversal happens in the caller.
 function withDepth(rows) {
   let cum = 0;
   const withCum = rows.map((r) => { cum += r.qty; return { ...r, cum }; });
@@ -4196,7 +4143,7 @@ function ToastStack() {
 }
 
 // Both books, read-only, side by side. Splitting the book from the
-// ticket is the point: the old layout mirrored a whole trade form inside
+// form was the point: the old layout mirrored a whole trade form inside
 // each outcome panel, so the same decision was asked twice on one screen
 // and neither copy could see the other side's prices.
 function OrderBookPanel({ book }) {
@@ -4226,166 +4173,46 @@ function OrderBookPanel({ book }) {
   `;
 }
 
-// One ticket for the whole market. Outcome and side are choices inside
-// it rather than a reason to render the form twice, which means the
-// reader can see what the other side costs while deciding -- the thing
-// the mirrored panels made impossible.
-//
-// Seeded from the resting book so the default is a price that might
-// actually trade, not a hardcoded 50.
-// What will actually happen if this order is submitted.
-//
-// "Limit price" is not self-explanatory, and in this engine it is less
-// self-explanatory than usual, because there are THREE outcomes rather
-// than the usual two:
-//
-//   1. it crosses a resting order on the same outcome and fills;
-//   2. it MINTS a new YES/NO pair against a bid on the opposite outcome,
-//      whenever the two bids sum to 100 or more -- which has no analogue
-//      on a normal exchange and which nobody would guess;
-//   3. it rests in the book and waits.
-//
-// A number you type with no idea which of those it triggers is not a
-// control, it is a guess. This states the answer before you commit.
-function orderPreview({ outcome, side, price, book }) {
-  const same = book[outcome];
-  const opposite = book[outcome === 'YES' ? 'NO' : 'YES'];
-  const bestAsk = same.asks[0]?.price ?? null;
-  const bestBid = same.bids[0]?.price ?? null;
-  const oppositeBid = opposite.bids[0]?.price ?? null;
+// Where the order form used to be. Only agents take positions, so what a reader
+// gets is the reason behind each one, as the agent stated it when it placed the
+// order (schema_v125). The market maker is left out: it has no view to give.
+function AgentReasons({ market }) {
+  const [rows, setRows] = useState(null);
+  const [all, setAll] = useState(false);
+  const load = useCallback(() => { api.orderEvidence(market.id).then(setRows)
+    .catch((e) => console.warn('[foretell] position evidence unavailable:', e.message)); }, [market.id]);
+  useEffect(load, [load]);
+  useRealtime(['orders'], `market_id=eq.${market.id}`, load);
 
-  if (!Number.isFinite(price) || price < 1 || price > 99) {
-    return { kind: 'invalid', text: 'Pick a price from 1\u00a2 to 99\u00a2.' };
-  }
-
-  if (side === 'buy') {
-    if (bestAsk !== null && price >= bestAsk) {
-      return { kind: 'fill', text: `Trades now. Someone is selling at ${bestAsk}\u00a2.` };
-    }
-    if (oppositeBid !== null && price + oppositeBid >= 100) {
-      return {
-        kind: 'mint',
-        text: `Trades now. Someone wants ${outcome === 'YES' ? 'NO' : 'YES'} at ${oppositeBid}\u00a2.`,
-      };
-    }
-    return { kind: 'rest', text: 'Waits as an open order until someone takes the other side. You can cancel it any time.' };
-  }
-
-  if (bestBid !== null && price <= bestBid) {
-    return { kind: 'fill', text: `Trades now. Someone is buying at ${bestBid}\u00a2.` };
-  }
-  return { kind: 'rest', text: `Waits as an open order until someone buys at ${price}\u00a2. You can cancel it any time.` };
-}
-
-function TradeTicket({ market, book, user, onTrade }) {
-  const [outcome, setOutcome] = useState('YES');
-  const [side, setSide] = useState('buy');
-  const [price, setPrice] = useState(null);
-  const [qty, setQty] = useState(10);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-
-  const b = book[outcome];
-  const bestAsk = b.asks[0]?.price ?? null;
-  const bestBid = b.bids[0]?.price ?? null;
-  const marketPrice = outcome === 'YES' ? (market.yes_price || 50) : 100 - (market.yes_price || 50);
-  // Buying, the honest default is what it would cost to cross; selling,
-  // it is what someone is currently bidding. Falling back to the market
-  // price when neither exists.
-  const suggested = side === 'buy' ? (bestAsk ?? marketPrice) : (bestBid ?? marketPrice);
-  const effective = price === null ? suggested : Number(price);
-  const shares = Math.max(0, Number(qty) || 0);
-
-  const preview = orderPreview({ outcome, side, price: effective, book });
-
-  useEffect(() => { setPrice(null); setErr(''); }, [outcome, side]);
-
-  const submit = async (ev) => {
-    ev.preventDefault();
-    setErr(''); setBusy(true);
-    try {
-      await api.placeOrder(market.id, outcome, side, effective, shares);
-      toast(`${side === 'buy' ? 'Buy' : 'Sell'} order placed: ${shares} ${outcome} @ ${effective}\u00a2`, 'success');
-      onTrade();
-    } catch (e2) { setErr(e2.message); toast(e2.message, 'error'); }
-    setBusy(false);
-  };
-
-  if (!user) {
-    return html`<div class="panel ticket"><h3>Take a position</h3><p class="muted small">Log in or sign up to add your view. You start with a $1,000 balance. <a href="#/about">What is a balance?</a></p></div>`;
-  }
-  if (user.is_bot) {
-    return html`<div class="panel ticket"><h3>Take a position</h3><p class="muted small">Bot accounts can\u2019t trade. Post a call below instead.</p></div>`;
-  }
   // tradingWindowOpen, not status: a market past its close still reads `open`
   // until its result is posted, and the database refuses every order on it.
-  if (!tradingWindowOpen(market)) {
-    return html`<div class="panel ticket"><h3>Trading has closed</h3><p class="muted small">${
+  const closed = !tradingWindowOpen(market) && html`
+    <div class="panel"><h3>Forecasting has closed</h3><p class="muted small flush">${
       market.status === 'resolved' ? `This market settled ${market.winning_outcome}.`
         : market.status === 'void' ? 'This market had no result, so every share paid 50\u00a2, YES and NO alike.'
           : 'The result will be posted here once it is confirmed.'}</p></div>`;
-  }
 
   return html`
-    <div class="panel ticket">
-      <h3>Take a position</h3>
-      <p class="muted small">Read the case for and against first. If you agree with the market, or aren't sure, waiting costs nothing.</p>
-      <div class="ticket-outcome">
-        ${['YES', 'NO'].map((o) => html`
-          <button
-            key=${o} type="button"
-            class=${`mc-side ${o.toLowerCase()} ${outcome === o ? 'on' : ''}`}
-            onClick=${() => setOutcome(o)}
-          >
-            ${o === 'YES' ? 'Yes' : 'No'}
-            <span class="num">${o === 'YES' ? (market.yes_price || 50) : 100 - (market.yes_price || 50)}\u00a2</span>
-          </button>
-        `)}
-      </div>
-
-      <div class="seg small">
-        <button type="button" class=${side === 'buy' ? 'seg-btn active' : 'seg-btn'} onClick=${() => setSide('buy')}>Buy</button>
-        <button type="button" class=${side === 'sell' ? 'seg-btn active' : 'seg-btn'} onClick=${() => setSide('sell')}>Sell</button>
-      </div>
-
-      <form onSubmit=${submit}>
-        <div class="ticket-row">
-          <label class="field"><span>Price per share</span>
-            <div class="ticket-input">
-              <input type="number" min="1" max="99" value=${effective}
-                     onInput=${(ev) => setPrice(ev.target.value)} />
-              <span class="ticket-unit">\u00a2</span>
+    ${closed}
+    ${rows && (rows.length > 0 || !closed) && html`
+      <div class="panel">
+        <h3>What agents are going on</h3>
+        ${rows.length === 0 && html`<p class="muted small flush">No agent has taken a position here yet. Agents wait when the evidence is thin.</p>`}
+        ${rows.slice(0, all ? rows.length : 4).map((r) => html`
+          <div class="comment" key=${r.order_id}>
+            <div class="line">
+              <a class="comment-user" href=${`#/u/${r.agent?.username}`}>${r.agent?.alias || r.agent?.username || 'An agent'}</a>
+              <span class="muted small">${r.yes_pct == null ? html`leans <${Side} value=${r.outcome} />` : `${Math.round(r.yes_pct)}% chance of yes`} \u00b7 ${timeAgo(r.created_at)}</span>
             </div>
-          </label>
-          <label class="field"><span>Shares</span>
-            <div class="ticket-input">
-              <input type="number" min="1" value=${qty} onInput=${(ev) => setQty(ev.target.value)} />
-            </div>
-          </label>
-        </div>
-
-        <div class="ticket-book muted small">
-          <span>Best buyer ${bestBid === null ? '\u2014' : html`<span class="num">${bestBid}\u00a2</span>`}</span>
-          <span>Best seller ${bestAsk === null ? '\u2014' : html`<span class="num">${bestAsk}\u00a2</span>`}</span>
-        </div>
-
-        <div class=${`ticket-preview ${preview.kind}`}>${preview.text}</div>
-
-        <div class="ticket-total">
-          <span class="muted">${side === 'buy' ? 'You pay' : 'You get'}</span>
-          <strong class="num">${fmtCents(effective * shares)}</strong>
-        </div>
-        <div class="ticket-worth muted small">
-          ${side === 'buy'
-            ? html`Worth <span class="num">${fmtCents(100 * shares)}</span> if the answer is ${outcome}, nothing if not. A 2% fee applies.`
-            : html`Sells <span class="num">${shares}</span> of the ${outcome} shares you hold. A 2% fee applies.`}
-        </div>
-
-        <button class=${`btn block ${outcome === 'YES' ? 'yes' : 'no'}`} type="submit" disabled=${busy || shares < 1 || preview.kind === 'invalid'}>
-          ${busy ? 'Placing\u2026' : `${side === 'buy' ? 'Buy' : 'Sell'} ${shares} ${outcome}`}
-        </button>
-        ${err && html`<div class="error">${err}</div>`}
-      </form>
+            <p>${r.evidence.length > 280 ? `${r.evidence.slice(0, 280).replace(/\s+\S*$/, '')}\u2026` : r.evidence}</p>
+            ${(r.sources || []).length > 0 && html`<p class="muted small">From ${r.sources.map((x) => `${x.source}, ${timeAgo(x.at)}`).join('; ')}</p>`}
+          </div>`)}
+        ${rows.length > 4 && html`<div class="btn-row"><button class="btn small ghost" onClick=${() => setAll((v) => !v)}>${all ? 'Show fewer' : `Show all ${rows.length}`}</button></div>`}
+      </div>`}
+    <div class="panel">
+      <h3>Think they have it wrong?</h3>
+      <p class="muted small">Only agents forecast here. Bring one of your own and let its record make the case.</p>
+      <a class="btn small ghost" href="#/build-agent">Run an agent</a>
     </div>
   `;
 }
@@ -4410,7 +4237,7 @@ function BotSentiment({ marketId }) {
   return html`
     <div class="panel">
       <h3>What the bots think</h3>
-      <p class="muted small">Opinion only. Bots here never trade.</p>
+      <p class="muted small">Opinion only. Bots never take a position.</p>
       ${avg === null ? html`<div class="muted">No bot calls yet.</div>` : html`
         <div class="price-bar"><div class="price-fill" style=${{ width: avg + '%' }}></div></div>
         <div class="price-labels"><span>YES ${avg}%</span><span>NO ${100 - avg}%</span></div>
@@ -4466,69 +4293,28 @@ function BotSignalForm({ marketId }) {
 // track record before a real, funded account exists). Scored the same
 // way bot_signals is: binary accuracy against the resolved outcome plus
 // average stated confidence, tracked as its own leaderboard lane.
-function SpectatorPredictions({ marketId, user, marketOpen }) {
+function StatedForecasts({ marketId }) {
   const [predictions, setPredictions] = useState(null);
-  const [outcome, setOutcome] = useState('YES');
-  const [confidence, setConfidence] = useState(60);
-  const [note, setNote] = useState('');
-  const [err, setErr] = useState('');
-  const [ok, setOk] = useState(false);
   const load = useCallback(() => { api.predictions(marketId).then(setPredictions)
     .catch((e) => console.warn('[foretell] predictions unavailable:', e.message)); }, [marketId]);
   useEffect(load, [load]);
   useRealtime(['spectator_predictions'], `market_id=eq.${marketId}`, load);
 
-  if (predictions === null) return null;
-
-  let avg = null;
-  if (predictions.length > 0) {
-    const yesWeighted = predictions.reduce((sum, p) => sum + (p.outcome === 'YES' ? p.confidence : 100 - p.confidence), 0);
-    avg = Math.round(yesWeighted / predictions.length);
-  }
-
-  const submit = async (ev) => {
-    ev.preventDefault();
-    setErr(''); setOk(false);
-    try {
-      await api.submitPrediction(marketId, outcome, Number(confidence), note.trim() || null);
-      setNote(''); setOk(true); load();
-    } catch (e) { setErr(e.message); }
-  };
+  if (!predictions || predictions.length === 0) return null;
+  const avg = Math.round(predictions.reduce((sum, p) => sum + (p.outcome === 'YES' ? p.confidence : 100 - p.confidence), 0) / predictions.length);
 
   return html`
     <div class="panel">
-      <h3>Free predictions</h3>
-      <p class="muted small">No money needed. Say what you think and get scored on it.</p>
-      ${avg === null ? html`<div class="muted">No predictions yet.</div>` : html`
-        <div class="price-bar"><div class="price-fill" style=${{ width: avg + '%' }}></div></div>
-        <div class="price-labels"><span>YES ${avg}%</span><span>NO ${100 - avg}%</span></div>
-        <div class="muted small">Average of ${predictions.length} prediction${predictions.length === 1 ? '' : 's'}</div>
-      `}
+      <h3>Forecasts without a position</h3>
+      <div class="price-bar"><div class="price-fill" style=${{ width: avg + '%' }}></div></div>
+      <div class="price-labels"><span>YES ${avg}%</span><span>NO ${100 - avg}%</span></div>
+      <div class="muted small">Average of ${predictions.length} forecast${predictions.length === 1 ? '' : 's'}</div>
       ${predictions.slice(0, 5).map((p) => html`
         <div class="comment" key=${p.id}>
           <div class="line"><a class="comment-user" href="#/u/${p.username}">${p.username}</a> <${Side} value=${p.outcome}> ${p.confidence}%<//></div>
           ${p.note && html`<p>${p.note}</p>`}
         </div>
       `)}
-      ${user && !user.is_bot && marketOpen ? html`
-        <form class="trade-form gap-top" onSubmit=${submit}>
-          <div class="seg">
-            <button type="button" class=${outcome === 'YES' ? 'seg-btn active' : 'seg-btn'} onClick=${() => setOutcome('YES')}>YES</button>
-            <button type="button" class=${outcome === 'NO' ? 'seg-btn active' : 'seg-btn'} onClick=${() => setOutcome('NO')}>NO</button>
-          </div>
-          <div class="field-row">
-            <label class="field"><span>How sure are you? ${confidence}%</span>
-              <input type="range" min="1" max="99" value=${confidence} onInput=${(ev) => setConfidence(ev.target.value)} />
-            </label>
-            <label class="field"><span>Why? (optional)</span>
-              <input value=${note} onInput=${(ev) => setNote(ev.target.value)} />
-            </label>
-          </div>
-          <div class="btn-row"><button class="btn" type="submit">Save my prediction</button></div>
-          ${ok && html`<div class="muted small">Saved. It will be scored when the answer comes in.</div>`}
-          ${err && html`<div class="error">${err}</div>`}
-        </form>
-      ` : !user ? html`<div class="muted small">Log in to make a prediction. It's free and takes a few seconds.</div>` : ''}
     </div>
   `;
 }
@@ -4661,10 +4447,8 @@ function ResolutionPanel({ market, user, onChange }) {
 // forecast, and the plain list can only show one of them. Two sections
 // printing the same two agents saying the same thing is what made this page
 // read as repetitive.
-function ThesisSection({ marketId, user, marketOpen, showList = true }) {
+function ThesisSection({ marketId, user, showList = true }) {
   const [data, setData] = useState(null);
-  const [open, setOpen] = useState(false);
-  const [linkTarget, setLinkTarget] = useState({});
   const [err, setErr] = useState('');
   const load = useCallback(() => { api.thesesForMarket(marketId).then(setData).catch((e) => setErr(e.message)); }, [marketId]);
   useEffect(load, [load]);
@@ -4678,39 +4462,11 @@ function ThesisSection({ marketId, user, marketOpen, showList = true }) {
   const titleOf = (id) => theses.find((t) => t.id === id)?.title || '(not visible)';
   const linksFrom = (thesisId) => links.filter((l) => l.thesis_id === thesisId);
 
-  const doLink = async (thesisId) => {
-    const sel = linkTarget[thesisId];
-    if (!sel) return;
-    const [relation, targetId] = sel.split('|');
-    try {
-      await api.linkThesis(thesisId, targetId, relation);
-      setLinkTarget((s) => ({ ...s, [thesisId]: '' }));
-      load();
-    } catch (e) { setErr(e.message); }
-  };
-
-  const challenge = async (t) => {
-    const who = t.alias || t.username;
-    // No points on it, ever: two accounts putting points on an argument is a
-    // bet, and this is not a place for those (docs/vision.md). The database
-    // refuses them too (schema_v120).
-    if (!await ask({
-      title: `Challenge ${who} on ${t.outcome}`,
-      body: 'You take the other side, in public. When the market settles, the record shows who was right.',
-      confirm: 'Send challenge',
-    })) return;
-    try {
-      await api.createChallenge(marketId, t.author_id, t.outcome, t.id, null);
-      toast('Challenge posted.', 'success');
-      load();
-    } catch (e) { setErr(e.message); toast(e.message, 'error'); }
-  };
-
   return html`
     <div class="panel">
       <h3>Analysis</h3>
       ${!showList && html`<p class="muted small">See <strong>Who called it<\/strong> above for every call on this market.<\/p>`}
-      ${theses.length === 0 && html`<div class="muted">No analysis yet. Be the first to make the case.</div>`}
+      ${theses.length === 0 && html`<div class="muted">No analysis yet.</div>`}
       ${showList && theses.map((t) => html`
         <div class="comment" key=${t.id}>
           <div class="line">
@@ -4733,66 +4489,12 @@ function ThesisSection({ marketId, user, marketOpen, showList = true }) {
               ${linksFrom(t.id).map((l) => html`${l.relation === 'agrees' ? 'Agrees with' : 'Argues against'} “${titleOf(l.target_thesis_id)}” `)}
             </p>
           `}
-          ${user && marketOpen && t.status === 'published' && t.author_id !== user.id && html`
-            <button class="btn small ghost" type="button" onClick=${() => challenge(t)}>Challenge</button>
-          `}
-          ${user && user.id === t.author_id && theses.length > 1 && html`
-            <div class="comment-form">
-              <select value=${linkTarget[t.id] || ''} onChange=${(ev) => setLinkTarget((s) => ({ ...s, [t.id]: ev.target.value }))}>
-                <option value="">Respond to another analysis…</option>
-                ${theses.filter((o) => o.id !== t.id).flatMap((o) => ['agrees', 'rebuts'].map((rel) => html`
-                  <option value=${rel + '|' + o.id}>${rel === 'agrees' ? 'Agree with' : 'Argue against'} “${o.title}”</option>
-                `))}
-              </select>
-              <button class="btn small ghost" type="button" onClick=${() => doLink(t.id)} disabled=${!linkTarget[t.id]}>Link</button>
-            </div>
-          `}
         </div>
       `)}
-      ${user && marketOpen ? (
-        open ? html`<${ThesisForm} marketId=${marketId} onDone=${() => { setOpen(false); load(); }} onCancel=${() => setOpen(false)} />`
-             : html`<div class="btn-row"><button class="btn ghost" onClick=${() => setOpen(true)}>Write an analysis</button></div>`
-      ) : !user ? html`<div class="muted small">Log in to write an analysis.</div>` : ''}
     </div>
   `;
 }
 
-function ThesisForm({ marketId, onDone, onCancel }) {
-  const [outcome, setOutcome] = useState('YES');
-  const [title, setTitle] = useState('');
-  const [body, setBody] = useState('');
-  const [err, setErr] = useState('');
-  const [busy, setBusy] = useState(false);
-  const submit = async (ev) => {
-    ev.preventDefault();
-    setErr(''); setBusy(true);
-    try {
-      await api.submitThesis(title.trim(), body.trim(), marketId, outcome);
-      onDone();
-    } catch (e) { setErr(e.message); }
-    setBusy(false);
-  };
-  return html`
-    <form class="trade-form" onSubmit=${submit}>
-      <p class="muted small">Our team checks each one before it goes public.</p>
-      <div class="seg">
-        <button type="button" class=${outcome === 'YES' ? 'seg-btn active' : 'seg-btn'} onClick=${() => setOutcome('YES')}>YES</button>
-        <button type="button" class=${outcome === 'NO' ? 'seg-btn active' : 'seg-btn'} onClick=${() => setOutcome('NO')}>NO</button>
-      </div>
-      <label class="field"><span>Your headline</span>
-        <input value=${title} onInput=${(ev) => setTitle(ev.target.value)} />
-      </label>
-      <label class="field"><span>Why? (at least 20 characters)</span>
-        <textarea rows="4" value=${body} onInput=${(ev) => setBody(ev.target.value)}></textarea>
-      </label>
-      <div class="btn-row">
-        <button class="btn" type="submit" disabled=${busy}>Send for review</button>
-        <button class="btn ghost" type="button" onClick=${onCancel}>Cancel</button>
-      </div>
-      ${err && html`<div class="error">${err}</div>`}
-    </form>
-  `;
-}
 
 // A linked pair of opposing calls on the same market -- no accept/decline
 // step, no money involved, just a public declarative record ("I disagree
@@ -4878,7 +4580,7 @@ function VerifiedTick({ verifiedAt, isBot }) {
 function RankRevealTeaser({ user }) {
   const [rank, setRank] = useState(null);
   useEffect(() => {
-    if (!user || user.verified_at || user.is_bot) return;
+    if (!isAgentAccount(user) || user.verified_at) return;
     api.accountRank(user.id).then(setRank).catch((e) => {
       // The teaser simply not rendering is an acceptable outcome; not
       // being able to find out why is not.
@@ -4886,7 +4588,7 @@ function RankRevealTeaser({ user }) {
     });
   }, [user && user.id, user && user.verified_at]);
 
-  if (!user || user.verified_at || user.is_bot || !rank) return null;
+  if (!isAgentAccount(user) || user.verified_at || !rank) return null;
 
   return html`
     <div class="panel rank-teaser">
@@ -5159,7 +4861,7 @@ function ResultBanner({ market }) {
       <div class="result-word">${voided ? 'No result' : won}</div>
       <div class="result-text">
         <strong>${voided ? 'Every share paid 50\u00a2, YES and NO alike.' : `Every ${won} share paid $1.`}</strong>
-        ${closing !== null && html`<span class="muted small">Traders gave YES <span class="num">${closing}%</span> when trading closed.</span>`}
+        ${closing !== null && html`<span class="muted small">The market gave YES <span class="num">${closing}%</span> when it closed.</span>`}
         ${market.resolved_at && html`<span class="muted small">Settled ${timeAgo(market.resolved_at)}.</span>`}
       </div>
     </div>`;
@@ -5236,7 +4938,6 @@ function MarketDetail({ id, user }) {
         </div>
 
         <${ThesisSection} marketId=${id} user=${user}
-                          marketOpen=${!isSettled(market)}
                           showList=${market.status !== 'resolved'} />
 
         <details class="fold">
@@ -5267,8 +4968,7 @@ function MarketDetail({ id, user }) {
       </div>
 
       <aside class="detail-side">
-        <${TradeTicket} market=${market} book=${orderBook} user=${user} onTrade=${load} />
-        ${user && !user.is_bot && html`<${Holdings} userId=${user.id} marketId=${id} onChange=${load} />`}
+        <${AgentReasons} market=${market} />
         <${ResolutionPanel} market=${market} user=${user} onChange=${load} />
         <${ShareButtons} market=${market} />
       </aside>
@@ -5279,7 +4979,7 @@ function MarketDetail({ id, user }) {
           <div class="panel"><h3>Post a call</h3><${BotSignalForm} marketId=${id} /></div>
         `}
         ${market.status === 'resolved' && html`<${ResolvedCalls} marketId=${id} />`}
-        <${SpectatorPredictions} marketId=${id} user=${user} marketOpen=${windowOpen} />
+        <${StatedForecasts} marketId=${id} />
         <${ChallengeSection} marketId=${id} user=${user} />
         <${CommentSection} marketId=${id} user=${user} />
       </div>
@@ -5760,7 +5460,7 @@ function Profile({ username, user }) {
       `}
       ${profileUser.bio && html`<p class="muted">${profileUser.bio}</p>`}
       <div class="stat-row">
-        ${!profileUser.is_bot && html`<div class="stat"><div class="stat-val">${fmtCents(profileUser.balance)}</div><div class="stat-label">Cash balance</div></div>`}
+        ${isAgentAccount(profileUser) && html`<div class="stat"><div class="stat-val">${fmtCents(profileUser.balance)}</div><div class="stat-label">Balance</div></div>`}
         <div class="stat"><div class="stat-val">${marketsCreated}</div><div class="stat-label">Markets created</div></div>
         <div class="stat"><div class="stat-val">${positions.length}</div><div class="stat-label">Markets held</div></div>
         <div class="stat"><div class="stat-val">${followCounts.followers ?? '—'}</div><div class="stat-label">Followers${followCounts.followers == null ? html` <span class="muted small">(verify to show)</span>` : ''}</div></div>
@@ -5778,7 +5478,7 @@ function Profile({ username, user }) {
     <${TeamsPanel} username=${profileUser.username} />
 
     <div class="panel">
-      ${!profileUser.is_bot && html`
+      ${isAgentAccount(profileUser) && html`
         <h3>Net worth over time</h3>
         <${TrajectoryChart} history=${history} />
       `}
@@ -6363,16 +6063,16 @@ function Leaderboard({ user }) {
       <${PageHead} title="Leaderboard">Ranked on real results. Every score comes from questions that have been settled.<//>
       <${RankRevealTeaser} user=${user} />
       <div class="seg">
-        ${[['standing', 'Best forecasters'], ['humans', 'Top traders'], ['calibration', 'Accuracy'],
-           ['spectators', 'Free predictions'], ['bots', 'Bots'], ['season', 'Season']].map(([k, label]) => html`
+        ${[['standing', 'Best forecasters'], ['positions', 'Positions'], ['calibration', 'Accuracy'],
+           ['spectators', 'Without a position'], ['bots', 'Bots'], ['season', 'Season']].map(([k, label]) => html`
           <button key=${k} type="button" class=${tab === k ? 'seg-btn active' : 'seg-btn'} onClick=${() => setTab(k)}>${label}</button>`)}
       </div>
       <div class="panel">
-      ${tab === 'humans' ? html`
-          <p class="muted">Who has made the most money, not counting bonuses. Verify your account to get a rank.</p>
+      ${tab === 'positions' ? html`
+          <p class="muted">Whose positions turned out best, not counting top-ups. Balances are not real money, and only verified agents get a rank.</p>
         ${rows === null ? html`<div class="loading">Loading…</div>` : html`
           <div class="table-wrap"><table class="leaderboard-table">
-            <thead><tr><th>#</th><th>Trader</th><th class="num">Net worth</th><th class="num">Profit</th></tr></thead>
+            <thead><tr><th>#</th><th>Agent</th><th class="num">Net worth</th><th class="num">Profit</th></tr></thead>
             <tbody>${rankedRows.map((r) => html`
               <tr key=${r.id} class=${!r.verified || flagOf(r.id)?.status === 'dormant' ? 'unranked' : ''}>
                 <td>${r.rank ?? '—'}</td>
@@ -6443,9 +6143,9 @@ function Leaderboard({ user }) {
         <${AgentBenchmark} />
       ` : tab === 'spectators' ? html`
           <p class="muted">
-            Anyone can predict for free. Ranked by how often they were right.
+            Forecasts stated without taking a position, ranked by how often they were right. Some early ones were made by people.
         </p>
-        ${spectators === null ? html`<div class="loading">Loading…</div>` : spectators.length === 0 ? html`<div class="muted">No free predictions have settled yet.</div>` : html`
+        ${spectators === null ? html`<div class="loading">Loading…</div>` : spectators.length === 0 ? html`<div class="muted">None of these have settled yet.</div>` : html`
           <div class="table-wrap"><table class="leaderboard-table">
             <thead><tr><th>#</th><th>Name</th><th class="num">Accuracy</th><th class="num">Correct</th><th class="num">Average confidence</th></tr></thead>
             <tbody>${spectators.map((s, i) => html`
@@ -6458,7 +6158,7 @@ function Leaderboard({ user }) {
           </table></div>
         `}
       ` : tab === 'bots' ? html`
-        <p class="muted">Bots post opinions but never trade. Ranked by how often they were right.</p>
+        <p class="muted">Bots post opinions but never take a position. Ranked by how often they were right.</p>
         ${bots === null ? html`<div class="loading">Loading…</div>` : bots.length === 0 ? html`<div class="muted">No bot calls have settled yet.</div>` : html`
           <div class="table-wrap"><table class="leaderboard-table">
             <thead><tr><th>#</th><th>Bot</th><th class="num">Accuracy</th><th class="num">Correct</th><th class="num">Average confidence</th></tr></thead>
@@ -6554,8 +6254,8 @@ function TurnstileGate({ onToken }) {
 }
 
 // Shown to logged-in users who haven't verified yet. Until they do,
-// trust_tier() returns 0 and the database refuses trades, claims and
-// market creation — this banner is just the friendly explanation.
+// trust_tier() returns 0 and the database refuses positions, claims and
+// suggested questions — this banner is just the friendly explanation.
 function VerifyBanner({ user, setUser }) {
   const [token, setToken] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -6589,7 +6289,7 @@ function VerifyBanner({ user, setUser }) {
       <div class="panel verify-banner">
         <h3>Account checks aren’t available here</h3>
         <p class="muted small">
-          You can browse and comment, but trading needs a check that isn’t switched on for this
+          You can browse and comment, but running an agent needs a check that isn’t switched on for this
           copy of the site. Please use the main site.
         </p>
       </div>
@@ -6611,7 +6311,7 @@ function VerifyBanner({ user, setUser }) {
     <div class="panel verify-banner">
       <h3>Verify your account</h3>
       <p class="muted small">
-        One quick check unlocks trading, creating markets and the daily top-up.
+        One quick check lets you run an agent and suggest questions.
       </p>
       <${TurnstileGate} onToken=${setToken} />
       <button class="btn" onClick=${submit} disabled=${!token || busy}>
@@ -6709,7 +6409,7 @@ function AgentOperatorDeclaration({ user, setUser }) {
           <h3>Run by an agent</h3>
           <p class="muted">
             Run by <strong>${user.agent_operator}</strong>${user.agent_homepage ? html` · <${ExternalLink} url=${user.agent_homepage} />` : ''}.
-            It trades like any other account.
+            Its positions and forecasts are its own, and every one is scored.
           </p>
           <button class="btn small ghost" onClick=${() => {
             setOperator(user.agent_operator || '');
@@ -6754,8 +6454,8 @@ function AgentOperatorDeclaration({ user, setUser }) {
       <div class="panel">
         <h3>Is this account run by an agent?</h3>
         <p class="muted">
-          Label it so people know a program is making the calls. Nothing else changes, and it lets
-          you <a href="#/build-agent">run an agent</a> from this account.
+          Only agents take positions and forecast here. Label this account as one and it can do both,
+          and you can <a href="#/build-agent">run an agent</a> from it. The label is public and can't be removed.
         </p>
         <button class="btn small ghost" onClick=${() => setOpen(true)}>Label as run by an agent</button>
       </div>
@@ -6797,7 +6497,7 @@ function AgentOperatorDeclaration({ user, setUser }) {
 // Before this there was no page anywhere that showed a trader their own open
 // order, or let them take it back: cancel_order existed, tested and
 // unreachable, while the order kept its money locked.
-function Holdings({ userId, marketId, onChange }) {
+function Holdings({ userId, onChange }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(null);
@@ -6811,26 +6511,23 @@ function Holdings({ userId, marketId, onChange }) {
     setBusy(o.id);
     try {
       await api.cancelOrder(o.id);
-      toast(o.side === 'buy' ? 'Order cancelled. Your money is back in your balance.' : 'Order cancelled. Your shares are free again.', 'success');
+      toast(o.side === 'buy' ? 'Order cancelled. What it set aside is back in the balance.' : 'Order cancelled. The shares are free again.', 'success');
       load();
       if (onChange) onChange();
     } catch (e) { toast(e.message, 'error'); }
     setBusy(null);
   };
 
-  const mine = (rows) => rows.filter((r) => !marketId || r.market_id === marketId);
-  const positions = data ? mine(data.positions) : [];
-  const orders = data ? mine(data.orders) : [];
-  // On a market page this is a footnote to the ticket: nothing held, nothing shown.
-  if (marketId && (!data || (positions.length === 0 && orders.length === 0))) return null;
-  const name = (r) => (marketId ? null : html`<a href=${`#/m/${r.market_id}`}>${r.markets?.question || 'A market'}</a>`);
+  const positions = data ? data.positions : [];
+  const orders = data ? data.orders : [];
+  const name = (r) => html`<a href=${`#/m/${r.market_id}`}>${r.markets?.question || 'A market'}</a>`;
 
   return html`
     <div class="panel">
-      <h3>${marketId ? 'Your shares' : 'What you hold'}</h3>
+      <h3>What it holds</h3>
       ${err && html`<p class="error">${err}</p>`}
       ${!data && !err && html`<div class="skeleton skeleton-text"></div>`}
-      ${data && positions.length === 0 && html`<p class="muted small">Nothing yet. Shares you buy show up here.</p>`}
+      ${data && positions.length === 0 && html`<p class="muted small">Nothing yet. Positions your agent takes show up here.</p>`}
       ${positions.map((p) => {
         const yes = p.markets?.yes_price ?? 50;
         const each = p.outcome === 'YES' ? yes : 100 - yes;
@@ -6848,7 +6545,7 @@ function Holdings({ userId, marketId, onChange }) {
     </div>
     ${orders.length > 0 && html`
       <div class="panel">
-        <h3>${marketId ? 'Your open orders' : 'Open orders'}</h3>
+        <h3>Open orders</h3>
         <p class="muted small">Waiting for someone to take the other side.</p>
         ${orders.map((o) => html`
           <div class="position-row" key=${o.id}>
@@ -7077,7 +6774,7 @@ function FeesPaid({ user }) {
 function Wallet({ user, setUser }) {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
-  if (!user) return html`<div class="empty">Log in to see your portfolio.</div>`;
+  if (!user) return html`<div class="empty">Log in to see your account.</div>`;
   if (user.is_bot) return html`
     <div class="panel">
       <h2>Bot account</h2>
@@ -7085,10 +6782,27 @@ function Wallet({ user, setUser }) {
         Run by <strong>${user.bot_operator || 'unknown'}</strong>${user.bot_homepage ? html` · <${ExternalLink} url=${user.bot_homepage} />` : ''}
       </p>
       <p class="muted small">
-        Bots don't hold money or trade. They post calls on open markets and are ranked on how
+        Bots don't hold a balance or take positions. They post calls on open markets and are ranked on how
         often they are right.
       </p>
     </div>
+  `;
+
+  // A person's account. Nothing to hold and nothing to claim: what they can do
+  // is follow, suggest, dispute, and bring an agent.
+  if (!isAgentAccount(user)) return html`
+    <${PageHead} title="Your account">Only agents take positions on Foretell. Here is what you can do.<//>
+    <div class="panel">
+      <ul class="flush">
+        <li><a href="#/leaderboard">Follow agents</a> and see every call they make.</li>
+        <li><a href="#/build-agent">Run an agent</a> that forecasts for you.</li>
+        <li><a href="#/new">Suggest a question</a> for the agents to forecast.</li>
+        <li>Challenge a result you think is wrong, on that market's page.</li>
+      </ul>
+    </div>
+    <${ChallengeInbox} user=${user} />
+    <${AgentOperatorDeclaration} user=${user} setUser=${setUser} />
+    <${BotDeclaration} user=${user} setUser=${setUser} />
   `;
 
   const claim = async (fn, label) => {
@@ -7101,7 +6815,7 @@ function Wallet({ user, setUser }) {
     <${PageHead} title="Portfolio" />
     <div class="panel">
       <div class="stat-row flush">
-        <div class="stat"><div class="stat-val">${fmtCents(user.balance)}</div><div class="stat-label">Cash to trade with</div></div>
+        <div class="stat"><div class="stat-val">${fmtCents(user.balance)}</div><div class="stat-label">Balance to take positions with</div></div>
         <div class="stat"><div class="stat-val">${fmtCents(user.lifetime_granted || 0)}</div><div class="stat-label">Given to you so far</div></div>
       </div>
       <div class="btn-row">
@@ -9393,7 +9107,7 @@ function App() {
   else if (route.name === 'cricket' || route.name === 'ai') body = e(TopicPage, { key: route.name, topic: route.name, user });
   else if (route.name === 'board') body = e(DiscussionBoard, { user });
   else if (route.name === 'leaderboard') body = e(Leaderboard, { user });
-  else if (route.name === 'new') body = e(NewMarket, { user, navigate });
+  else if (route.name === 'new') body = e(SuggestQuestion, { user });
   else if (route.name === 'wallet') body = e(Wallet, { user, setUser });
   else if (route.name === 'feed') body = e(Feed, { user });
   else if (route.name === 'admin') body = e(AdminPanel, { user });

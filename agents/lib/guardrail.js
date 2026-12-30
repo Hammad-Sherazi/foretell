@@ -62,6 +62,7 @@ function assertWithinGuardrail(where, ...texts) {
 // Which arguments of which database calls the public ends up reading.
 const PUBLIC_TEXT = {
   submit_thesis: ['p_title', 'p_body'],
+  place_order: ['p_basis'],   // its evidence, shown on the market page
   post_to_board: ['p_body'],
   propose_market: ['p_question', 'p_description', 'p_research_note'],
   create_market: ['p_question', 'p_description'],
@@ -81,7 +82,7 @@ const PUBLIC_TEXT = {
 function checkRpc(fn, args = {}) {
   if (!(fn in PUBLIC_TEXT)) return;
   const keys = PUBLIC_TEXT[fn] || Object.keys(args);
-  assertWithinGuardrail(fn, ...keys.map((k) => args[k]).filter((v) => typeof v === 'string'));
+  assertWithinGuardrail(fn, ...keys.map((k) => (k === 'p_basis' ? args[k]?.evidence : args[k])).filter((v) => typeof v === 'string'));
 }
 
 module.exports = { RULE, PATTERNS, PUBLIC_TEXT, bettingLanguage, assertWithinGuardrail, checkRpc };
