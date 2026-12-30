@@ -254,6 +254,18 @@ function stubFetch(impl) {
 (async () => {
 console.log('\na transient connection failure must not cost a whole run');
 
+await atest('the observed reading reaches back to a day older than a week', async () => {
+  const day = new Date(Date.now() - 15 * 864e5).toISOString().slice(0, 10);
+  let url = '';
+  const original = global.fetch;
+  global.fetch = async (u) => { url = String(u); return { ok: true, status: 200, text: async () => JSON.stringify({ daily: { time: [day], temperature_2m_max: [9.4] } }) }; };
+  try {
+    assert.strictEqual(await openmeteo.observedMaxTemp(51.51, -0.13, day), 9.4);
+    const back = Number(url.match(/past_days=(\d+)/)[1]);
+    assert.ok(back >= 15 && back <= 92, `asked for ${back} days back, too few to include ${day}`);
+  } finally { global.fetch = original; }
+});
+
 await atest('a reset on the first attempt is retried, not surfaced', async () => {
   const stub = stubFetch(async (n) => {
     if (n === 1) throw fetchFailed('ECONNRESET');
