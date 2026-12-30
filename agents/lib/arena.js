@@ -13,13 +13,15 @@
 // rating_lower against score / score_ci_lower), so both spellings are read and
 // a row with neither is an error, not a zero.
 
-const { fetchWithRetry, jsonOrThrow } = require('./http');
+const { fetchWithRetry, jsonOrThrow, RETRYABLE_STATUS } = require('./http');
+const { orRest } = require('./source-rest');
 
 const BASE = 'https://datasets-server.huggingface.co/filter';
 const DATASET = 'lmarena-ai/leaderboard-dataset';
 const SITE = 'https://arena.ai/leaderboard';
 const PAGE = 100;          // the most rows one request returns
 const MIN_GAP_MS = 1200;
+const CACHE_MS = 15 * 60e3; // the boards change daily at most; this covers one run
 
 const BOARDS = {
   text: 'text',
@@ -40,6 +42,28 @@ function queued(fn) {
   });
   chain = run.catch(() => {});
   return run;
+}
+
+// The factory and the forecaster read the same boards minutes apart. The
+// promise is kept, so two agents asking at once share one request; a failed
+// read is dropped, so the next agent may try again.
+const cache = new Map();
+function read(url, name) {
+  const hit = cache.get(url);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.body;
+  // The queue is inside: a resting source should not make anyone wait a turn.
+  const body = orRest('the AI leaderboard', () => queued(async () => {
+    const res = await fetchWithRetry(url, { headers: { Accept: 'application/json' } }, { label: 'leaderboard', attempts: 2 });
+    try {
+      return await jsonOrThrow(res, name);
+    } catch (e) {
+      e.fatal = !res.ok && !RETRYABLE_STATUS.has(res.status);
+      throw e;
+    }
+  }));
+  cache.set(url, { at: Date.now(), body });
+  body.catch(() => cache.delete(url));
+  return body;
 }
 
 const first = (o, names) => {
@@ -65,9 +89,7 @@ async function query({ board, split, where, orderby, offset = 0 }) {
   if (!BOARDS[board]) throw new Error(`unknown leaderboard "${board}"`);
   const url = `${BASE}?dataset=${encodeURIComponent(DATASET)}&config=${board}&split=${split}`
     + `&where=${encodeURIComponent(where)}&orderby=${encodeURIComponent(orderby)}&offset=${offset}&length=${PAGE}`;
-  const body = await queued(async () => jsonOrThrow(
-    await fetchWithRetry(url, { headers: { Accept: 'application/json' } }, { label: 'leaderboard' }),
-    `leaderboard ${board}/${split}`));
+  const body = await read(url, `leaderboard ${board}/${split}`);
   if (!Array.isArray(body?.rows)) {
     throw new Error(`leaderboard ${board}: no rows key (keys: ${Object.keys(body || {}).join(', ')})`);
   }
@@ -145,4 +167,4 @@ function displayName(org) {
   return /[A-Z]/.test(s) ? s : s.replace(/(^|[\s-])([a-z])/g, (m, a, b) => a + b.toUpperCase());
 }
 
-module.exports = { displayName, latestBoard, leaders, editions, editionOn, pairs, addDays, readRow, BOARDS, SITE, DATASET };
+module.exports = { displayName, latestBoard, leaders, editions, editionOn, pairs, addDays, readRow, BOARDS, SITE, DATASET, _resetCache: () => cache.clear() };

@@ -109,6 +109,8 @@ function chunk(items, parts) {
   return out.slice(0, parts);
 }
 
+const MIN_OUTLETS = 2;
+
 // Reads the news, proposes subjects, and returns only the ones a real
 // article count stands behind. Records nothing and creates nothing -- the
 // caller decides what to do with them, which keeps this testable without a
@@ -150,7 +152,8 @@ async function discoverTopics({ windowHours = 12, seeds = DEFAULT_SEEDS, maxCand
     const phrase = await llm.extractField({
       prompt: 'These are real news headlines. Name the single specific subject that appears '
         + 'most often across them -- an organisation, event, place or person, as it is written '
-        + 'in the headlines. Two to five words. Not a summary, not a sentence.\n\n' + headlines,
+        + 'in the headlines. Two to five words. Not a summary, not a sentence.',
+      untrusted: { headlines: group.map((a) => a.title) },
       source: headlines,
       field: 'subject',
       // The grounding check runs here, inside the validator, so a phrase the
@@ -176,12 +179,22 @@ async function discoverTopics({ windowHours = 12, seeds = DEFAULT_SEEDS, maxCand
     // word for it; this is the first thing that is true independently.
     let count = 0;
     let sample = group[0] || null;
+    let outlets = null;
     try {
       count = await articleCount(topic, windowHours);
-      const own = await articleList(topic, windowHours, 3);
+      const own = await articleList(topic, windowHours, 25);
       if (own.length && own[0].title) sample = own[0];
+      const domains = own.map((a) => a.domain).filter(Boolean);
+      if (domains.length) outlets = new Set(domains.map((d) => d.toLowerCase())).size;
     } catch (e) {
       result.errors.push(`verify "${topic}": ${e.message}`);
+      continue;
+    }
+
+    // One outlet can publish as many stories as it likes. A subject nobody else
+    // is writing about is not yet news, and might have been planted.
+    if (outlets !== null && outlets < MIN_OUTLETS) {
+      result.rejected.push({ topic, reason: 'only one outlet is writing about it' });
       continue;
     }
 

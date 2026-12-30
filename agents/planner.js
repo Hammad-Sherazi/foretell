@@ -263,6 +263,7 @@ async function newsCandidates({ supabaseUrl, headers, windowHours, maxCandidates
       + 'a named summit, a named company, a named election, a named conflict. '
       + 'Skip opinion pieces, listicles, and anything vague.',
     items: headlines.slice(0, offered),
+    itemsAre: 'headlines',
     max: maxCandidates,
     fallback: [],
     context: { agent_slug: 'planner' },
@@ -293,7 +294,8 @@ async function newsCandidates({ supabaseUrl, headers, windowHours, maxCandidates
 
     const subject = await llm.extractField({
       prompt: `What specific subject is this headline about? Answer with 2 to 5 words `
-        + `taken from the headline itself, naming the thing — not a sentence.\n\n${headline}`,
+        + `taken from the headline itself, naming the thing — not a sentence.`,
+      untrusted: { headline },
       source: null,   // grounded against the headline below instead
       field: 'subject',
       validate: (v) => typeof v === 'string'
