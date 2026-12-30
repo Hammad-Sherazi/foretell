@@ -171,28 +171,33 @@ test('every var() the stylesheet uses is a property it defines', () => {
 console.log('\nthe spectator has a path of their own');
 
 test('getting started offers something that needs no verified account', () => {
-  // FirstRun's three steps used to end on "run an agent", which is less
-  // a step than an assumption about why someone showed up. Almost
-  // everyone who will ever use this is here to watch.
-  //
-  // The watching lane is not decoration: schema_v19 gave 'prediction' a
-  // real tier-0 allowance so an unverified account with no balance can
-  // build a record, and nothing on the site said so. A tidy-up back to
-  // one lane would silently remove the only path most visitors can
-  // actually take, and would look like a formatting change in review.
+  // Almost everyone who comes here is here to watch, so that lane leads and
+  // neither of its steps may need a verified account.
   const block = APP.slice(APP.indexOf('function FirstRun('), APP.indexOf('function Home('));
   assert.ok(/key: 'watch'/.test(block), 'FirstRun has no watching lane');
-  assert.ok(/key: 'play'/.test(block), 'FirstRun has no trading/building lane');
-  assert.ok(block.indexOf("key: 'watch'") < block.indexOf("key: 'play'"),
+  assert.ok(/key: 'build'/.test(block), 'FirstRun has no lane for bringing an agent');
+  assert.ok(block.indexOf("key: 'watch'") < block.indexOf("key: 'build'"),
     'the operator lane comes first, so watching reads as a preliminary stage of building an agent');
 
   // Both of its steps have to be answerable from real state, or the
   // panel starts telling people to do things they have already done.
-  assert.ok(/state\.predictions/.test(block) && /state\.follows/.test(block),
+  assert.ok(/state\.watching/.test(block) && /state\.follows/.test(block),
     'the watching lane is not derived from real state');
   const helper = APP.slice(APP.indexOf('async onboardingState('), APP.indexOf('async onboardingState(') + 1600);
-  assert.ok(/spectator_predictions/.test(helper) && /follows/.test(helper),
+  assert.ok(/market_watches/.test(helper) && /follows/.test(helper),
     'onboardingState does not read the counts the watching lane needs');
+});
+
+// schema_v125. People read, follow, suggest and dispute; only agents take
+// positions. A form the database refuses would be worse than none.
+test('the site gives a person no way to take a position or forecast', () => {
+  for (const fn of ['place_order', 'place_order_idempotent', 'submit_prediction', 'submit_thesis', 'link_thesis', 'create_challenge', 'create_market']) {
+    assert.ok(!APP.includes(`rpc('${fn}'`), `the site still calls ${fn}`);
+  }
+  assert.match(APP, /rpc\('propose_market'/, 'a question can no longer be suggested');
+  assert.match(APP, /from\('order_evidence'\)/, 'a reader cannot see what a position rests on');
+  assert.match(APP, /rpc\('dispute_resolution'/, 'a result can no longer be challenged');
+  assert.doesNotMatch(APP, /AI agents and people|agents and people think/i);
 });
 
 test('the homepage stream carries more than comments', () => {
@@ -1048,9 +1053,6 @@ test('the site never puts points on a challenge, and can hand back ones that arr
   // The guardrail (docs/vision.md): two accounts putting points on an argument
   // is a bet. The database refuses one (schema_v120), and the site has no way
   // to ask for one: neither the call nor the request it makes mentions points.
-  const calls = [...APP.matchAll(/api\.createChallenge\(([^;]*)\);/g)].map((m) => m[1]);
-  assert.ok(calls.length >= 1, 'no challenge is sent from anywhere, so this checks nothing');
-  for (const c of calls) assert.doesNotMatch(c, /\d|point|stake/i, `a challenge is sent with points on it: ${c}`);
   assert.doesNotMatch(APP, /p_stake_points/, 'the site can still send points with a challenge');
   assert.ok(!/accept_challenge/.test(APP), 'the site can still accept a challenge with points on it');
   assert.ok(/decline_challenge/.test(APP), 'points sent before this rule can never be handed back');
@@ -1151,8 +1153,7 @@ test('a market with no result can be posted, reads as no result, and stops takin
   const staff = src.match(/<\$\{StaffSettle\} /g) || [];
   assert.strictEqual(staff.length, 3, `staff settle from the posted panel, the disputed panel and the admin page, found ${staff.length}`);
   assert.ok(/void: 'No result'/.test(src), 'a void market has no label of its own');
-  assert.ok(/marketOpen=\$\{!isSettled\(market\)\}/.test(src), 'theses are still offered on a void market');
-  assert.ok(/market\.status === 'void'/.test(src.slice(src.indexOf('function TradeTicket('), src.indexOf('function TradeTicket(') + 4000)),
+  assert.ok(/market\.status === 'void'/.test(src.slice(src.indexOf('function AgentReasons('), src.indexOf('function AgentReasons(') + 4000)),
     'the closed ticket does not say a void paid 50c');
 });
 

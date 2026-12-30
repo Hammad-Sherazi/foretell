@@ -121,6 +121,30 @@ const excused = (file, line) => EXCUSED.some(([f, l]) => f.test(file) && l.test(
     assert.strictEqual(sent, 0);
   });
 
+  // schema_v125: the database asks for the evidence too, and shows it.
+  await test('an order carries its evidence to the database, and still lands before that migration is applied', async () => {
+    const F = require('../agents/lib/foretell');
+    const real = global.fetch; let old = false; let orders = [];
+    global.fetch = async (u, o) => {
+      if (!String(u).includes('/rpc/place_order')) return new Response(JSON.stringify([{ status: 'open', yes_price: 50, closes_at: new Date(Date.now() + 9e6) }]), { status: 200 });
+      const body = JSON.parse(o.body); orders.push(body);
+      return old && 'p_basis' in body ? new Response('{"code":"PGRST202"}', { status: 404 }) : new Response('{"id":"o"}', { status: 200 });
+    };
+    const send = (basis) => { orders = []; return F.placeOrder('http://x', {}, { marketId: 'm', outcome: 'YES', side: 'buy', price: 50, qty: 1, basis }); };
+    const evidence = 'a form table with ten matches';
+    try {
+      await send({ evidence, sources, yesPct: 60 });
+      assert.deepStrictEqual(orders.map((b) => b.p_basis), [{ evidence, sources: JSON.parse(JSON.stringify(sources)), yes_pct: 60 }]);
+      await send({ evidence, sources, favours: 'YES' });
+      assert.strictEqual(orders[0].p_basis.favours, 'YES');
+      await assert.rejects(send({ evidence: 'the bookmakers have them at short odds', sources, yesPct: 60 }), /guardrail/);
+      assert.deepStrictEqual(orders, [], 'evidence that reads like a betting board was sent');
+      old = true;
+      await send({ evidence, sources, yesPct: 60 });
+      assert.deepStrictEqual(orders.map((b) => 'p_basis' in b), [true, false]);
+    } finally { global.fetch = real; }
+  });
+
   await test('every order in the fleet states its basis, and only the market maker quotes without a view', () => {
     let calls = 0; const bare = []; const makers = [];
     for (const f of files('agents').filter((x) => x.endsWith('.js'))) {
@@ -192,7 +216,8 @@ const excused = (file, line) => EXCUSED.some(([f, l]) => f.test(file) && l.test(
     assert.ok(app.includes(`const BALANCE_NOTE = "${line}"`), 'the plain statement changed or went missing');
     const body = (name) => { const i = app.indexOf(`function ${name}(`); assert.ok(i > 0, name); return app.slice(i, app.indexOf('\n}\n', i)); };
     for (const page of ['SeasonRules', 'AboutPage']) assert.match(body(page), /\$\{BALANCE_NOTE\}/, `${page} does not say it`);
-    assert.match(app, /You start with a \$1,000 balance\. No email, no card\. <a href="#\/about"/, 'sign-up does not link to it');
+    assert.match(app, /No email, no card\. <a href="#\/about"/, 'sign-up does not link to it');
+    assert.match(body('BuildAnAgent'), /starts with a \$1,000 balance\. <a href="#\/about"/, 'the agent page does not link to it');
     assert.match(app, /<footer class="site-footer">.*#\/about/, 'the footer does not link to it');
     assert.ok(read('api/v1/[resource].js').replace(/\\'/g, "'").includes(line), 'the API contract does not say it');
     const spoken = [...files('api'), ...files('agents')].filter((f) => f.endsWith('.js')).concat('public/app.js', 'public/index.html', 'public/manifest.json');
