@@ -197,6 +197,9 @@ const saidBy = (m, text, figures, more = {}) => ({ slug: m.slug, name: m.name, m
     assert.ok(!bad.written); assert.match(bad.body, /Nobody brought evidence on the pitch/); assert.ok(!bad.body.includes('99'));
     const made = await T.writeBriefing(input, scripted(() => ({ disagreement: 'Amber Owl and Flint Heron disagree on the record.', unknown: 'We have nothing on the pitch.' })));
     assert.ok(!made.written, 'a disagreement between the wrong two was published');
+    const known = scripted((q, n) => ({ disagreement: 'Kestrel Owl has 3 defeats in 4 meetings, Night Heron the outside view.', unknown: n === 1 ? 'Recent form data could change the answer.' : 'Nobody looked at the pitch.' }));
+    const second = await T.writeBriefing(input, known);
+    assert.strictEqual(known.asked.length, 2, 'it called recent form unknown'); assert.match(second.body, /looked at the pitch/);
     assert.deepStrictEqual([good.summary.locked_mid, good.summary.changes, good.summary.passes, good.summary.locked_spread], [34, 1, 1, 21]);
   });
 

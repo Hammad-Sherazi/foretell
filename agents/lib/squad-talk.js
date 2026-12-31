@@ -295,7 +295,7 @@ function summary(members, said) {
   };
 }
 
-function validateBriefing(obj, facts, pair = [], pairFigures = null) {
+function validateBriefing(obj, facts, pair = [], pairFigures = null, brought = []) {
   const out = {};
   for (const k of ['disagreement', 'unknown']) {
     const text = String(obj?.[k] ?? '').replace(/\s+/g, ' ').trim();
@@ -307,6 +307,8 @@ function validateBriefing(obj, facts, pair = [], pairFigures = null) {
     // A captain once reported a disagreement nobody had: it must name both and quote one.
     if (k === 'disagreement' && pair.length && !pair.every((n) => text.toLowerCase().includes(n.toLowerCase()))) return { ok: false, reason: 'not_in_options' };
     if (k === 'disagreement' && pairFigures && !llm.citesAFact(plain(text), [...pairFigures, NOTHING])) return { ok: false, reason: 'cites_no_facts' };
+    // Nor may it call unknown what a member brought.
+    if (k === 'unknown' && brought.some((l) => text.toLowerCase().includes(l.replace(/^the /, '')))) return { ok: false, reason: 'not_in_options' };
     out[k] = /[.!?]$/.test(text) ? text : `${text}.`;
   }
   return { ok: true, value: out };
@@ -324,24 +326,28 @@ async function writeBriefing({ captain, squad, market, members, said }, { ask, m
   const spoken = said.filter((t) => t.move !== 'pass');
   const facts = [...spoken.flatMap((t) => t.figures), ...values(low.evidence.facts), ...values(high.evidence.facts), ...own.flatMap((m) => [String(m.locked), String(m.now)]),
     ...llm.numbersIn(market.question)];
-  const r = await ask({
-    prompt: [
-      `You are ${captain.name}, captain of ${squad}, a squad of forecasters. ${describePersona(captain.personality)}`,
-      '',
-      `Question: ${market.question}`,
-      `Before the squad talked, each member was asked for its own number on YES: ${members.map((m) => `${m.name} ${m.locked == null ? 'gave none' : `${m.locked}%`} (${m.evidence.label})`).join(', ')}.`,
-      ...(low === high ? [] : [`What ${low.name} holds: ${low.evidence.line}`, `What ${high.name} holds: ${high.evidence.line}`]),
-      '',
-      'The conversation is quoted below. Write two sentences for people who were not there:',
-      low.locked === high.locked ? '- disagreement: they gave the same number. Say which two pieces of evidence point furthest apart, quoting a figure.'
-        : `- disagreement: ${low.name} (lowest) and ${high.name} (highest) are furthest apart. Name both, and say what each one is going on and why that leads to different numbers, quoting a figure.`,
-      '- unknown: one thing nobody brought evidence on that could change the answer. Do not say anything has happened.',
-      'Plain words, at most 30 words each, only figures given here. Do not praise the squad or say who will win.',
-      'Reply with JSON only: {"disagreement": "<sentence>", "unknown": "<sentence>"}',
-    ].join('\n') + llm.quoteUntrusted({ conversation: spoken.map((t) => `${t.name}: ${t.text}`) }),
-    validate: (o) => validateBriefing(o, facts, low.locked === high.locked ? [] : [low.name, high.name], facts),
+  const prompt = [
+    `You are ${captain.name}, captain of ${squad}, a squad of forecasters. ${describePersona(captain.personality)}`,
+    '',
+    `Question: ${market.question}`,
+    `Before the squad talked, each member was asked for its own number on YES: ${members.map((m) => `${m.name} ${m.locked == null ? 'gave none' : `${m.locked}%`} (${m.evidence.label})`).join(', ')}.`,
+    ...(low === high ? [] : [`What ${low.name} holds: ${low.evidence.line}`, `What ${high.name} holds: ${high.evidence.line}`]),
+    '',
+    'The conversation is quoted below. Write two sentences for people who were not there:',
+    low.locked === high.locked ? '- disagreement: they gave the same number. Say which two pieces of evidence point furthest apart, quoting a figure.'
+      : `- disagreement: ${low.name} (lowest) and ${high.name} (highest) are furthest apart. Name both, and say what each one is going on and why that leads to different numbers, quoting a figure.`,
+    `- unknown: one thing the squad had no evidence on that could change the answer. It did have ${and(members.map((m) => m.evidence.label))}, so choose something else. Do not say anything has happened.`,
+    'Plain words, at most 30 words each, only figures given here. Do not praise the squad or say who will win.',
+    'Reply with JSON only: {"disagreement": "<sentence>", "unknown": "<sentence>"}',
+  ].join('\n') + llm.quoteUntrusted({ conversation: spoken.map((t) => `${t.name}: ${t.text}`) });
+  const question = {
+    validate: (o) => validateBriefing(o, facts, low.locked === high.locked ? [] : [low.name, high.name], facts, members.map((m) => m.evidence.label)),
     context: { agent_slug: captain.slug, market_id: marketId }, model: captain.model,
-  });
+  };
+  let r = await ask({ ...question, prompt });
+  if (!r.value && !UNASKED.includes(r.reason)) {
+    r = await ask({ ...question, prompt: `${prompt}\n\nYour last answer was refused. Check each rule above and try once more.` });
+  }
   const words = r.value || {
     disagreement: low.locked === high.locked ? 'Nobody disagreed on the number.'
       : `${low.name} was lowest, from ${low.evidence.label}, and ${high.name} highest, from ${high.evidence.label}.`,
