@@ -106,12 +106,22 @@ const saidBy = (m, text, figures, more = {}) => ({ slug: m.slug, name: m.name, m
     const ok = T.validateTurn({ move: 'add', text: 'Adelaide have won only 8 of their last 20 matches, a long weak run.' }, ctxFor(m, 0));
     assert.ok(ok.ok, ok.why); assert.deepStrictEqual(ok.value.figures, ['8', '20']);
     const said = [saidBy(m[0], ok.value.text, ok.value.figures)];
-    assert.strictEqual(T.validateTurn({ move: 'add', text: 'Again, 8 of 20 is what matters most to this forecast.' }, ctxFor(m, 0, said)).reason, 'cites_no_facts');
+    assert.match(T.validateTurn({ move: 'add', text: 'Again, 8 of 20 is what matters most to this forecast.' }, ctxFor(m, 0, said)).why, /already made that point|not used/);
     assert.match(T.validateTurn({ move: 'disagree', to: 'Amber Owl', text: 'Adelaide have won only 8 of their last 20 matches.' }, ctxFor(m, 1, said)).why, /already been said/);
     assert.strictEqual(T.validateTurn({ move: 'add', text: 'I think Adelaide look rather weak lately.' }, ctxFor(m, 1, said)).reason, 'cites_no_facts');
     assert.ok(T.validateTurn({ move: 'pass' }, ctxFor(m, 0, said)).ok);
     assert.match(T.validateTurn({ move: 'pass' }, ctxFor(m, 1, said)).why, /nobody has heard/);
     assert.ok(!T.turnPrompt(m[1], m, said, null, 400).includes('- pass') && T.turnPrompt(m[0], m, said, null, 400).includes('- pass'));
+  });
+
+  await test('a second turn may not make the same point in other words (from the first practice talk)', () => {
+    const m = seat();
+    const first = saidBy(m[3], 'A four-match sample is too small to be conclusive. My broader evidence, averaging 7 sources, finds a 46% probability, suggesting the historical disadvantage is not as severe.', ['7', '46']);
+    const said = [saidBy(m[2], 'They met 4 times and Melbourne won 75%.', ['4', '75']), first];
+    const again = T.validateTurn({ move: 'disagree', to: 'Kestrel Owl', text: 'A 75% rate from past meetings is too narrow. My broader evidence from 7 sources finds a 46% chance, suggesting historical data alone overstates the disadvantage.' }, ctxFor(m, 3, said));
+    assert.match(again.why, /already made that point/);
+    assert.match(T.validateTurn({ move: 'disagree', to: 'Kestrel Owl', text: 'Those games happened under other captains, so I hold with 7.' }, ctxFor(m, 3, said)).why, /figure you have not used/);
+    assert.ok(T.validateTurn({ move: 'disagree', to: 'Kestrel Owl', text: 'Only 4 games is hardly enough to judge either side by.' }, ctxFor(m, 3, said)).ok);
   });
 
   await test('hogging, inventing, loyalty, head counts and gambling talk are refused', () => {

@@ -194,6 +194,14 @@ function validateTurn(obj, { me, members, said, question, wordsLeft }) {
   if (!llm.numbersAreGrounded(body, [...mine, ...told, ...llm.numbersIn(me.evidence.question)])) return no('ungrounded_number', 'you used a figure nobody gave');
   if (gapMismatch(body)) return no('ungrounded_number', 'the gap you stated does not match its figures');
   if (spoken.some((t) => overlap(text, t.text) >= 0.75)) return no('not_in_options', 'that has already been said: say something new or pass');
+  // Real models make their own point again in other words, so a second turn is
+  // held closer: a figure this speaker has not used, and mostly new words.
+  const own = spoken.filter((t) => t.slug === me.slug);
+  if (own.length && move !== 'ask') {
+    const used = own.flatMap((t) => t.figures);
+    if (own.some((t) => overlap(text, t.text) >= 0.4)) return no('not_in_options', 'you have already made that point: make a different one or pass');
+    if (!llm.citesAFact(body, [...mine, ...told].filter((v) => !used.includes(v)).concat(NOTHING))) return no('cites_no_facts', 'bring a figure you have not used yet, or pass');
+  }
 
   let to = null;
   if (move === 'add') {
@@ -314,7 +322,7 @@ async function writeBriefing({ captain, squad, market, members, said }, { ask, m
   const byNumber = [...own].sort((a, b) => a.locked - b.locked);
   const low = byNumber[0]; const high = byNumber[byNumber.length - 1];
   const spoken = said.filter((t) => t.move !== 'pass');
-  const facts = [...spoken.flatMap((t) => t.figures), ...own.flatMap((m) => [String(m.locked), String(m.now)]),
+  const facts = [...spoken.flatMap((t) => t.figures), ...values(low.evidence.facts), ...values(high.evidence.facts), ...own.flatMap((m) => [String(m.locked), String(m.now)]),
     ...llm.numbersIn(market.question)];
   const r = await ask({
     prompt: [
@@ -322,10 +330,11 @@ async function writeBriefing({ captain, squad, market, members, said }, { ask, m
       '',
       `Question: ${market.question}`,
       `Before the squad talked, each member was asked for its own number on YES: ${members.map((m) => `${m.name} ${m.locked == null ? 'gave none' : `${m.locked}%`} (${m.evidence.label})`).join(', ')}.`,
+      ...(low === high ? [] : [`What ${low.name} holds: ${low.evidence.line}`, `What ${high.name} holds: ${high.evidence.line}`]),
       '',
       'The conversation is quoted below. Write two sentences for people who were not there:',
       low.locked === high.locked ? '- disagreement: they gave the same number. Say which two pieces of evidence point furthest apart, quoting a figure.'
-        : `- disagreement: ${low.name} (lowest) and ${high.name} (highest) are furthest apart. Name both, and say what in their evidence pulls them apart, quoting a figure.`,
+        : `- disagreement: ${low.name} (lowest) and ${high.name} (highest) are furthest apart. Name both, and say what each one is going on and why that leads to different numbers, quoting a figure.`,
       '- unknown: one thing nobody brought evidence on that could change the answer. Do not say anything has happened.',
       'Plain words, at most 30 words each, only figures given here. Do not praise the squad or say who will win.',
       'Reply with JSON only: {"disagreement": "<sentence>", "unknown": "<sentence>"}',
