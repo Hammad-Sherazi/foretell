@@ -384,3 +384,6 @@ psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v123_corr
 psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v124_stop_all_agents.sql" 2>&1 \
   | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^BEGIN$|^ROLLBACK$|^SET$|^RESET$|^-+$|^\(1 row\)|^$|^ *\(" \
   | sed 's/^psql:[^ ]* //'
+psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$REPO/scripts/schema-test/test_v126_squad_talks.sql" 2>&1 \
+  | grep -vE "^INSERT|^SELECT|^UPDATE|^DELETE|^DO$|^BEGIN$|^ROLLBACK$|^SET$|^RESET$|^-+$|^\(1 row\)|^$|^ *\(" \
+  | sed 's/^psql:[^ ]* //'
