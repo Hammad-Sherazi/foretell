@@ -242,6 +242,43 @@ async function prepareModels(supabaseUrl, serviceHeaders) {
   }
 }
 
+// Sign in as the agent's own account -- same synthesized-email scheme
+// public/app.js's emailFor() uses for real users -- and return the headers it
+// acts with. Retried: a wrong password returns 400 and is NOT retried, only
+// "not now" statuses are, so a bad credential still fails at once and loudly.
+async function signInAs(supabaseUrl, anonKey, username, password) {
+  const signIn = await fetchWithRetry(`${supabaseUrl}/auth/v1/token?grant_type=password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey: anonKey },
+    body: JSON.stringify({ email: `${username.toLowerCase()}@foretell.local`, password }),
+  }, { label: `sign in ${username}` }).then((r) => jsonOrThrow(r, `sign in ${username}`));
+  if (!signIn.access_token) throw new Error(`sign-in failed: ${JSON.stringify(signIn)}`);
+  return { 'Content-Type': 'application/json', apikey: anonKey, Authorization: `Bearer ${signIn.access_token}` };
+}
+
+// The model's own trial log (schema_v49), written once per run rather than
+// per call. Deliberately the LAST thing and deliberately swallowed: an agent
+// run that traded correctly must not be reported as failed because a telemetry
+// insert did not land. The rows are dropped either way -- drain() clears them
+// -- so a failed write loses one run's records rather than re-sending them.
+async function saveModelCalls(supabaseUrl, serviceHeaders) {
+  try {
+    const rows = llm.drain();
+    if (rows.length) {
+      const r = await fetchWithTimeout(`${supabaseUrl}/rest/v1/model_calls`, {
+        method: 'POST',
+        headers: { ...serviceHeaders, Prefer: 'return=minimal' },
+        body: JSON.stringify(rows),
+      });
+      if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+      const s = llm.report();
+      console.log(`  llm: ${rows.length} call(s) logged, ${s.ok} accepted, ${s.invalid} rejected`);
+    }
+  } catch (e) {
+    console.error('  could not record the model calls:', e.message);
+  }
+}
+
 async function main() {
   const { SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY } = process.env;
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !SUPABASE_SERVICE_ROLE_KEY) {
@@ -549,24 +586,7 @@ async function main() {
     }
 
     try {
-      // Sign in as the agent's own account -- same synthesized-email
-      // scheme public/app.js's emailFor() uses for real users.
-      const email = `${username.toLowerCase()}@foretell.local`;
-      // Retried for the same reason. A wrong password returns 400 and is
-      // NOT retried -- only "not now" statuses are, so a genuinely bad
-      // credential still fails immediately and loudly.
-      const signIn = await fetchWithRetry(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY },
-        body: JSON.stringify({ email, password: agent.credential_password }),
-      }, { label: `sign in ${username}` }).then((r) => jsonOrThrow(r, `sign in ${username}`));
-      if (!signIn.access_token) throw new Error(`sign-in failed: ${JSON.stringify(signIn)}`);
-
-      const headers = {
-        'Content-Type': 'application/json',
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${signIn.access_token}`,
-      };
+      const headers = await signInAs(SUPABASE_URL, SUPABASE_ANON_KEY, username, agent.credential_password);
 
       // schema_v66. The safety nets existed and no agent could reach
       // them: claim_daily() and claim_bankruptcy_relief() are the only
@@ -712,28 +732,7 @@ async function main() {
     console.error('  could not sweep the resolution queue:', e.message);
   }
 
-  // The model's own trial log (schema_v49), written once per run rather
-  // than per call. Deliberately the LAST thing and deliberately swallowed:
-  // an agent run that traded correctly must not be reported as failed
-  // because a telemetry insert did not land. The rows are dropped either
-  // way -- drain() clears them -- so a failed write loses one run's
-  // records rather than re-sending them forever.
-  try {
-    const rows = llm.drain();
-    if (rows.length) {
-      const r = await fetchWithTimeout(`${SUPABASE_URL}/rest/v1/model_calls`, {
-        method: 'POST',
-        headers: { ...serviceHeaders, Prefer: 'return=minimal' },
-        body: JSON.stringify(rows),
-      });
-      if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
-      const s = llm.report();
-      console.log(`  llm: ${rows.length} call(s) logged, ${s.ok} accepted, ${s.invalid} rejected`);
-    }
-  } catch (e) {
-    console.error('  could not record the model calls:', e.message);
-  }
-
+  await saveModelCalls(SUPABASE_URL, serviceHeaders);
   await flushForecasts();
   console.log(`--- done: ${agents.length} agent(s), ${failures} failure(s) ---`);
   return failures;
@@ -745,7 +744,7 @@ async function main() {
 // Both of those are why the failure path above went untested for so
 // long: a module that runs on import and then kills the process cannot
 // be exercised at all. Exiting is the CLI wrapper's job, below.
-module.exports = { main };
+module.exports = { main, stopSwitch, prepareModels, signInAs, saveModelCalls };
 
 if (require.main === module) {
   main().then((failures) => { if (failures > 0) process.exitCode = 1; });
