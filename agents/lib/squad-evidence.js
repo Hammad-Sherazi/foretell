@@ -9,6 +9,7 @@
 // Pure: the caller does the fetching.
 
 const { marketEvidence } = require('./evidence');
+const { firstInningsTotal } = require('./cricket');
 const { stamp, figures, usable } = require('./provenance');
 
 const FORM_MATCHES = 5;
@@ -42,15 +43,23 @@ function record(market) {
     facts: [...own, ...figures(rates, { source: own[0].source, at: own[0].at })] };
 }
 
+// Runs are here as well as wins: five results alone are little to go on, and
+// the first live agent handed only those said so.
 function form(market, history, readAt) {
   const p = paramsOf(market);
-  const last = (id) => settled(history).filter((f) => played(f, id)).slice(0, FORM_MATCHES);
-  const h = last(p.home_id); const a = last(p.away_id);
-  if (h.length < FORM_MATCHES || a.length < FORM_MATCHES) return null;
-  const hw = wins(h, p.home_id); const aw = wins(a, p.away_id);
+  const read = (id) => {
+    const last = settled(history).filter((f) => played(f, id)).slice(0, FORM_MATCHES);
+    const scored = last.map((f) => firstInningsTotal(f, id));
+    return { n: last.length, won: wins(last, id), avg: scored.every((x) => x > 0) ? Math.round(scored.reduce((t, x) => t + x, 0) / scored.length) : null };
+  };
+  const h = read(p.home_id); const a = read(p.away_id);
+  if (h.n < FORM_MATCHES || a.n < FORM_MATCHES) return null;
+  const runs = h.avg && a.avg;
   return piece('form', 'recent form', market,
-    `In their most recent ${FORM_MATCHES} completed matches in this competition, ${p.home} won ${hw} (${pct(hw, FORM_MATCHES)}%) and ${p.away} won ${aw} (${pct(aw, FORM_MATCHES)}%).`,
-    [FORM_MATCHES, hw, aw, pct(hw, FORM_MATCHES), pct(aw, FORM_MATCHES)], stamp('Sportmonks match results', readAt));
+    `In their most recent ${FORM_MATCHES} completed matches in this competition, ${p.home} won ${h.won} (${pct(h.won, FORM_MATCHES)}%) and ${p.away} won ${a.won} (${pct(a.won, FORM_MATCHES)}%).`
+    + (runs ? ` In those matches ${p.home} averaged ${h.avg} runs and ${p.away} averaged ${a.avg}.` : ''),
+    [FORM_MATCHES, h.won, a.won, pct(h.won, FORM_MATCHES), pct(a.won, FORM_MATCHES), ...(runs ? [h.avg, a.avg] : [])],
+    stamp('Sportmonks match results', readAt));
 }
 
 function meetings(market, history, readAt) {

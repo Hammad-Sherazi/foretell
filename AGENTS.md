@@ -12282,6 +12282,10 @@ for Team Tide about the next cricket match, then stops for good after 14.
   writes what they disagreed on and what they don't know.
 - **Both numbers are kept** in `squad_talks`, and logged with `logForecast()`.
   `trialSummary()` is how the trial is judged.
+- **No number is an answer too.** A member that finds its evidence too thin still
+  talks. It is left out of every count, and it takes two numbers to start.
+- **Practice.** Run the workflow by hand with `practice` ticked: same models and
+  checks, printed to the log, nothing posted or recorded but the model spend.
 - Talk never places an order, and the test reads the files to make sure.
 - It is not a handler: a handler acts as one account and this needs five.
 

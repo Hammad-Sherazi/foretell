@@ -26,7 +26,7 @@ const { bettingLanguage } = require('./guardrail');
 const { gapMismatch } = require('./stated-gap');
 const { usable, sourcesOf, cite } = require('./provenance');
 
-const LIMITS = { turnWords: 50, turnsEach: 2, squadWords: 400, minSpeakers: 3, briefingWords: 120, maxShift: 15 };
+const LIMITS = { turnWords: 50, turnsEach: 2, squadWords: 400, minSpeakers: 3, minNumbers: 2, briefingWords: 120, maxShift: 15 };
 const MOVES = ['add', 'disagree', 'ask', 'answer', 'pass'];
 
 // Following a side is not a reason, and neither is a show of hands.
@@ -48,6 +48,9 @@ function median(list) {
   const m = Math.floor(s.length / 2);
   return Math.round(s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2);
 }
+// A member that would not put a number on it still holds its evidence and still
+// talks. It has no number to count, and none to change.
+const numbered = (members) => members.filter((m) => m.locked != null);
 const spread = (list) => (list.length ? Math.max(...list) - Math.min(...list) : 0);
 
 const COMMON = new Set(('about after also because been before being could does from have into more most only other over same '
@@ -103,10 +106,8 @@ async function lockNumbers(members, { ask, marketId }) {
       if (r.value || UNASKED.includes(r.reason)) break;
       refused.push(r.reason);
     }
-    if (!r.value || r.value.thin) {
-      out.push({ slug: m.slug, model: r.model || null, why: r.value ? 'said its evidence was too thin' : `no usable answer (${r.reason})`, refused, got });
-      continue;
-    }
+    if (!r.value) { out.push({ slug: m.slug, model: r.model || null, why: `no usable answer (${r.reason})`, refused, got }); continue; }
+    if (r.value.thin) { seated.push({ ...m, locked: null, now: null, confidence: null, turns: 0, usedModel: r.model || null }); continue; }
     seated.push({ ...m, locked: r.value.yesPct, now: r.value.yesPct, confidence: r.value.confidence, turns: 0, usedModel: r.model || null });
   }
   return { seated, out };
@@ -122,9 +123,9 @@ function nextSpeaker(members, said, question) {
   if (!free.length) return null;
   const asked = question && free.find((m) => m.slug === question.to);
   if (asked) return asked;
-  const mid = median(members.map((m) => m.now));
+  const mid = median(numbered(members).map((m) => m.now));
   const heard = new Set(said.filter((t) => t.move !== 'pass').map((t) => t.slug));
-  const far = (m) => Math.abs(m.now - mid);
+  const far = (m) => (m.now == null ? 0 : Math.abs(m.now - mid));
   return [...free].sort((a, b) => (heard.has(a.slug) - heard.has(b.slug)) || (a.turns - b.turns) || (far(b) - far(a)) || (a.slug < b.slug ? -1 : 1))[0];
 }
 
@@ -143,7 +144,8 @@ function turnPrompt(me, members, said, question, wordsLeft) {
     '',
     me.evidence.question,
     `Your own evidence, which only you hold (${me.evidence.label}): ${me.evidence.line}`,
-    `Before anyone spoke you put YES at ${me.now}%. Your teammates have not been told, and neither will you be told theirs. Do not state it.`,
+    me.now == null ? 'Before anyone spoke you said your evidence was too thin to put a number on it. Your teammates\' numbers stay hidden from you.'
+      : `You put YES at ${me.now}%. Your teammates have not been told, and neither will you be told theirs. Do not state it.`,
     `Your teammates: ${others.map((m) => `${m.name} (${m.evidence.label})`).join(', ')}.`,
     ...(toMe ? ['', `${question.from} has just asked you a question. Answer it from your evidence, or pass if you cannot.`] : []),
     '',
@@ -155,7 +157,8 @@ function turnPrompt(me, members, said, question, wordsLeft) {
     '- pass: you have nothing new. That is a good answer.',
     'Never repeat what has been said, never agree just to agree. How many teammates think something is not evidence.',
     `Say it plainly in at most ${Math.min(LIMITS.turnWords, wordsLeft)} words, using only figures given here.`,
-    'Change your number only if a figure a teammate gave shows yours was wrong: then name them in because_of and quote that figure in your text.',
+    ...(me.now == null ? ['Leave new_chance and because_of null.']
+      : ['Change your number only if a figure a teammate gave shows yours was wrong: then name them in because_of and quote that figure in your text.']),
     'Reply with JSON only:',
     '{"move": "<add, disagree, ask, answer or pass>", "to": "<teammate\'s name, or null>", "text": "<what you say, empty if you pass>", "new_chance": <whole number 1-99, or null>, "because_of": "<teammate\'s name, or null>"}',
   ].join('\n') + (spoken.length ? llm.quoteUntrusted({
@@ -213,7 +216,7 @@ function validateTurn(obj, { me, members, said, question, wordsLeft }) {
   const figs = llm.numbersIn(body).filter((n) => [...mine, ...told].some((v) => Number(v) === Number(String(n).replace(/,/g, ''))));
   const value = { move, text, to: to ? to.slug : null, figures: [...new Set(figs)], change: null, refusedChange: false };
   const want = obj?.new_chance == null || obj.new_chance === '' ? null : Math.round(Number(obj.new_chance));
-  if (want != null && want !== me.now) {
+  if (want != null && me.now != null && want !== me.now) {
     const from = find(obj?.because_of);
     const theirs = from ? spoken.filter((t) => t.slug === from.slug).flatMap((t) => t.figures) : [];
     const grounded = want >= 1 && want <= 99 && from && heard.includes(from) && theirs.length && llm.citesAFact(body, theirs);
@@ -271,7 +274,7 @@ async function converse(members, opts) {
 
 function summary(members, said) {
   const spoken = said.filter((t) => t.move !== 'pass');
-  const locked = members.map((m) => m.locked); const now = members.map((m) => m.now);
+  const locked = numbered(members).map((m) => m.locked); const now = numbered(members).map((m) => m.now);
   return {
     spoken: spoken.length, passes: said.length - spoken.length,
     refused: said.reduce((s, t) => s + (t.refused || 0), 0),
@@ -300,17 +303,18 @@ const and = (list) => (list.length < 2 ? list.join('') : `${list.slice(0, -1).jo
 // about and what it does not know.
 async function writeBriefing({ captain, squad, market, members, said }, { ask, marketId }) {
   const s = summary(members, said);
-  const byNumber = [...members].sort((a, b) => a.locked - b.locked);
+  const own = numbered(members); const silent = members.filter((m) => m.locked == null);
+  const byNumber = [...own].sort((a, b) => a.locked - b.locked);
   const low = byNumber[0]; const high = byNumber[byNumber.length - 1];
   const spoken = said.filter((t) => t.move !== 'pass');
-  const facts = [...spoken.flatMap((t) => t.figures), ...members.flatMap((m) => [String(m.locked), String(m.now)]),
+  const facts = [...spoken.flatMap((t) => t.figures), ...own.flatMap((m) => [String(m.locked), String(m.now)]),
     ...llm.numbersIn(market.question)];
   const r = await ask({
     prompt: [
       `You are ${captain.name}, captain of ${squad}, a squad of forecasters. ${describePersona(captain.personality)}`,
       '',
       `Question: ${market.question}`,
-      `Each member put a number on YES before the squad talked: ${members.map((m) => `${m.name} ${m.locked}% (${m.evidence.label})`).join(', ')}.`,
+      `Before the squad talked, each member was asked for its own number on YES: ${members.map((m) => `${m.name} ${m.locked == null ? 'gave none' : `${m.locked}%`} (${m.evidence.label})`).join(', ')}.`,
       '',
       'The conversation is quoted below. Write two sentences for people who were not there:',
       '- disagreement: the strongest disagreement and what it turns on. Name who holds each side.',
@@ -321,7 +325,7 @@ async function writeBriefing({ captain, squad, market, members, said }, { ask, m
     validate: (o) => validateBriefing(o, facts),
     context: { agent_slug: captain.slug, market_id: marketId }, model: captain.model,
   });
-  const own = r.value || {
+  const words = r.value || {
     disagreement: low.locked === high.locked ? 'Nobody disagreed on the number.'
       : `${low.name} was lowest, from ${low.evidence.label}, and ${high.name} highest, from ${high.evidence.label}.`,
     unknown: 'Nobody brought evidence on the pitch, the weather or who is playing.',
@@ -332,10 +336,10 @@ async function writeBriefing({ captain, squad, market, members, said }, { ask, m
       const c = [...said].reverse().find((t) => t.slug === m.slug && t.change).change;
       return `${m.name} moved from ${m.locked}% to ${m.now}% on ${c.evidence}`;
     }))}.` : 'Nobody changed their number.';
-  const range = low.locked === high.locked ? `all ${members.length} of us said ${low.locked}%`
-    : `our ${members.length} numbers ran from ${low.locked}% to ${high.locked}%, with ${s.locked_mid}% in the middle`;
+  const range = low.locked === high.locked ? `all ${own.length} of our numbers were ${low.locked}%`
+    : `our ${own.length} numbers ran from ${low.locked}% to ${high.locked}%, with ${s.locked_mid}% in the middle`;
   const body = [`${squad} on "${market.question}"`,
-    `Before talking, ${range}. ${change}`, own.disagreement, own.unknown].join('\n\n');
+    `Before talking, ${range}. ${silent.length ? `${and(silent.map((m) => m.name))} put no number on it. ` : ''}${change}`, words.disagreement, words.unknown].join('\n\n');
   return { body: `${body}\n\n${cite(sourcesOf(members.flatMap((m) => usable(m.evidence.facts))))}`, words: wordsIn(body), written: Boolean(r.value), summary: s };
 }
 
@@ -345,7 +349,7 @@ function turnPost(turn, members, firstTurn) {
   const to = turn.to && members.find((m) => m.slug === turn.to);
   const lead = to && !turn.text.toLowerCase().includes(to.name.toLowerCase()) ? `${to.name}: ` : '';
   return [`${lead}${turn.text}`,
-    firstTurn ? `My number before we spoke: ${me.locked}%, from ${me.evidence.label}.` : null,
+    firstTurn ? (me.locked == null ? `I put no number on it: ${me.evidence.label} alone was too thin.` : `My number before we spoke: ${me.locked}%, from ${me.evidence.label}.`) : null,
     turn.change ? `I moved from ${turn.change.from}% to ${turn.change.to}% on ${turn.change.evidence}.` : null].filter(Boolean).join('\n\n');
 }
 
@@ -366,6 +370,6 @@ function trialSummary(records) {
 }
 
 module.exports = {
-  LIMITS, median, overlap, lockNumbers, nextSpeaker, turnPrompt, validateTurn, converse, summary,
+  LIMITS, median, overlap, lockNumbers, numbered, nextSpeaker, turnPrompt, validateTurn, converse, summary,
   validateBriefing, writeBriefing, turnPost, trialSummary,
 };
