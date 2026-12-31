@@ -40,9 +40,9 @@ const saidBy = (m, text, figures, more = {}) => ({ slug: m.slug, name: m.name, m
 (async () => {
   await test('each member holds a different kind of evidence, sourced and dated', () => {
     const e = evidence();
-    assert.match(e.record.line, /won 8 of their last 20/);
-    assert.match(e.form.line, /most recent 5 .*Adelaide Strikers won 2 and Melbourne Stars won 3/);
-    assert.match(e.meetings.line, /met 4 times.*Adelaide Strikers won 1 and Melbourne Stars won 3/);
+    assert.match(e.record.line, /won 8 of their last 20.*That is 40% and 65%/);
+    assert.match(e.form.line, /most recent 5 .*Adelaide Strikers won 2 \(40%\) and Melbourne Stars won 3 \(60%\)/);
+    assert.match(e.meetings.line, /met 4 times.*Adelaide Strikers won 1 \(25%\) and Melbourne Stars won 3 \(75%\)/);
     assert.match(e.outside.line, /7 outside sources, averaged, put the chance of YES at 46.14%/);
     for (const x of Object.values(e)) for (const f of x.facts) assert.ok(f.source && f.at, x.key);
     for (const x of Object.values(e)) assert.strictEqual(bettingLanguage(x.line), null);
@@ -66,6 +66,19 @@ const saidBy = (m, text, figures, more = {}) => ({ slug: m.slug, name: m.name, m
     assert.deepStrictEqual(seated.map((m) => m.locked), [40, 40, 40]);
     assert.strictEqual(out[0].slug, 'm3');
     prompts.forEach((p, i) => members.forEach((m, j) => assert.strictEqual(p.includes(m.evidence.line), i === j, `prompt ${i} and evidence ${j}`)));
+  });
+
+  await test('the first live answers: a worked-out rate, a chance written another way, one more try', async () => {
+    const lock = (answers) => T.lockNumbers([seat().map(({ locked, now, ...m }) => m)[0]], { ask: async (q) => {
+      const v = q.validate(answers.shift()); return v.ok ? { value: v.value } : { value: null, reason: v.reason };
+    } });
+    const a = { yes_probability: 40, confidence: 'medium', reason: 'They won 40% of their matches against 65%.' };
+    assert.strictEqual((await lock([a])).seated[0].locked, 40);
+    for (const p of ['40%', 0.4, '40']) assert.strictEqual((await lock([{ ...a, yes_probability: p }])).seated[0].locked, 40, String(p));
+    assert.strictEqual((await lock([{ ...a, reason: 'They won 52.5%.' }, a])).seated[0].locked, 40);
+    const { seated, out } = await lock([{ ...a, yes_probability: 'unlikely' }, { ...a, yes_probability: 140 }]);
+    assert.strictEqual(seated.length, 0); assert.deepStrictEqual(out[0].refused, ['out_of_range', 'out_of_range']);
+    assert.deepStrictEqual(out[0].got, { chance: '140', figures: ['40', '65'] });
   });
 
   await test('a speaker is never shown a teammate\'s number', () => {
@@ -142,7 +155,7 @@ const saidBy = (m, text, figures, more = {}) => ({ slug: m.slug, name: m.name, m
     assert.strictEqual(said.length, 2);
     const m2 = seat(); const bad = scripted(() => ({ move: 'add', text: 'We will win.' }));
     const r = await T.converse(m2, { ask: bad.ask });
-    assert.strictEqual(r.said.length, 2); assert.strictEqual(bad.asked.length, 4);
+    assert.strictEqual(r.said.length, 8, 'a refused answer was taken for a finished conversation'); assert.strictEqual(bad.asked.length, 16);
     assert.ok(r.said.every((t) => t.move === 'pass' && t.refused === 2));
     assert.match(bad.asked[1].prompt, /refused: quote a figure/);
   });

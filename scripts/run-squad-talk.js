@@ -124,7 +124,7 @@ async function run({ url, anonKey, serviceHeaders, now = Date.now(), ask }) {
   try {
     for (const a of [captain, ...members]) a.headers = await signInAs(url, anonKey, a.row.users.username, a.row.credential_password);
     const { seated, out } = await talk.lockNumbers(members, opts);
-    if (seated.length < talk.LIMITS.minSpeakers) throw new Error(`only ${seated.length} members put a number down: ${out.map((o) => `${o.slug} ${o.why}`).join('; ')}`);
+    if (seated.length < talk.LIMITS.minSpeakers) throw new Error(`only ${seated.length} members put a number down: ${out.map((o) => `${o.slug} ${o.why} ${JSON.stringify(o.got)}`).join('; ')}`);
     for (const m of seated) await logForecast({ supabaseUrl: url, headers: m.headers }, market.id, m.locked);
 
     const { said, words } = await talk.converse(seated, opts);
