@@ -34,6 +34,8 @@ const LOYALTY = /\b(?:our (?:boys|lads|side)|my (?:team|side)|go team|come on|i(
 
 // llm.citesAFact() passes any text when it is handed an empty list.
 const NOTHING = 'none';
+// No model answered, so asking again is no use.
+const UNASKED = ['budget_exhausted', 'unreachable', 'timed_out'];
 const wordsIn = (s) => (String(s).trim().match(/\S+/g) || []).length;
 // The 20 in "T20" is a name, not a figure.
 const plain = (s) => String(s).replace(/\bT20s?\b/gi, 'T-twenty');
@@ -60,17 +62,51 @@ function overlap(text, earlier) {
 
 // -------------------------------------------------------------- locking --
 
+// "40%" and 0.4 can each only mean one thing; anything else is judged as given.
+function readChance(v) {
+  const n = Number(String(v ?? '').replace(/%\s*$/, ''));
+  if (v === null || v === '' || !Number.isFinite(n)) return v;
+  return n > 0 && n < 1 ? n * 100 : n;
+}
+
+const WHY = {
+  out_of_range: 'yes_probability must be a whole number from 1 to 99',
+  not_in_options: 'confidence must be high, medium or low',
+  ungrounded_number: 'your reason used a figure you were not given, or compared two wrongly',
+  cites_no_facts: 'your reason must quote one of the figures you were given',
+  too_long: 'your reason was too long',
+  bad_json: 'it was not readable JSON',
+  betting_language: 'speak as a forecaster, from evidence',
+};
+const ONE_PIECE = 'You hold one piece of a squad\'s evidence, and your teammates hold the others. Say what your piece alone suggests, '
+  + 'with low confidence if it is only a little. Answer null only if it says nothing at all about the question.';
+
+// Its first answer may be refused for its form, so it gets one more try. That
+// is not a second opinion: it has still heard nobody.
 async function lockNumbers(members, { ask, marketId }) {
   const seated = []; const out = [];
   for (const m of members) {
     if (!m.evidence) { out.push({ slug: m.slug, why: 'no usable evidence today' }); continue; }
-    const r = await ask({
-      prompt: buildPrompt({ name: m.name, typeName: m.typeName, personality: m.personality, evidenceLines: [m.evidence.question, m.evidence.line] }),
-      validate: (o) => validateCall(o, { facts: m.evidence.facts, quotable: llm.numbersIn(m.evidence.question) }),
-      context: { agent_slug: m.slug, market_id: marketId },
-      model: m.model,
-    });
-    if (!r.value || r.value.thin) { out.push({ slug: m.slug, why: r.value ? 'said its evidence was too thin' : `no usable answer (${r.reason})` }); continue; }
+    const prompt = `${buildPrompt({ name: m.name, typeName: m.typeName, personality: m.personality, evidenceLines: [m.evidence.question, m.evidence.line] })}\n\n${ONE_PIECE}`;
+    let r; let got = null; const refused = [];
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      r = await ask({
+        prompt: prompt + (refused.length ? `\n\nYour last answer was refused: ${WHY[refused[0]] || refused[0]}. Try once more.` : ''),
+        validate: (o) => {
+          // Figures only: a refused sentence is not kept anywhere public.
+          got = { chance: String(o?.yes_probability).slice(0, 20), figures: llm.numbersIn(o?.reason ?? '').slice(0, 8) };
+          return validateCall({ ...o, yes_probability: readChance(o?.yes_probability) }, { facts: m.evidence.facts, quotable: llm.numbersIn(m.evidence.question) });
+        },
+        context: { agent_slug: m.slug, market_id: marketId },
+        model: m.model,
+      });
+      if (r.value || UNASKED.includes(r.reason)) break;
+      refused.push(r.reason);
+    }
+    if (!r.value || r.value.thin) {
+      out.push({ slug: m.slug, model: r.model || null, why: r.value ? 'said its evidence was too thin' : `no usable answer (${r.reason})`, refused, got });
+      continue;
+    }
     seated.push({ ...m, locked: r.value.yesPct, now: r.value.yesPct, confidence: r.value.confidence, turns: 0, usedModel: r.model || null });
   }
   return { seated, out };
@@ -203,7 +239,7 @@ async function takeTurn(me, ctx, { ask, marketId }) {
     });
     last = r;
     if (r.value) return { ...r.value, refused };
-    if (!told && r.reason !== 'bad_json') break;   // never reached a model: asking again is no use
+    if (UNASKED.includes(r.reason)) break;
     refused += 1; why = told || 'it was not readable JSON';
   }
   return { move: 'pass', text: '', forced: last?.reason || 'refused', refused };
@@ -221,7 +257,9 @@ async function converse(members, opts) {
     const t = await takeTurn(me, { members, said, question, wordsLeft }, opts);
     me.turns += 1;
     if (question && question.to === me.slug) question = null;
-    if (t.move === 'pass') passes += 1; else { passes = 0; words += wordsIn(t.text); }
+    // Two agents with nothing new end it. An answer refused twice costs that
+    // agent its turn, but does not say the conversation is done.
+    if (t.move !== 'pass') { passes = 0; words += wordsIn(t.text); } else if (!t.forced) passes += 1;
     if (t.move === 'ask') question = { from: me.name, to: t.to };
     if (t.change) { t.change.from = me.now; me.now = t.change.to; if (t.change.from === t.change.to) t.change = null; }
     said.push({ slug: me.slug, name: me.name, evidence: me.evidence.key, figures: [], ...t });

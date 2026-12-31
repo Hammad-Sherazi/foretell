@@ -12270,6 +12270,8 @@ for Team Tide about the next cricket match, then stops for good after 14.
   (`agents/lib/squad-evidence.js`) and lock a number before hearing anyone. In
   the talk nobody is shown a teammate's number, only their points. Models drift
   toward what they were just told, and that is the failure this order avoids.
+  The first live answers were refused for their form, so each may try once more,
+  and the evidence line works out the rates a model would otherwise invent.
 - **Turns.** Code picks the speaker: whoever was asked, then unheard evidence,
   then whoever is furthest from the middle. Fifty words a turn, two turns each,
   400 words in all, and two passes in a row end it. A repeat, an invented

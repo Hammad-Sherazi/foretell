@@ -19,6 +19,9 @@ const paramsOf = (market) => market?.templated_markets?.params || {};
 const settled = (history) => (history || [])
   .filter((f) => f.finished && !f.noResult && f.winnerId != null && Date.parse(f.startsAt))
   .sort((a, b) => Date.parse(b.startsAt) - Date.parse(a.startsAt));
+// Worked out here, because a model handed "8 of 20" may write "40%", and a
+// figure nobody gave it is refused.
+const pct = (won, of) => Math.round((100 * won) / of);
 const played = (f, id) => [f.homeId, f.awayId].some((x) => String(x) === String(id));
 const wins = (list, id) => list.filter((f) => String(f.winnerId) === String(id)).length;
 
@@ -28,11 +31,15 @@ function piece(key, label, market, line, values, source) {
 }
 
 function record(market) {
+  const p = paramsOf(market);
   const read = marketEvidence(market);
   if (read.skip) return null;
   const own = read.facts.filter((f) => f.source === "this market's own record");
   const line = read.evidenceLines.find((l) => /completed matches/.test(l));
-  return line && own.length ? { key: 'record', label: 'the long record', question: read.evidenceLines[0], line, facts: own } : null;
+  if (!line || !own.length) return null;
+  const rates = [p.home_record, p.away_record].map((r) => pct(...String(r).split('/').map(Number)));
+  return { key: 'record', label: 'the long record', question: read.evidenceLines[0], line: `${line} That is ${rates[0]}% and ${rates[1]}%.`,
+    facts: [...own, ...figures(rates, { source: own[0].source, at: own[0].at })] };
 }
 
 function form(market, history, readAt) {
@@ -42,8 +49,8 @@ function form(market, history, readAt) {
   if (h.length < FORM_MATCHES || a.length < FORM_MATCHES) return null;
   const hw = wins(h, p.home_id); const aw = wins(a, p.away_id);
   return piece('form', 'recent form', market,
-    `In their most recent ${FORM_MATCHES} completed matches in this competition, ${p.home} won ${hw} and ${p.away} won ${aw}.`,
-    [FORM_MATCHES, hw, aw], stamp('Sportmonks match results', readAt));
+    `In their most recent ${FORM_MATCHES} completed matches in this competition, ${p.home} won ${hw} (${pct(hw, FORM_MATCHES)}%) and ${p.away} won ${aw} (${pct(aw, FORM_MATCHES)}%).`,
+    [FORM_MATCHES, hw, aw, pct(hw, FORM_MATCHES), pct(aw, FORM_MATCHES)], stamp('Sportmonks match results', readAt));
 }
 
 function meetings(market, history, readAt) {
@@ -52,8 +59,8 @@ function meetings(market, history, readAt) {
   if (met.length < MIN_MEETINGS) return null;
   const hw = wins(met, p.home_id);
   return piece('meetings', 'past meetings', market,
-    `These two sides have met ${met.length} times in this competition in the matches on record. ${p.home} won ${hw} and ${p.away} won ${met.length - hw}.`,
-    [met.length, hw, met.length - hw], stamp('Sportmonks match results', readAt));
+    `These two sides have met ${met.length} times in this competition in the matches on record. ${p.home} won ${hw} (${pct(hw, met.length)}%) and ${p.away} won ${met.length - hw} (${pct(met.length - hw, met.length)}%).`,
+    [met.length, hw, met.length - hw, pct(hw, met.length), pct(met.length - hw, met.length)], stamp('Sportmonks match results', readAt));
 }
 
 // The outside sources' chance with their margin already removed (schema_v118).
