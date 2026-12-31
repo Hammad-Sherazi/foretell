@@ -139,6 +139,7 @@ function turnPrompt(me, members, said, question, wordsLeft) {
   const spoken = said.filter((t) => t.move !== 'pass');
   const others = members.filter((m) => m.slug !== me.slug);
   const toMe = question && question.to === me.slug;
+  const opening = !spoken.some((t) => t.slug === me.slug);
   return [
     `You are ${me.name}${me.typeName ? `, ${me.typeName}` : ''}, one of ${members.length} forecasters on a squad. ${describePersona(me.personality)}`,
     '',
@@ -149,12 +150,12 @@ function turnPrompt(me, members, said, question, wordsLeft) {
     `Your teammates: ${others.map((m) => `${m.name} (${m.evidence.label})`).join(', ')}.`,
     ...(toMe ? ['', `${question.from} has just asked you a question. Answer it from your evidence, or pass if you cannot.`] : []),
     '',
-    'It is your turn. Do ONE of these:',
+    opening ? 'It is your turn, and nobody has heard your evidence yet, so you may not pass. Do ONE of these:' : 'It is your turn. Do ONE of these:',
     '- add: a fact from your own evidence that has not been said, and what it means for the question.',
     '- disagree: with a point a named teammate made, and why the figures say so.',
     '- ask: one named teammate one question about their evidence.',
     ...(toMe ? ['- answer: the question put to you.'] : []),
-    '- pass: you have nothing new. That is a good answer.',
+    ...(opening ? [] : ['- pass: you have nothing new. That is a good answer.']),
     'Never repeat what has been said, never agree just to agree. How many teammates think something is not evidence.',
     `Say it plainly in at most ${Math.min(LIMITS.turnWords, wordsLeft)} words, using only figures given here.`,
     ...(me.now == null ? ['Leave new_chance and because_of null.']
@@ -173,6 +174,9 @@ function validateTurn(obj, { me, members, said, question, wordsLeft }) {
   const no = (reason, why) => ({ ok: false, reason, why });
   const move = String(obj?.move || '').trim().toLowerCase();
   if (!MOVES.includes(move)) return no('not_in_options', 'the move must be add, disagree, ask, answer or pass');
+  // Evidence nobody has heard is new by definition. In the first practice
+  // run everybody passed and nothing was said.
+  if (move === 'pass' && !said.some((t) => t.slug === me.slug)) return no('not_in_options', 'nobody has heard your evidence yet, so add it');
   if (move === 'pass') return { ok: true, value: { move, text: '' } };
   const text = String(obj?.text ?? '').replace(/\s+/g, ' ').trim();
   if (!text) return no('empty', 'you said nothing');
@@ -231,7 +235,7 @@ function validateTurn(obj, { me, members, said, question, wordsLeft }) {
 }
 
 async function takeTurn(me, ctx, { ask, marketId }) {
-  let why = null; let refused = 0; let last = null;
+  let why = null; const whys = []; let last = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let told = null;
     const r = await ask({
@@ -241,11 +245,11 @@ async function takeTurn(me, ctx, { ask, marketId }) {
       context: { agent_slug: me.slug, market_id: marketId }, model: me.model,
     });
     last = r;
-    if (r.value) return { ...r.value, refused };
+    if (r.value) return { ...r.value, refused: whys.length, whys };
     if (UNASKED.includes(r.reason)) break;
-    refused += 1; why = told || 'it was not readable JSON';
+    why = told || 'it was not readable JSON'; whys.push(why);
   }
-  return { move: 'pass', text: '', forced: last?.reason || 'refused', refused };
+  return { move: 'pass', text: '', forced: last?.reason || 'refused', refused: whys.length, whys };
 }
 
 // ------------------------------------------------------ the conversation --
@@ -283,7 +287,7 @@ function summary(members, said) {
   };
 }
 
-function validateBriefing(obj, facts) {
+function validateBriefing(obj, facts, pair = [], pairFigures = null) {
   const out = {};
   for (const k of ['disagreement', 'unknown']) {
     const text = String(obj?.[k] ?? '').replace(/\s+/g, ' ').trim();
@@ -292,6 +296,9 @@ function validateBriefing(obj, facts) {
     if (/https?:\/\/|www\./i.test(text)) return { ok: false, reason: 'contained_url' };
     if (bettingLanguage(text) || LOYALTY.test(text)) return { ok: false, reason: 'betting_language' };
     if (!llm.numbersAreGrounded(plain(text), facts) || gapMismatch(plain(text))) return { ok: false, reason: 'ungrounded_number' };
+    // A captain once reported a disagreement nobody had: it must name both and quote one.
+    if (k === 'disagreement' && pair.length && !pair.every((n) => text.toLowerCase().includes(n.toLowerCase()))) return { ok: false, reason: 'not_in_options' };
+    if (k === 'disagreement' && pairFigures && !llm.citesAFact(plain(text), [...pairFigures, NOTHING])) return { ok: false, reason: 'cites_no_facts' };
     out[k] = /[.!?]$/.test(text) ? text : `${text}.`;
   }
   return { ok: true, value: out };
@@ -317,12 +324,13 @@ async function writeBriefing({ captain, squad, market, members, said }, { ask, m
       `Before the squad talked, each member was asked for its own number on YES: ${members.map((m) => `${m.name} ${m.locked == null ? 'gave none' : `${m.locked}%`} (${m.evidence.label})`).join(', ')}.`,
       '',
       'The conversation is quoted below. Write two sentences for people who were not there:',
-      '- disagreement: the strongest disagreement and what it turns on. Name who holds each side.',
-      '- unknown: what the squad does not know that could change its view.',
+      low.locked === high.locked ? '- disagreement: they gave the same number. Say which two pieces of evidence point furthest apart, quoting a figure.'
+        : `- disagreement: ${low.name} (lowest) and ${high.name} (highest) are furthest apart. Name both, and say what in their evidence pulls them apart, quoting a figure.`,
+      '- unknown: one thing nobody brought evidence on that could change the answer. Do not say anything has happened.',
       'Plain words, at most 30 words each, only figures given here. Do not praise the squad or say who will win.',
       'Reply with JSON only: {"disagreement": "<sentence>", "unknown": "<sentence>"}',
     ].join('\n') + llm.quoteUntrusted({ conversation: spoken.map((t) => `${t.name}: ${t.text}`) }),
-    validate: (o) => validateBriefing(o, facts),
+    validate: (o) => validateBriefing(o, facts, low.locked === high.locked ? [] : [low.name, high.name], facts),
     context: { agent_slug: captain.slug, market_id: marketId }, model: captain.model,
   });
   const words = r.value || {

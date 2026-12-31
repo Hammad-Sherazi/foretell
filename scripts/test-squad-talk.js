@@ -109,7 +109,9 @@ const saidBy = (m, text, figures, more = {}) => ({ slug: m.slug, name: m.name, m
     assert.strictEqual(T.validateTurn({ move: 'add', text: 'Again, 8 of 20 is what matters most to this forecast.' }, ctxFor(m, 0, said)).reason, 'cites_no_facts');
     assert.match(T.validateTurn({ move: 'disagree', to: 'Amber Owl', text: 'Adelaide have won only 8 of their last 20 matches.' }, ctxFor(m, 1, said)).why, /already been said/);
     assert.strictEqual(T.validateTurn({ move: 'add', text: 'I think Adelaide look rather weak lately.' }, ctxFor(m, 1, said)).reason, 'cites_no_facts');
-    assert.ok(T.validateTurn({ move: 'pass' }, ctxFor(m, 1, said)).ok);
+    assert.ok(T.validateTurn({ move: 'pass' }, ctxFor(m, 0, said)).ok);
+    assert.match(T.validateTurn({ move: 'pass' }, ctxFor(m, 1, said)).why, /nobody has heard/);
+    assert.ok(!T.turnPrompt(m[1], m, said, null, 400).includes('- pass') && T.turnPrompt(m[0], m, said, null, 400).includes('- pass'));
   });
 
   await test('hogging, inventing, loyalty, head counts and gambling talk are refused', () => {
@@ -151,9 +153,9 @@ const saidBy = (m, text, figures, more = {}) => ({ slug: m.slug, name: m.name, m
   const scripted = (fn) => { const asked = []; return { asked, ask: async (q) => { asked.push(q); const v = q.validate(fn(q, asked.length)); return v.ok ? { value: v.value } : { value: null, reason: v.reason }; } }; };
 
   await test('two passes in a row end it, and a refused answer gets one more try', async () => {
-    const m = seat(); const s = scripted(() => ({ move: 'pass' }));
+    const m = seat(); const s = scripted((q) => (/may not pass/.test(q.prompt) ? { move: 'add', text: m.find((x) => x.slug === q.context.agent_slug).evidence.line } : { move: 'pass' }));
     const { said } = await T.converse(m, { ask: s.ask });
-    assert.strictEqual(said.length, 2);
+    assert.deepStrictEqual(said.map((t) => t.move), ['add', 'add', 'add', 'add', 'pass', 'pass']);
     const m2 = seat(); const bad = scripted(() => ({ move: 'add', text: 'We will win.' }));
     const r = await T.converse(m2, { ask: bad.ask });
     assert.strictEqual(r.said.length, 8, 'a refused answer was taken for a finished conversation'); assert.strictEqual(bad.asked.length, 16);
@@ -183,6 +185,8 @@ const saidBy = (m, text, figures, more = {}) => ({ slug: m.slug, name: m.name, m
     assert.ok(good.words <= T.LIMITS.briefingWords, String(good.words)); assert.strictEqual(bettingLanguage(good.body), null);
     const bad = await T.writeBriefing(input, scripted(() => ({ disagreement: 'It is 99% certain.', unknown: 'Nothing.' })));
     assert.ok(!bad.written); assert.match(bad.body, /Nobody brought evidence on the pitch/); assert.ok(!bad.body.includes('99'));
+    const made = await T.writeBriefing(input, scripted(() => ({ disagreement: 'Amber Owl and Flint Heron disagree on the record.', unknown: 'We have nothing on the pitch.' })));
+    assert.ok(!made.written, 'a disagreement between the wrong two was published');
     assert.deepStrictEqual([good.summary.locked_mid, good.summary.changes, good.summary.passes, good.summary.locked_spread], [34, 1, 1, 21]);
   });
 

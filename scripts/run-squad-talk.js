@@ -130,9 +130,10 @@ async function run({ url, anonKey, serviceHeaders, now = Date.now(), ask, practi
     const briefing = await talk.writeBriefing({ captain, squad: SQUAD.name, market, members: seated, said }, opts);
     const opened = new Set();
     return { practice: true, briefing: briefing.body, captain_wrote_it: briefing.written, words, summary: briefing.summary, sat_out: out,
+      evidence: seated.map((m) => `${m.name}: ${m.evidence.line}`),
       turns: said.map((t) => {
         const first = !opened.has(t.slug); if (t.move !== 'pass') opened.add(t.slug);
-        return `${t.name} [${t.move}${t.refused ? `, ${t.refused} refused` : ''}${t.forced ? `: ${t.forced}` : ''}] ${t.move === 'pass' ? '' : talk.turnPost(t, seated, first)}`;
+        return `${t.name} [${t.move}${t.refused ? `, refused: ${t.whys.join(' / ')}` : ''}${t.forced ? `: ${t.forced}` : ''}] ${t.move === 'pass' ? '' : talk.turnPost(t, seated, first)}`;
       }) };
   }
 
