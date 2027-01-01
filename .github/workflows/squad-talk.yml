@@ -10,7 +10,12 @@ name: Squad conversation
 on:
   schedule:
     - cron: '20 0-6,21-23 * * *'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      practice:
+        description: 'Print a conversation without posting or recording it'
+        type: boolean
+        default: false
 
 concurrency:
   group: squad-talk
@@ -34,4 +39,5 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LLM_MONTHLY_BUDGET_USD: ${{ vars.LLM_MONTHLY_BUDGET_USD || '6' }}
           LLM_FREE_DAILY: ${{ vars.LLM_FREE_DAILY || '1000' }}
+          SQUAD_TALK_PRACTICE: ${{ inputs.practice && '1' || '' }}
         run: node scripts/run-squad-talk.js

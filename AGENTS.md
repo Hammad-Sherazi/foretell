@@ -12274,7 +12274,8 @@ for Team Tide about the next cricket match, then stops for good after 14.
   and the evidence line works out the rates a model would otherwise invent.
 - **Turns.** Code picks the speaker: whoever was asked, then unheard evidence,
   then whoever is furthest from the middle. Fifty words a turn, two turns each,
-  400 words in all, and two passes in a row end it. A repeat, an invented
+  400 words in all, and two passes in a row end it. Nobody may pass until its own
+  evidence is heard, and a second turn needs a figure its speaker has not used. A repeat, an invented
   figure, loyalty and a head count are refused, with one more try.
 - **Changing a number** needs a named teammate and one of the figures they said.
   Anything else leaves it where it was and is counted (`refused_changes`).
@@ -12282,6 +12283,10 @@ for Team Tide about the next cricket match, then stops for good after 14.
   writes what they disagreed on and what they don't know.
 - **Both numbers are kept** in `squad_talks`, and logged with `logForecast()`.
   `trialSummary()` is how the trial is judged.
+- **No number is an answer too.** A member that finds its evidence too thin still
+  talks. It is left out of every count, and it takes two numbers to start.
+- **Practice.** Run the workflow by hand with `practice` ticked: same models and
+  checks, printed to the log, nothing posted or recorded but the model spend.
 - Talk never places an order, and the test reads the files to make sure.
 - It is not a handler: a handler acts as one account and this needs five.
 

@@ -63,8 +63,8 @@ const saidBy = (m, text, figures, more = {}) => ({ slug: m.slug, name: m.name, m
       const v = q.validate({ yes_probability: 40, confidence: 'medium', reason: `The figures say ${members[prompts.length - 1].evidence.facts[0].value}.` });
       return { value: v.value };
     } });
-    assert.deepStrictEqual(seated.map((m) => m.locked), [40, 40, 40]);
-    assert.strictEqual(out[0].slug, 'm3');
+    assert.deepStrictEqual(seated.map((m) => m.locked), [40, 40, 40, null]);
+    assert.strictEqual(out.length, 0);
     prompts.forEach((p, i) => members.forEach((m, j) => assert.strictEqual(p.includes(m.evidence.line), i === j, `prompt ${i} and evidence ${j}`)));
   });
 
@@ -85,6 +85,7 @@ const saidBy = (m, text, figures, more = {}) => ({ slug: m.slug, name: m.name, m
     const m = seat([38, 61, 64, 67]);
     const p = T.turnPrompt(m[0], m, [saidBy(m[1], 'Melbourne won 4 of their last 5.', ['4', '5'])], null, 400);
     assert.ok(p.includes('38%'));
+    m[0].now = null; assert.match(T.turnPrompt(m[0], m, [], null, 400), /too thin to put a number/); m[0].now = 38;
     for (const n of ['61', '64', '67']) assert.ok(!p.includes(n), `it was shown ${n}`);
     assert.match(p, /\[QUOTED /);
   });
@@ -105,10 +106,22 @@ const saidBy = (m, text, figures, more = {}) => ({ slug: m.slug, name: m.name, m
     const ok = T.validateTurn({ move: 'add', text: 'Adelaide have won only 8 of their last 20 matches, a long weak run.' }, ctxFor(m, 0));
     assert.ok(ok.ok, ok.why); assert.deepStrictEqual(ok.value.figures, ['8', '20']);
     const said = [saidBy(m[0], ok.value.text, ok.value.figures)];
-    assert.strictEqual(T.validateTurn({ move: 'add', text: 'Again, 8 of 20 is what matters most to this forecast.' }, ctxFor(m, 0, said)).reason, 'cites_no_facts');
+    assert.match(T.validateTurn({ move: 'add', text: 'Again, 8 of 20 is what matters most to this forecast.' }, ctxFor(m, 0, said)).why, /already made that point|not used/);
     assert.match(T.validateTurn({ move: 'disagree', to: 'Amber Owl', text: 'Adelaide have won only 8 of their last 20 matches.' }, ctxFor(m, 1, said)).why, /already been said/);
     assert.strictEqual(T.validateTurn({ move: 'add', text: 'I think Adelaide look rather weak lately.' }, ctxFor(m, 1, said)).reason, 'cites_no_facts');
-    assert.ok(T.validateTurn({ move: 'pass' }, ctxFor(m, 1, said)).ok);
+    assert.ok(T.validateTurn({ move: 'pass' }, ctxFor(m, 0, said)).ok);
+    assert.match(T.validateTurn({ move: 'pass' }, ctxFor(m, 1, said)).why, /nobody has heard/);
+    assert.ok(!T.turnPrompt(m[1], m, said, null, 400).includes('- pass') && T.turnPrompt(m[0], m, said, null, 400).includes('- pass'));
+  });
+
+  await test('a second turn may not make the same point in other words (from the first practice talk)', () => {
+    const m = seat();
+    const first = saidBy(m[3], 'A four-match sample is too small to be conclusive. My broader evidence, averaging 7 sources, finds a 46% probability, suggesting the historical disadvantage is not as severe.', ['7', '46']);
+    const said = [saidBy(m[2], 'They met 4 times and Melbourne won 75%.', ['4', '75']), first];
+    const again = T.validateTurn({ move: 'disagree', to: 'Kestrel Owl', text: 'A 75% rate from past meetings is too narrow. My broader evidence from 7 sources finds a 46% chance, suggesting historical data alone overstates the disadvantage.' }, ctxFor(m, 3, said));
+    assert.match(again.why, /already made that point/);
+    assert.match(T.validateTurn({ move: 'disagree', to: 'Kestrel Owl', text: 'Those games happened under other captains, so I hold with 7.' }, ctxFor(m, 3, said)).why, /figure you have not used/);
+    assert.ok(T.validateTurn({ move: 'disagree', to: 'Kestrel Owl', text: 'Only 4 games is hardly enough to judge either side by.' }, ctxFor(m, 3, said)).ok);
   });
 
   await test('hogging, inventing, loyalty, head counts and gambling talk are refused', () => {
@@ -150,9 +163,9 @@ const saidBy = (m, text, figures, more = {}) => ({ slug: m.slug, name: m.name, m
   const scripted = (fn) => { const asked = []; return { asked, ask: async (q) => { asked.push(q); const v = q.validate(fn(q, asked.length)); return v.ok ? { value: v.value } : { value: null, reason: v.reason }; } }; };
 
   await test('two passes in a row end it, and a refused answer gets one more try', async () => {
-    const m = seat(); const s = scripted(() => ({ move: 'pass' }));
+    const m = seat(); const s = scripted((q) => (/may not pass/.test(q.prompt) ? { move: 'add', text: m.find((x) => x.slug === q.context.agent_slug).evidence.line } : { move: 'pass' }));
     const { said } = await T.converse(m, { ask: s.ask });
-    assert.strictEqual(said.length, 2);
+    assert.deepStrictEqual(said.map((t) => t.move), ['add', 'add', 'add', 'add', 'pass', 'pass']);
     const m2 = seat(); const bad = scripted(() => ({ move: 'add', text: 'We will win.' }));
     const r = await T.converse(m2, { ask: bad.ask });
     assert.strictEqual(r.said.length, 8, 'a refused answer was taken for a finished conversation'); assert.strictEqual(bad.asked.length, 16);
@@ -182,7 +195,33 @@ const saidBy = (m, text, figures, more = {}) => ({ slug: m.slug, name: m.name, m
     assert.ok(good.words <= T.LIMITS.briefingWords, String(good.words)); assert.strictEqual(bettingLanguage(good.body), null);
     const bad = await T.writeBriefing(input, scripted(() => ({ disagreement: 'It is 99% certain.', unknown: 'Nothing.' })));
     assert.ok(!bad.written); assert.match(bad.body, /Nobody brought evidence on the pitch/); assert.ok(!bad.body.includes('99'));
+    const made = await T.writeBriefing(input, scripted(() => ({ disagreement: 'Amber Owl and Flint Heron disagree on the record.', unknown: 'We have nothing on the pitch.' })));
+    assert.ok(!made.written, 'a disagreement between the wrong two was published');
+    const known = scripted((q, n) => ({ disagreement: 'Kestrel Owl has 3 defeats in 4 meetings, Night Heron the outside view.', unknown: n === 1 ? 'Recent form data could change the answer.' : 'Nobody looked at the pitch.' }));
+    const second = await T.writeBriefing(input, known);
+    assert.strictEqual(known.asked.length, 2, 'it called recent form unknown'); assert.match(second.body, /looked at the pitch/);
     assert.deepStrictEqual([good.summary.locked_mid, good.summary.changes, good.summary.passes, good.summary.locked_spread], [34, 1, 1, 21]);
+  });
+
+  await test('a member with no number still talks, is never counted, and cannot pick one up', async () => {
+    const m = seat([38, null, 25, 46]);
+    assert.strictEqual(T.nextSpeaker(m, [], null).slug, 'm2');
+    const said = [saidBy(m[2], 'They met 4 times and Melbourne won 3.', ['4', '3'])];
+    const v = T.validateTurn({ move: 'add', text: 'Winning 3 of the last 5 fits 3 of 4 meetings.', new_chance: 30, because_of: 'Kestrel Owl' }, ctxFor(m, 1, said)).value;
+    assert.strictEqual(v.change, null);
+    const b = await T.writeBriefing({ captain: { slug: 'c', name: 'Captain Undertow', personality: persona }, squad: 'Team Tide', market, members: m,
+      said: [...said, saidBy(m[1], v.text, v.figures)] }, scripted(() => ({})));
+    assert.match(b.body, /our 3 numbers ran from 25% to 46%, with 38% in the middle\. Flint Heron put no number on it/);
+    assert.ok(!/null|NaN/.test(b.body)); assert.strictEqual(b.summary.locked_spread, 21);
+    assert.match(T.turnPost(saidBy(m[1], 'x', []), m, true), /I put no number on it/);
+  });
+
+  await test('recent form carries runs when every scorecard can be read', () => {
+    const scored = history.map((f) => ({ ...f, innings: [{ teamId: f.homeId, inning: 1, score: 150 }, { teamId: f.awayId, inning: 2, score: 170 }] }));
+    const f = (h) => gather({ market, history: h, historyAt: NOW, outsideRow, now: NOW }).form;
+    assert.match(f(scored).line, /Adelaide Strikers averaged 150 runs and Melbourne Stars averaged 158/);
+    assert.ok(f(scored).facts.some((x) => x.value === 158));
+    assert.ok(!/averaged/.test(f([{ ...scored[0], innings: [] }, ...scored.slice(1)]).line));
   });
 
   await test('the trial is judged on new points and on numbers closing up', () => {
@@ -246,6 +285,12 @@ const saidBy = (m, text, figures, more = {}) => ({ slug: m.slug, name: m.name, m
     assert.match((await go()).skipped, /nothing has changed/);
   });
 
+  await test('a practice run prints the conversation and writes nothing', async () => {
+    const w = world(); const r = await runner.run({ url: 'https://db.test', anonKey: 'a', serviceHeaders: {}, now: NOW, ask: model.ask, practice: true });
+    assert.match(r.briefing, /Team Tide on/); assert.ok(r.turns.length >= 4);
+    assert.deepStrictEqual([w.posts.length, w.forecasts.length, w.talks.length, w.signed.length], [0, 0, 0, 0]);
+  });
+
   await test('the stop switch, a finished trial and thin evidence each keep it quiet', async () => {
     let w = world({ stop: true }); assert.match((await go()).skipped, /stopped by an admin/); assert.strictEqual(w.posts.length, 0);
     w = world({ talks: Array.from({ length: runner.TRIAL_TALKS }, (_, i) => ({ id: `t${i}`, day: `2026-11-${10 + i}`, status: 'done', record: {} })) });
@@ -258,7 +303,7 @@ const saidBy = (m, text, figures, more = {}) => ({ slug: m.slug, name: m.name, m
 
   await test('a run that fails before posting says nothing and can be taken up again', async () => {
     const w = world(); const mute = async () => ({ value: null, reason: 'unreachable' });
-    await assert.rejects(runner.run({ url: 'https://db.test', anonKey: 'a', serviceHeaders: {}, now: NOW, ask: mute }), /only 0 members/);
+    await assert.rejects(runner.run({ url: 'https://db.test', anonKey: 'a', serviceHeaders: {}, now: NOW, ask: mute }), /only 0 numbers from 0 members/);
     assert.strictEqual(w.posts.length, 0); assert.strictEqual(w.talks[0].status, 'failed');
     assert.ok((await go()).posted); assert.strictEqual(w.talks.length, 1);
   });

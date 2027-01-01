@@ -7,6 +7,9 @@
 // a conversation needs five. Each still signs in as itself and posts under its
 // own name. This is a trial: it stops by itself after TRIAL_TALKS.
 //
+// SQUAD_TALK_PRACTICE=1 holds the same conversation with the same models and
+// prints it: no post, no forecast, no row, no sign-in.
+//
 // It holds the whole conversation first and publishes it after, briefing on
 // top and the turns under it in the order they were spoken, so a run that dies
 // half way leaves nothing half said. It never places an order.
@@ -58,7 +61,9 @@ async function claimDay(url, headers, { day, marketId }) {
   return row ? row.id : null;
 }
 
-async function run({ url, anonKey, serviceHeaders, now = Date.now(), ask }) {
+const enough = (seated) => seated.length >= talk.LIMITS.minSpeakers && talk.numbered(seated).length >= talk.LIMITS.minNumbers;
+
+async function run({ url, anonKey, serviceHeaders, now = Date.now(), ask, practice = false }) {
   const stopped = stopSwitch(url, serviceHeaders);
   const stop = await stopped();
   if (stop) return { skipped: stop };
@@ -67,8 +72,8 @@ async function run({ url, anonKey, serviceHeaders, now = Date.now(), ask }) {
     `squad_talks?squad=eq.${encodeURIComponent(SQUAD.name)}&select=id,day,market_id,status,record&order=day.desc`);
   const done = past.filter((t) => t.status === 'done');
   const trial = talk.trialSummary(done.map((t) => t.record));
-  if (past.some((t) => t.day === day && t.status !== 'failed')) return { skipped: 'today\'s conversation is already held', trial };
-  if (done.length >= TRIAL_TALKS) return { skipped: 'the trial is complete', trial };
+  if (!practice && past.some((t) => t.day === day && t.status !== 'failed')) return { skipped: 'today\'s conversation is already held', trial };
+  if (!practice && done.length >= TRIAL_TALKS) return { skipped: 'the trial is complete', trial };
 
   const market = pickMarket(await restGet(url, serviceHeaders,
     'markets?select=id,question,created_at,closes_at,templated_markets!inner(template,params)&status=eq.open'
@@ -94,7 +99,7 @@ async function run({ url, anonKey, serviceHeaders, now = Date.now(), ask }) {
   const apiKey = source?.config?.sportmonks_api_key || source?.config?.api_key;
   let history = [];
   try {
-    if (apiKey) history = await leagueHistory({ apiKey, leagueId: p.league_id, teamIds: [p.home_id, p.away_id], enough: 20 });
+    if (apiKey) history = await leagueHistory({ apiKey, leagueId: p.league_id, teamIds: [p.home_id, p.away_id], enough: 40, days: 1460 });
   } catch (e) { console.error(`  match results: ${String(e.message).slice(0, 200)}`); }
   const [outsideRow] = await restGet(url, serviceHeaders,
     `outside_prices?market_id=eq.${market.id}&select=yes_pct,sources,created_at&order=created_at.desc&limit=1`);
@@ -105,7 +110,7 @@ async function run({ url, anonKey, serviceHeaders, now = Date.now(), ask }) {
     return { skipped: `only ${members.length} kinds of evidence today, and a conversation needs ${talk.LIMITS.minSpeakers}`, trial };
   }
   const fingerprint = members.map((m) => m.evidence.line).join(' | ');
-  if (done.some((t) => t.market_id === market.id && t.record?.fingerprint === fingerprint)) {
+  if (!practice && done.some((t) => t.market_id === market.id && t.record?.fingerprint === fingerprint)) {
     return { skipped: 'nothing has changed since the squad last spoke about this match', trial };
   }
   if (!llm.available() && !ask) return { skipped: 'no model configured', trial };
@@ -118,13 +123,27 @@ async function run({ url, anonKey, serviceHeaders, now = Date.now(), ask }) {
   const say = ask || (({ model, ...q }) => { llm.useModel(model); return llm.judgeJson(q); });
   const opts = { ask: say, marketId: market.id };
 
+  if (practice) {
+    const { seated, out } = await talk.lockNumbers(members, opts);
+    if (!enough(seated)) return { practice: true, market: market.question, too_few: seated.map((m) => [m.slug, m.locked]), out };
+    const { said, words } = await talk.converse(seated, opts);
+    const briefing = await talk.writeBriefing({ captain, squad: SQUAD.name, market, members: seated, said }, opts);
+    const opened = new Set();
+    return { practice: true, briefing: briefing.body, captain_wrote_it: briefing.written, words, summary: briefing.summary, sat_out: out,
+      evidence: seated.map((m) => `${m.name}: ${m.evidence.line}`),
+      turns: said.map((t) => {
+        const first = !opened.has(t.slug); if (t.move !== 'pass') opened.add(t.slug);
+        return `${t.name} [${t.move}${t.refused ? `, refused: ${t.whys.join(' / ')}` : ''}${t.forced ? `: ${t.forced}` : ''}] ${t.move === 'pass' ? '' : talk.turnPost(t, seated, first)}`;
+      }) };
+  }
+
   const id = await claimDay(url, serviceHeaders, { day, marketId: market.id });
   if (!id) return { skipped: 'another run is holding today\'s conversation', trial };
   let posted = null;
   try {
     for (const a of [captain, ...members]) a.headers = await signInAs(url, anonKey, a.row.users.username, a.row.credential_password);
     const { seated, out } = await talk.lockNumbers(members, opts);
-    if (seated.length < talk.LIMITS.minSpeakers) throw new Error(`only ${seated.length} members put a number down: ${out.map((o) => `${o.slug} ${o.why} ${JSON.stringify(o.got)}`).join('; ')}`);
+    if (!enough(seated)) throw new Error(`only ${talk.numbered(seated).length} numbers from ${seated.length} members: ${out.map((o) => `${o.slug} ${o.why} ${JSON.stringify(o.got)}`).join('; ')}`);
     for (const m of seated) await logForecast({ supabaseUrl: url, headers: m.headers }, market.id, m.locked);
 
     const { said, words } = await talk.converse(seated, opts);
@@ -172,7 +191,7 @@ async function main(env = process.env) {
   const serviceHeaders = { 'Content-Type': 'application/json', apikey: key, Authorization: `Bearer ${key}` };
   await prepareModels(url, serviceHeaders);
   try {
-    console.log(JSON.stringify(await run({ url, anonKey, serviceHeaders }), null, 1));
+    console.log(JSON.stringify(await run({ url, anonKey, serviceHeaders, practice: env.SQUAD_TALK_PRACTICE === '1' }), null, 1));
   } finally {
     await saveModelCalls(url, serviceHeaders);
     await flushForecasts();
