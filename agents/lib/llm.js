@@ -303,8 +303,9 @@ function available() {
   return provider() !== null;
 }
 
-// Several model families on purpose. Each agent is given one and keeps it, so
-// two agents arguing on the same market are not one model talking to itself.
+// Several model families on purpose, so two agents arguing on the same market
+// are not one model talking to itself. Model agents move between them on results
+// (agents/lib/model-choice.js); every other agent is dealt one and keeps it.
 // Ids are only a preference: the orchestrator checks them against the live
 // catalogue every run and drops any that no longer exist, so a renamed model
 // costs a line in the log rather than every call. LLM_MODELS overrides.
@@ -344,6 +345,8 @@ const models = {
   pool: [],            // ids confirmed in the catalogue this run
   prices: new Map(),   // id -> { prompt, completion } in USD per token
   current: null,
+  chosen: new Map(),   // slug -> id picked from results (agents/lib/model-choice.js)
+  writers: null,       // the paid ids dealt to agents that only write sentences
 };
 
 function preferredPool() {
@@ -385,17 +388,30 @@ function configureModels(catalogue, preferred = preferredPool()) {
 // of seven agents once landed on one model.
 function assignModels(slugs) {
   models.assigned = new Map();
-  if (!models.pool.length) return models.assigned;
+  const deal = models.writers?.length ? models.writers : models.pool;
+  if (!deal.length) return models.assigned;
   [...new Set(slugs.filter(Boolean))].sort().forEach((slug, i) => {
-    models.assigned.set(slug, models.pool[i % models.pool.length]);
+    models.assigned.set(slug, deal[i % deal.length]);
   });
   return models.assigned;
 }
+
+// What agents/lib/model-choice.js picked this run, which outranks the deal. This
+// module only carries the answer: it knows nothing about how it was reached.
+function setChosenModels(map) { models.chosen = new Map(map || []); }
+// `keep` is given a list of ids and returns the ones worth asking for a sentence.
+function keepForWriting(keep) {
+  models.free = keep(models.free);
+  models.writers = keep(models.pool);
+}
+const confirmedPool = () => [...models.pool];
 
 function modelFor(slug, override = null) {
   if (provider() !== 'openrouter') return CONFIG.model;
   if (override && (!models.prices.size || models.prices.has(override))) return override;
   if (!models.pool.length) return null;
+  const chosen = models.chosen.get(slug);
+  if (chosen && models.pool.includes(chosen)) return chosen;
   const dealt = models.assigned && models.assigned.get(slug);
   if (dealt && models.pool.includes(dealt)) return dealt;
   let h = 0;
@@ -1089,7 +1105,7 @@ module.exports = {
   available, ask, askDetailed, report, drain,
   explainThesis, classify, extractField, selectFrom, judgeJson,
   beginAgent, spendCeiling,
-  provider, configureModels, assignModels, modelFor, useModel, currentModel, costOf, budgetForRun, setRunBudgetUsd,
+  provider, configureModels, assignModels, modelFor, setChosenModels, keepForWriting, confirmedPool, useModel, currentModel, costOf, budgetForRun, setRunBudgetUsd,
   rampCallsForRun, setRunCallBudget, setFreeCallBudget, FREE_POOL,
   DEFAULT_POOL,
   extractJson, numbersIn, numbersAreGrounded, citesAFact, judgeThesisSentence,

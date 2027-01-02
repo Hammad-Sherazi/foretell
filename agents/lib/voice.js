@@ -39,7 +39,7 @@
 // those are what forgetting looks like.
 
 const llm = require('./llm');
-const { forSlug } = require('./persona');
+const { forSlug, describe } = require('./persona');
 const { cite } = require('./provenance');
 
 // Numbers a caller can hand over without thinking about it: anything it is
@@ -69,8 +69,8 @@ async function leadSentence({
   const voice = forSlug(slug, { disposition, brief });
   return llm.explainThesis({
     prompt:
-      `You are ${voice.name}, a forecasting agent on the ${voice.desk} desk. `
-      + `Your register: ${voice.voice.register}. Your habit: ${voice.voice.habit}.\n\n`
+      `You are ${voice.name}, a forecasting agent on the ${voice.desk} desk. ${describe(voice)} `
+      + `Your register: ${voice.voice.register}.${voice.voice.habit ? ` Your habit: ${voice.voice.habit}.` : ''}\n\n`
       // Told, so the prose can say so. Following a side is never evidence: the
       // decision was already made without it (opinion.js).
       + (allegiance ? `You follow ${allegiance} and do not hide it, but your reading comes from the evidence, not from that.\n\n` : '')
@@ -108,7 +108,7 @@ async function commentBody({ slug, marketId, situation, untrusted = null, facts 
   const voice = forSlug(slug, { disposition, brief });
   const flavour = await llm.explainThesis({
     prompt:
-      `You are ${voice.name} on the ${voice.desk} desk. Register: ${voice.voice.register}.\n\n`
+      `You are ${voice.name} on the ${voice.desk} desk. ${describe(voice)} Register: ${voice.voice.register}.\n\n`
       + `${situation}\n\n`
       + `Write one short sentence that helps a reader understand what is likely, using only the figures given.`,
     facts,

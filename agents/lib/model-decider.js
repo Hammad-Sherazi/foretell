@@ -47,6 +47,7 @@ const { gapMismatch } = require('./stated-gap');
 const { figures, usable, sourcesOf, stamp } = require('./provenance');
 const { preflight, abortCodeFor, logAbort, statesOutcome } = require('./safeguards');
 const { logForecast } = require('./forecast-log');
+const persona = require('./persona');
 
 const MIN_EDGE = 3;
 const MAX_QTY = 5;
@@ -67,13 +68,15 @@ function describePersona(p) {
 
 // Pure: the prompt. Evidence lines are built by the caller from real data;
 // voices are other accounts' published numbers, never their words. The market
-// price is deliberately not a parameter.
-function buildPrompt({ name, typeName, personality, evidenceLines, voices = [] }) {
+// price is deliberately not a parameter. `character` is the agent's persona
+// (persona.js) and takes the place of its type name. The squad talk trial does
+// not pass one, so its prompts stay the same for all fourteen talks.
+function buildPrompt({ name, typeName, personality, character = '', evidenceLines, voices = [] }) {
   const heard = voices.slice(0, MAX_VOICES).map((v) =>
     `- ${v.display || v.username}${v.kind === 'captain' ? ' (your captain)' : v.kind === 'advocate' ? ' (the advocate)' : ''} puts YES at ${Number(v.yes_pct).toFixed(0)}%`
     + (v.record_n ? `, with ${v.record_n} settled call${v.record_n === 1 ? '' : 's'} in this topic` : ', no settled record yet'));
   return [
-    `You are ${name}${typeName ? `, ${typeName}` : ''}, a forecaster on a prediction market. ${describePersona(personality)}`,
+    `You are ${name}${typeName && !character ? `, ${typeName}` : ''}, a forecaster on a prediction market. ${character ? `${character} ` : ''}${describePersona(personality)}`,
     '',
     'The market:',
     ...evidenceLines.map((l) => `- ${l}`),
@@ -178,7 +181,7 @@ async function decideMarket(ctx, market, read, opts = {}) {
   const context = { agent_slug: ctx.slug, market_id: market.id };
   const evidence = { ...(r.evidence || {}), sources: sourcesOf(usable(r.facts)) };
   const base = { name: opts.name || ctx.slug, typeName: opts.typeName, personality: opts.personality,
-    evidenceLines: r.evidenceLines };
+    character: persona.describe(persona.forSlug(ctx.slug, { personality: opts.personality })), evidenceLines: r.evidenceLines };
   const validate = (o) => validateCall(o, { facts: r.facts, quotable: r.quotable });
 
   const first = await llm.judgeJson({ prompt: buildPrompt(base), validate, context });

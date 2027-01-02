@@ -62,12 +62,70 @@ test('no persona contains a decision word', () => {
   ];
   for (const f of FILES) {
     const doc = JSON.parse(fs.readFileSync(path.join(DIR, f), 'utf8'));
-    const { _note, ...rest } = doc;
+    // The name is the account's public one ("Strike Price"), not a description.
+    const { _note, name, ...rest } = doc;
     const body = JSON.stringify(rest).toLowerCase();
     for (const word of FORBIDDEN) {
       assert.ok(!body.includes(word), `${f} contains "${word.trim()}" -- personas do not decide`);
     }
   }
+});
+
+const { bettingLanguage } = require('../agents/lib/guardrail');
+const { crowdPlan, TEAMS } = require('./setup-crowd');
+const { personaFor } = require('./setup-agent-minds');
+const P = require('../agents/lib/personality');
+const C = require('../agents/lib/characters');
+const MEMBERS = crowdPlan();
+const PLATFORM = Object.keys(persona.all());
+
+test('every agent has a whole character, and no two written ones are the same', () => {
+  const seen = new Map();
+  for (const slug of [...PLATFORM, ...MEMBERS.map((m) => m.username)]) {
+    const p = persona.forSlug(slug);
+    for (const k of ['who', 'looks_first', 'doubts']) assert.ok(p.character?.[k], `${slug} has no ${k}`);
+    assert.ok(p.voice.register && p.voice.openers.length, `${slug} has no voice`);
+    const text = persona.describe(p);
+    assert.ok(!seen.has(text), `${slug} is the same as ${seen.get(text)}`);
+    seen.set(text, slug);
+    assert.ok(text.length < 480, `${slug} spends ${text.length} characters of every prompt on itself`);
+  }
+  assert.strictEqual(MEMBERS.length, 100);
+  assert.deepStrictEqual(Object.keys(C.SQUAD_BELIEF), TEAMS.map((t) => t.key));
+  assert.deepStrictEqual(Object.keys(C.TYPE_DOUBT).sort(), [...P.TYPE_KEYS].sort());
+});
+
+test('a squad member goes by the name on its account', () => {
+  for (const m of MEMBERS) assert.strictEqual(persona.forSlug(m.username).name, m.alias);
+});
+
+test('no character carries a number, gambling language or a loyalty', () => {
+  for (const slug of [...PLATFORM, ...MEMBERS.map((m) => m.username)]) {
+    const text = persona.describe(persona.forSlug(slug));
+    assert.ok(!/\d/.test(text), `${slug}: a number`);
+    assert.strictEqual(bettingLanguage(text), null, slug);
+    assert.ok(!/\b(fan|fans|supporter|supports|backs|favourite team|home side|diehard)\b/i.test(text), `${slug} reads like a supporter: ${text}`);
+  }
+});
+
+test('an agent nobody wrote for is given no back story', () => {
+  const p = persona.forSlug('somebody-elses-agent', { brief: 'keep it dry' });
+  assert.strictEqual(p.character.who, '');
+  assert.ok(p.character.looks_first && p.character.doubts);
+  assert.match(p.voice.register, /keep it dry/);
+  const row = personaFor({ slug: 'somebody-elses-agent', handler: 'generic-crypto-signal' });
+  assert.deepStrictEqual([row.persona.name, row.persona.who], [null, '']);
+  assert.strictEqual(personaFor({ slug: 'captain-gale', handler: 'captain', config: { squad: 'gale' } }).persona.name, 'Captain Squall');
+});
+
+test('a model agent is asked in character, and the squad talk trial is not touched', () => {
+  const { buildPrompt } = require('../agents/lib/model-decider');
+  const base = { name: 'J', typeName: 'The Diehard', personality: { listens: 1, facts: 1, head: 1, commits: 1 }, evidenceLines: ['q'] };
+  const inCharacter = buildPrompt({ ...base, character: persona.describe(persona.forSlug('captain-ember')) });
+  assert.ok(inCharacter.includes('never to a side') && !inCharacter.includes('The Diehard'));
+  assert.ok(buildPrompt(base).startsWith('You are J, The Diehard, a forecaster on a prediction market. You keep your own counsel'));
+  const talk = fs.readFileSync(path.join(__dirname, '..', 'agents', 'lib', 'squad-talk.js'), 'utf8');
+  assert.ok(!/character/.test(talk), 'the trial changed half way through');
 });
 
 test('no voice is ever passed into a decision', () => {

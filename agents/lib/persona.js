@@ -18,6 +18,14 @@
 // price, a threshold or a decision word. If a persona ever needs one of
 // those, that is a code change in dispositions.js, reviewed as one.
 //
+// Each persona also has a `character`: who the agent is, what it looks at first
+// and what it distrusts. HS's picture of the system (31 December 2026) is that
+// the persona is the agent and the language model is only its medium, so this
+// text goes into every prompt the agent sends, whichever model answers. For the
+// few MODEL agents that includes the prompt for their own number
+// (model-decider.js). It may shape how they read evidence; it can never name a
+// side, a number or a team, and every check on the answer is unchanged.
+//
 // ===========================================================================
 // What this fixes
 // ===========================================================================
@@ -43,6 +51,8 @@
 
 const fs = require('fs');
 const path = require('path');
+const { personalityOf } = require('./personality');
+const { crowdPersona, derivedCharacter } = require('./characters');
 
 const DIR = path.join(__dirname, '..', 'personas');
 
@@ -92,12 +102,20 @@ const DISPOSITION_VOICES = {
 
 // Never throws and never invents: an agent with no persona file gets a
 // voice derived from its disposition, or a neutral one if it has neither.
-function forSlug(slug, { disposition, brief } = {}) {
+// `personality` is for an agent whose registry row sets its own scores.
+function forSlug(slug, { disposition, brief, personality } = {}) {
   const known = all()[slug];
   // A brief is the operator's own words (schema_v51) and outranks a
   // derived register, but never a hand-written platform persona -- those
   // are ours and nobody outside can set one.
   if (known) return known;
+
+  const member = crowdPersona(slug);
+  if (member) {
+    const { register, ...rest } = member;
+    const base = DISPOSITION_VOICES[disposition] || { habit: '', openers: ['Not my beat, but'] };
+    return { ...rest, voice: { ...base, register } };
+  }
 
   const derived = DISPOSITION_VOICES[disposition];
   const voice = derived || { register: 'plain', habit: '', openers: ['Not my beat, but'] };
@@ -106,6 +124,7 @@ function forSlug(slug, { disposition, brief } = {}) {
     name: slug,
     desk: 'another',
     derived: true,
+    character: derivedCharacter(personalityOf(slug, { personality })),
     // Carried separately rather than folded into `register`, so a caller
     // can always tell what the platform wrote from what an operator did.
     // The brief is checked at write time (schema_v51 refuses numbers,
@@ -114,6 +133,13 @@ function forSlug(slug, { disposition, brief } = {}) {
     brief: brief || null,
     voice: { ...voice, register: brief ? `${voice.register}; in the operator's words: ${brief}` : voice.register },
   };
+}
+
+// The character as sentences for a prompt.
+function describe(persona) {
+  const c = persona?.character;
+  if (!c) return '';
+  return ['Your character:', c.who, `It looks first at ${c.looks_first}.`, `It distrusts ${c.doubts}.`].filter(Boolean).join(' ');
 }
 
 function pick(list, rng = Math.random) {
@@ -180,4 +206,4 @@ function remark({ slug, market, username, lastTradeAt, now, disposition, rng = M
   return `${pick(persona.voice.openers, rng)} ${said}`;
 }
 
-module.exports = { all, forSlug, allOpeners, observation, remark, DISPOSITION_VOICES };
+module.exports = { all, forSlug, describe, allOpeners, observation, remark, DISPOSITION_VOICES };

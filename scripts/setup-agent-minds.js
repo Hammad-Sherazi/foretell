@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 'use strict';
-// Gives every agent its kind, role and personality (agent_personas, schema_v117),
+// Gives every agent its kind, role, personality and persona (agent_personas,
+// schema_v117 and schema_v127, which must be applied first),
 // and creates the five model agents: the Cricket Judge and one captain for
 // each crowd squad.
 //
@@ -12,6 +13,7 @@
 
 const crypto = require('crypto');
 const { personalityOf, fromKey, typeName } = require('../agents/lib/personality');
+const { forSlug } = require('../agents/lib/persona');
 const { TEAMS } = require('./setup-crowd');
 
 // Which kind of agent each handler is. Named, not pattern-matched, so a new
@@ -33,6 +35,13 @@ function roleFor(handler, isBot) {
   return 'forecaster';
 }
 
+// What a visitor reads on its profile. An agent nobody wrote a persona for shows
+// only what follows from its personality, under its own account name.
+function shownPersona(slug, personality) {
+  const p = forSlug(slug, { personality });
+  return { name: p.derived ? null : p.name, desk: p.derived ? null : p.desk, voice: p.derived ? null : p.voice.register, ...p.character };
+}
+
 // Pure: the persona row for one registry agent.
 function personaFor({ slug, handler, config = {}, isBot = false }) {
   const role = roleFor(handler, isBot);
@@ -41,7 +50,7 @@ function personaFor({ slug, handler, config = {}, isBot = false }) {
   const personality = personalityOf(slug, config);
   return {
     kind: MODEL_HANDLERS.has(handler) ? 'model' : 'rule', role, squad, is_captain: handler === 'captain' && Boolean(squad),
-    ...personality, type_name: typeName(personality),
+    ...personality, type_name: typeName(personality), persona: shownPersona(slug, personality),
   };
 }
 
@@ -101,8 +110,9 @@ async function main(env = process.env) {
       method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(rows.slice(i, i + 100)),
     });
   }
+  const written = rows.filter((r) => r.persona.who).length;
   const kinds = rows.reduce((m, r) => ({ ...m, [r.kind]: (m[r.kind] || 0) + 1 }), {});
-  lines.push(`personas: ${rows.length} written (${Object.entries(kinds).map(([k, n]) => `${n} ${k}`).join(', ')})`);
+  lines.push(`personas: ${rows.length} written (${Object.entries(kinds).map(([k, n]) => `${n} ${k}`).join(', ')}), ${written} with a written character`);
   return lines.join('\n');
 }
 
