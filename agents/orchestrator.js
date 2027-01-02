@@ -16,7 +16,8 @@ const path = require('path');
 const { fetchWithRetry, fetchWithTimeout, jsonOrThrow } = require('./lib/http');
 const { talkOnBoard, TALKERS } = require('./lib/board');
 const { teamPass } = require('./lib/fandom');
-const { applyPersonality } = require('./lib/personality');
+const { applyPersonality, personalityOf } = require('./lib/personality');
+const { chooseModels, trackRecords, fitForWriting } = require('./lib/model-choice');
 const llm = require('./lib/llm');
 const { chooseStrategy } = require('./lib/racing');
 const { rpc, restGet } = require('./lib/foretell');
@@ -242,6 +243,68 @@ async function prepareModels(supabaseUrl, serviceHeaders) {
   }
 }
 
+// Which model each agent thinks with this run (agents/lib/model-choice.js).
+//
+// Best-effort from end to end: with no track record (schema_v127 not applied, a
+// failed read) every agent keeps the model it was dealt, which is how all of
+// them worked before. `all` is every enabled agent, so a run of one handler
+// still knows what the others hold.
+const MODEL_AGENTS = new Set(['cricket-judge', 'captain', 'preacher']);
+const SAY_AGAIN_MS = 7 * 86400e3;
+
+async function pickModels(supabaseUrl, serviceHeaders, all, running, now = Date.now()) {
+  llm.setChosenModels(null);
+  const deal = () => llm.assignModels(all.filter((a) => !a.config?.model).map((a) => a.slug));
+  const pool = llm.confirmedPool();
+  if (llm.provider() !== 'openrouter' || !pool.length) { deal(); return null; }
+  try {
+    const rows = await jsonOrThrow(await fetchWithTimeout(`${supabaseUrl}/rest/v1/rpc/model_track_record`, {
+      method: 'POST', headers: serviceHeaders, body: '{}',
+    }), 'model_track_record');
+    llm.keepForWriting((ids) => fitForWriting(ids, rows));
+    deal();
+    if (!running.some((a) => MODEL_AGENTS.has(a.handler))) return null;
+
+    const past = await jsonOrThrow(await fetchWithTimeout(`${supabaseUrl}/rest/v1/model_choices`
+      + '?select=user_id,model,home_model,why,created_at&order=created_at.desc&limit=300', { headers: serviceHeaders }), 'model_choices');
+    const last = new Map();
+    for (const c of past) if (!last.has(c.user_id)) last.set(c.user_id, c);
+
+    const minds = all.filter((a) => MODEL_AGENTS.has(a.handler));
+    const choices = chooseModels({
+      pool, records: trackRecords(rows, pool), now,
+      agents: minds.map((a) => ({
+        slug: a.slug, group: a.handler === 'captain' ? 'captains' : null, pinned: a.config?.model || null,
+        personality: personalityOf(a.slug, a.config || {}), current: last.get(a.account_id)?.home_model || llm.modelFor(a.slug),
+      })),
+    });
+    llm.setChosenModels([...choices].filter(([, c]) => c.why !== 'pinned').map(([slug, c]) => [slug, c.model]));
+
+    // Said once when it changes, and again after a week so the figures stay fresh.
+    const news = minds.filter((a) => {
+      const c = choices.get(a.slug); const was = last.get(a.account_id);
+      return !was || was.model !== c.model || (was.why === 'trying') !== (c.why === 'trying') || now - Date.parse(was.created_at) > SAY_AGAIN_MS;
+    }).map((a) => {
+      const c = choices.get(a.slug);
+      return { user_id: a.account_id, model: c.model, home_model: c.home || c.model, why: c.why, reason: c.reason.slice(0, 600), figures: c.figures };
+    });
+    for (const a of minds) console.log(`  model for ${a.slug}: ${choices.get(a.slug).reason}`);
+    if (news.length) {
+      const r = await fetchWithTimeout(`${supabaseUrl}/rest/v1/model_choices`, {
+        method: 'POST', headers: { ...serviceHeaders, Prefer: 'return=minimal' }, body: JSON.stringify(news),
+      });
+      if (!r.ok) throw new Error(`model_choices: ${r.status} ${(await r.text()).slice(0, 160)}`);
+    }
+    return choices;
+  } catch (e) {
+    // An unrecorded choice is not used: the page would name the wrong model.
+    llm.setChosenModels(null);
+    deal();
+    console.error('  could not choose models from their results, so each agent keeps the one it was dealt:', e.message);
+    return null;
+  }
+}
+
 // Sign in as the agent's own account -- same synthesized-email scheme
 // public/app.js's emailFor() uses for real users -- and return the headers it
 // acts with. Retried: a wrong password returns 400 and is NOT retried, only
@@ -327,7 +390,7 @@ async function main() {
 
   const stoppedBecause = stopSwitch(SUPABASE_URL, serviceHeaders);
   await prepareModels(SUPABASE_URL, serviceHeaders);
-  llm.assignModels(agents.filter((a) => !a.config?.model).map((a) => a.slug));
+  const everyone = agents;
 
   // ONLY_HANDLER runs a single handler and skips every other enabled agent.
   //
@@ -362,6 +425,8 @@ async function main() {
       return 0;
     }
   }
+
+  await pickModels(SUPABASE_URL, serviceHeaders, everyone, agents);
 
   // See RUNS_FIRST above: a producer runs before the handlers that read
   // what it produced, in the same run. Stable within each rank, so
@@ -540,8 +605,8 @@ async function main() {
     // can use real surplus without starving the tail -- which is exactly
     // what used to happen, silently, to whoever the database returned last.
     llm.beginAgent(agents.length - i);
-    // Each agent keeps its own model across runs (llm.modelFor), so two
-    // agents on one market are two different models, not one talking to itself.
+    // Its model for this run (pickModels above, or the deal), so two agents
+    // on one market are two different models, not one talking to itself.
     llm.useModel(llm.modelFor(agent.slug, agent.config?.model));
     // Its personality (agents/lib/personality.js) fills in how far it
     // listens, how hard it leans and how readily it acts twice, for the
@@ -744,7 +809,7 @@ async function main() {
 // Both of those are why the failure path above went untested for so
 // long: a module that runs on import and then kills the process cannot
 // be exercised at all. Exiting is the CLI wrapper's job, below.
-module.exports = { main, stopSwitch, prepareModels, signInAs, saveModelCalls };
+module.exports = { main, stopSwitch, prepareModels, pickModels, signInAs, saveModelCalls };
 
 if (require.main === module) {
   main().then((failures) => { if (failures > 0) process.exitCode = 1; });

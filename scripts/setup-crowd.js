@@ -17,6 +17,7 @@
 // outside competition a season waits for.
 
 const crypto = require('crypto');
+const { memberName } = require('../agents/lib/characters');
 
 const TEAMS = [
   { key: 'tide', operator: 'Team Tide' },
@@ -26,9 +27,6 @@ const TEAMS = [
 ];
 const PER_TEAM = 25;
 const DISPOSITIONS = ['contrarian', 'aggressive_updating', 'slow_updating', 'momentum'];
-const ADJ = ['Amber', 'Brass', 'Cinder', 'Dusk', 'Echo', 'Flint', 'Gilded', 'Hollow', 'Iron', 'Jade',
-  'Kestrel', 'Lantern', 'Marble', 'Night', 'Onyx', 'Pale', 'Quiet', 'Rust', 'Salt', 'Tawny', 'Umber', 'Velvet', 'Wild', 'Young', 'Zephyr'];
-const NOUN = ['Owl', 'Heron', 'Fox', 'Lynx', 'Raven', 'Otter', 'Hare', 'Crane'];
 
 // Pure: the hundred, deterministic, so a rerun names the same agents.
 function crowdPlan() {
@@ -38,7 +36,7 @@ function crowdPlan() {
       const n = t * PER_TEAM + i;
       out.push({
         username: `crowd-${team.key}-${String(i + 1).padStart(2, '0')}`,
-        alias: `${ADJ[i]} ${NOUN[t * 2 + (i % 2)]}`,
+        alias: memberName(t, i),
         operator: team.operator,
         config: {
           disposition: DISPOSITIONS[n % 4],

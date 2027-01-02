@@ -38,6 +38,7 @@ SUITES=(
   agent-contracts
   ai-leaderboard
   models
+  model-choice
   board
   agent-config
   crowd

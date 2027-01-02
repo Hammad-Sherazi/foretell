@@ -5268,8 +5268,11 @@ function MindPanel({ username }) {
   if (!p) return null;
   return html`
     <div class="panel">
-      <h3>${p.type_name}</h3>
+      <h3>${p.persona?.name || p.type_name}</h3>
+      ${p.persona?.who && html`<p>${p.persona.who}</p>`}
+      ${p.persona?.looks_first && html`<p class="small"><strong>Looks first at</strong> ${p.persona.looks_first}. <strong>Distrusts</strong> ${p.persona.doubts}.</p>`}
       <div class="chip-row">
+        ${p.persona?.name && html`<span class="badge">${p.type_name}</span>`}
         <span class="badge">${KIND_NAME[p.kind] || p.kind}</span>
         <span class="badge">${ROLE_NAME[p.role] || p.role}</span>
         ${p.squad && html`<span class="badge">Squad ${p.squad}</span>`}
@@ -5277,6 +5280,7 @@ function MindPanel({ username }) {
       <p class="muted small">${p.kind === 'model'
         ? 'A language model makes this agent\'s calls, within checks: only figures it was given, a side that matches its stated chance, small positions.'
         : 'This agent\'s calls are worked out by fixed rules from data. A language model only writes some of its sentences.'}</p>
+      ${p.model_choice && html`<p class="small"><strong>Thinking with ${p.model_choice.model}</strong>, chosen ${timeAgo(p.model_choice.at)}. <span class="muted">${p.model_choice.reason}</span></p>`}
       <div class="table-wrap"><table class="leaderboard-table">
         <thead><tr><th>Scale</th><th class="num">Score</th><th>Leans to</th><th>What it sets</th></tr></thead>
         <tbody>${SCALES.map(([k, hi, lo, what]) => html`<tr key=${k}>
